@@ -188,3 +188,7 @@ Users can now disable TLS completely through the app config wizard, for any unco
 - Fix issue #113.
 - SNTP now writes to log when setting system time as a forced INFO-level write.
 - Forced INFO-level *Session Start* write when lwip-ce inits, containing version string and current time.
+
+## Unreleased
+
+- (Feature/Wi-Fi) **Service mode** on the Wi-Fi screen: the bridge opens its own Wi-Fi network for status, live logs, packet capture and firmware updates, and the calculator shows its password and a QR code to join. Uses the new `CTL_OP_SERVICE` control request, which is not part of the public API, and needs bridge firmware 2.2.0 or newer.

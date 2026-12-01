@@ -11,6 +11,7 @@
 #include "wireless/crypto.h"
 #include "wireless/wifi_hook.h"
 #include "wireless/wifi_proto.h"
+#include "wireless/wifi_service.h"
 
 #define WIFI_REPLY_MAX 1024
 #define WIFI_SHORT_TIMEOUT_MS 2000
@@ -421,6 +422,26 @@ lwip_wifi_error_t lwip_wifi_connect(uint8_t slot)
 lwip_wifi_error_t lwip_wifi_disconnect(void)
 {
     return command(CTL_OP_DISCONNECT, NULL, 0, WIFI_CHANGE_TIMEOUT_MS);
+}
+
+lwip_wifi_error_t lwip_wifi_service(uint8_t mode, lwip_wifi_service_t *service)
+{
+    lwip_wifi_error_t err = request(CTL_OP_SERVICE, &mode, 1, WIFI_CHANGE_TIMEOUT_MS);
+    uint16_t at = 1;
+
+    memset(service, 0, sizeof *service);
+    if (err != LWIP_WIFI_OK)
+        return err;
+    if (g_reply_len < 1 || !take_string(&at, service->ssid) || !take_string(&at, service->password) ||
+        at + 4u > g_reply_len)
+        err = LWIP_WIFI_ERR_BAD_REQUEST;
+    else
+    {
+        service->active = g_reply[0] != 0;
+        memcpy(service->ip, &g_reply[at], 4);
+    }
+    tls_secure_memzero(g_reply, g_reply_len);
+    return release(err);
 }
 
 /* Waits for a crypto job, keeping the stack running meanwhile. */
