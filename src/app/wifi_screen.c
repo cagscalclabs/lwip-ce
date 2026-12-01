@@ -15,7 +15,9 @@
 #include "drivers/usb_ethernet.h"
 #include "lwip-imports.h"
 #include "wireless/wifi.h"
+#include "wireless/wifi_service.h"
 #include "../tls/includes/bytes.h"
+#include "app/qrcodegen.h"
 #include "app/ui.h"
 #include "app/wifi_screen.h"
 
@@ -27,6 +29,9 @@
 #define NETWORKS_MAX 20
 #define ITEMS_MAX (PROFILES_MAX + NETWORKS_MAX + 8)
 #define VERSION_LINE_MAX (LWIP_WIFI_VERSION_MAX + 24)
+#define QR_VERSION_MAX 5
+#define QR_BUFFER qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION_MAX)
+#define QR_TEXT_MAX 160
 
 static bool g_net_started;
 static bool g_net_failed;
@@ -536,12 +541,95 @@ static void scan_screen(void)
     }
 }
 
+static char *qr_escape(char *out, const char *text)
+{
+    for (; *text; text++)
+    {
+        if (strchr("\\;,:\"", *text))
+            *out++ = '\\';
+        *out++ = *text;
+    }
+    return out;
+}
+
+static bool service_code(const lwip_wifi_service_t *service, uint8_t *qrcode, uint8_t *temp)
+{
+    char text[QR_TEXT_MAX];
+    char *at = text;
+    bool ok;
+
+    at += sprintf(at, "WIFI:T:WPA;S:");
+    at = qr_escape(at, service->ssid);
+    at += sprintf(at, ";P:");
+    at = qr_escape(at, service->password);
+    strcpy(at, ";;");
+    ok = qrcodegen_encodeText(text, temp, qrcode, qrcodegen_Ecc_LOW, qrcodegen_VERSION_MIN, QR_VERSION_MAX,
+                              qrcodegen_Mask_AUTO, true);
+    tls_secure_memzero(text, sizeof text);
+    return ok;
+}
+
+static void service_screen(void)
+{
+    lwip_wifi_service_t service;
+    uint8_t *qrcode = mem_malloc(2 * QR_BUFFER);
+    char address[24];
+    const char *lines[] = {"Join network", service.ssid, "Password", service.password, "Then open", address};
+    lwip_wifi_error_t err;
+
+    if (!qrcode)
+    {
+        report("Service mode", LWIP_WIFI_ERR_MEM);
+        return;
+    }
+    ui_busy("Service mode", "Talking to the bridge...");
+    err = lwip_wifi_service(CTL_SERVICE_QUERY, &service);
+    if (err == LWIP_WIFI_OK && !service.active &&
+        ui_confirm("Service mode", "Open the bridge's own Wi-Fi?"))
+    {
+        ui_busy("Service mode", "Starting...");
+        err = lwip_wifi_service(CTL_SERVICE_ON, &service);
+    }
+    if (err == LWIP_WIFI_ERR_BAD_REQUEST)
+        ui_message("Service mode", "Update the bridge firmware", "to use service mode.");
+    else if (report("Service mode", err) && service.active)
+    {
+        bool drawn = service_code(&service, qrcode, qrcode + QR_BUFFER);
+
+        snprintf(address, sizeof address, "http://%u.%u.%u.%u", service.ip[0], service.ip[1], service.ip[2],
+                 service.ip[3]);
+        for (;;)
+        {
+            ui_frame("Service mode", "On", NULL, 0, "del: turn off   clear: back");
+            if (drawn)
+                ui_qr(qrcode, lines, 6);
+            else
+                ui_body_text(lines, 6, 0);
+            ui_present();
+
+            uint8_t key = ui_wait_key();
+            if (key == sk_Clear)
+                break;
+            if (key == sk_Del)
+            {
+                ui_busy("Service mode", "Turning off...");
+                report("Service mode", lwip_wifi_service(CTL_SERVICE_OFF, &service));
+                break;
+            }
+        }
+    }
+    tls_secure_memzero(&service, sizeof service);
+    tls_secure_memzero(qrcode, 2 * QR_BUFFER);
+    mem_free(qrcode);
+}
+
 enum
 {
     ROW_PROFILE,
     ROW_ADD,
     ROW_SCAN,
     ROW_JOIN,
+    ROW_SERVICE,
     ROW_OTHER
 };
 
@@ -581,6 +669,9 @@ static int build_main(uint8_t *roles, int8_t *profile_index)
         g_items[count] = (ui_item_t){UI_ITEM_ACTION, "Join automatically", "Best saved network in range", NULL,
                                      false, 0};
     roles[count++] = ROW_JOIN;
+    g_items[count] = (ui_item_t){UI_ITEM_ACTION, "Service mode", "Debug and update the bridge over Wi-Fi", NULL,
+                                 false, 0};
+    roles[count++] = ROW_SERVICE;
     g_items[count] = (ui_item_t){UI_ITEM_LINE, g_version, NULL, NULL, false, g_version_ok ? UI_MUTED : UI_WARN};
     roles[count++] = ROW_OTHER;
     return count;
@@ -644,6 +735,10 @@ void app_wifi_screen(void)
         else if (role == ROW_ADD)
         {
             add_network(NULL, LWIP_WIFI_SLOT_NONE);
+        }
+        else if (role == ROW_SERVICE)
+        {
+            service_screen();
         }
         else if (role == ROW_JOIN)
         {

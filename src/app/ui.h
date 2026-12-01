@@ -70,6 +70,7 @@ bool ui_list_key(ui_list_t *list, const ui_item_t *items, int count, uint8_t key
 void ui_body_text(const char *const *lines, int count, int scroll);
 int ui_body_rows(void);
 void ui_present(void);
+void ui_qr(const uint8_t *qrcode, const char *const *lines, int count);
 
 bool ui_edit_text(const char *title, char *buffer, size_t size, bool secret);
 int ui_choose(const char *title, const char *const *items, int count, int selected);
