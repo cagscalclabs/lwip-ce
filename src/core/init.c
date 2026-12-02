@@ -38,7 +38,6 @@
 #include "lwip/opt.h"
 #include "lwip/err.h"
 
-#include <ti/vars.h>  /* os_MemChk */
 
 #include "../drivers/usb_ethernet.h"
 #include "../lwip-imports.h"
@@ -359,13 +358,12 @@ lwip_init(void)
         size_t floor = LWIP_TLS_FLOOR_BYTES;
         size_t cap = cfg->lwip_mem_cap;
         if (cap < floor) cap = floor;
-        void *free_block = NULL;
-        size_t free_ram = os_MemChk(&free_block);
-        if (free_ram < floor)
-        {
-            return ERR_MEM;
-        }
-        if (cap > free_ram) cap = free_ram;
+        /* lwIP allocates from the caller's toolchain heap (the CRT
+         * malloc), which sits between the caller's .bss and BSSHEAP_HIGH.
+         * os_MemChk() measures free user RAM, a different region, so it
+         * says nothing about this heap. Start with the configured cap; the
+         * lwip_start() macro then calls lwip_set_heap_size() with the
+         * caller's real heap size, taken from its linker symbols. */
         if (!mem_init(cap,
                       fn_imports_table.malloc,
                       fn_imports_table.free,

@@ -176,7 +176,7 @@ static size_t mem_nonpool_limit(void)
 
 static size_t mem_static_align_up(size_t n)
 {
-    return (n + (MEM_STATIC_ALIGN - 1u)) & ~(MEM_STATIC_ALIGN - 1u);
+    return (n + (MEM_STATIC_ALIGN - 1u)) & ~((size_t)MEM_STATIC_ALIGN - 1u);
 }
 
 static void mem_static_init(void *buffer, size_t buffer_size)
@@ -326,6 +326,100 @@ static void *mem_static_realloc(void *ptr, size_t size)
     return np;
 }
 
+/* ------------------------------------------------------------------------
+ * Spill arena (dynamic mode only)
+ *
+ * An optional second region, attached with mem_attach_spill(), that takes
+ * an allocation when the CRT heap can't. It reuses the static-mode block
+ * allocator (g_mem_static), which dynamic mode otherwise leaves unused.
+ * Every raw allocation in this file goes through mem_raw_*, which try the
+ * CRT heap first and tell the two regions apart by address on free.
+ * ---------------------------------------------------------------------- */
+static bool g_mem_spill_active = false;
+static size_t g_mem_spill_size = 0;     /* bytes added to max_heap */
+static mem_spill_provider_fn g_mem_spill_provider = NULL;
+static bool g_mem_spill_tried = false;  /* provider already asked */
+
+/* The heap is full (by the cap or by the CRT): ask the provider, once, to
+ * attach a spill arena. True if one is attached now. */
+static bool mem_spill_grow(void)
+{
+    if (g_mem_spill_active || !g_mem_spill_provider || g_mem_spill_tried ||
+        g_mem_mode != MEM_INIT_MODE_DYNAMIC)
+    {
+        return false;
+    }
+    g_mem_spill_tried = true;
+    return g_mem_spill_provider() && g_mem_spill_active;
+}
+
+static bool mem_in_spill(const void *ptr)
+{
+    const uint8_t *p = (const uint8_t *)ptr;
+    return g_mem_spill_active && p >= g_mem_static.base &&
+           p < g_mem_static.base + g_mem_static.size;
+}
+
+static void *mem_raw_malloc(size_t size)
+{
+    void *p = g_mem_cfg.malloc_fn(size);
+    if (!p && (g_mem_spill_active || mem_spill_grow()))
+    {
+        p = mem_static_malloc(size);
+    }
+    return p;
+}
+
+static void mem_raw_free(void *ptr)
+{
+    if (mem_in_spill(ptr))
+    {
+        mem_static_free(ptr);
+    }
+    else
+    {
+        g_mem_cfg.free_fn(ptr);
+    }
+}
+
+/* Callers check g_mem_cfg.realloc_fn first. old_size lets a block move
+ * between the regions, since the CRT doesn't report a block's size. */
+static void *mem_raw_realloc(void *ptr, size_t old_size, size_t new_size)
+{
+    void *np;
+    size_t copy = old_size < new_size ? old_size : new_size;
+
+    if (mem_in_spill(ptr))
+    {
+        np = mem_static_realloc(ptr, new_size);
+        if (np)
+        {
+            return np;
+        }
+        np = g_mem_cfg.malloc_fn(new_size);
+        if (np)
+        {
+            memcpy(np, ptr, copy);
+            mem_static_free(ptr);
+        }
+        return np;
+    }
+
+    np = g_mem_cfg.realloc_fn(ptr, new_size);
+    if (np || !ptr || !(g_mem_spill_active || mem_spill_grow()))
+    {
+        return np;
+    }
+    /* A failed realloc leaves the old block intact. */
+    np = mem_static_malloc(new_size);
+    if (np)
+    {
+        memcpy(np, ptr, copy);
+        g_mem_cfg.free_fn(ptr);
+    }
+    return np;
+}
+
 static size_t mem_buffer_used_bytes(const struct mem_buffer *rb)
 {
     if (!rb)
@@ -427,7 +521,7 @@ static void mem_global_pressure_update(void)
     mem_effective_pressure_update();
 }
 
-static bool mem_buffer_charge(size_t bytes)
+static bool mem_buffer_charge_once(size_t bytes)
 {
     size_t limit = mem_nonpool_limit();
     if (limit == SIZE_MAX)
@@ -441,6 +535,12 @@ static bool mem_buffer_charge(size_t bytes)
     g_mem_cfg.heap_used += bytes;
     mem_global_pressure_update();
     return true;
+}
+
+static bool mem_buffer_charge(size_t bytes)
+{
+    return mem_buffer_charge_once(bytes) ||
+           (mem_spill_grow() && mem_buffer_charge_once(bytes));
 }
 
 static void mem_buffer_release(size_t bytes)
@@ -512,7 +612,7 @@ static bool mem_buffer_resize(struct mem_buffer *rb, size_t new_cap)
         {
             tls_secure_memzero(rb->buf + new_cap, shrink);
         }
-        new_buf = (uint8_t *)g_mem_cfg.realloc_fn(rb->buf, new_cap);
+        new_buf = (uint8_t *)mem_raw_realloc(rb->buf, old_cap, new_cap);
         if (!new_buf)
         {
             mem_buffer_notify_pressure(rb, new_cap, MEM_PRESSURE_CRITICAL);
@@ -525,7 +625,7 @@ static bool mem_buffer_resize(struct mem_buffer *rb, size_t new_cap)
     }
     else
     {
-        new_buf = (uint8_t *)g_mem_cfg.malloc_fn(new_cap);
+        new_buf = (uint8_t *)mem_raw_malloc(new_cap);
         if (!new_buf)
         {
             if (grow > 0 && !skip_heap_accounting)
@@ -556,7 +656,7 @@ static bool mem_buffer_resize(struct mem_buffer *rb, size_t new_cap)
         {
             tls_secure_memzero(rb->buf, rb->current_size);
         }
-        g_mem_cfg.free_fn(rb->buf);
+        mem_raw_free(rb->buf);
     }
 
     rb->buf = new_buf;
@@ -706,6 +806,9 @@ bool mem_init_dynamic(size_t max_heap,
     }
 
     memset(&g_mem_static, 0, sizeof(g_mem_static));
+    g_mem_spill_active = false;
+    g_mem_spill_size = 0;
+    g_mem_spill_tried = false;
     g_mem_cfg.max_heap = max_heap;
     g_mem_cfg.heap_used = 0;
     g_mem_cfg.user_reserved = 0;
@@ -723,6 +826,92 @@ bool mem_init_dynamic(size_t max_heap,
     g_mem_cfg_ready = true;
     mem_effective_pressure_update();
     return true;
+}
+
+bool mem_set_max_heap(size_t max_heap)
+{
+    if (!g_mem_cfg_ready || g_mem_mode != MEM_INIT_MODE_DYNAMIC)
+    {
+        return false;
+    }
+    /* The cap covers the CRT heap; an attached spill arena adds to it. */
+    if (max_heap != SIZE_MAX)
+    {
+        max_heap = (max_heap > SIZE_MAX - 1u - g_mem_spill_size) ?
+            SIZE_MAX - 1u : max_heap + g_mem_spill_size;
+    }
+    /* Never set a cap below what is already held. */
+    if (max_heap != SIZE_MAX &&
+        max_heap < g_mem_cfg.heap_used + g_mem_cfg.user_reserved +
+                       mem_pbuf_pool_size())
+    {
+        return false;
+    }
+    g_mem_cfg.max_heap = max_heap;
+    mem_global_pressure_update();
+    return true;
+}
+
+bool mem_attach_spill(void *buffer, size_t buffer_size)
+{
+    if (!g_mem_cfg_ready || g_mem_mode != MEM_INIT_MODE_DYNAMIC ||
+        g_mem_spill_active || !buffer ||
+        buffer_size < sizeof(struct mem_static_block) + 2u * MEM_STATIC_ALIGN)
+    {
+        return false;
+    }
+    mem_static_init(buffer, buffer_size);
+    if (!g_mem_static.ready)
+    {
+        return false;
+    }
+    g_mem_spill_active = true;
+    g_mem_spill_size = g_mem_static.size;
+    if (g_mem_cfg.max_heap != SIZE_MAX && g_mem_cfg.max_heap != 0)
+    {
+        g_mem_cfg.max_heap =
+            (g_mem_cfg.max_heap > SIZE_MAX - 1u - g_mem_spill_size) ?
+            SIZE_MAX - 1u : g_mem_cfg.max_heap + g_mem_spill_size;
+    }
+    mem_global_pressure_update();
+    return true;
+}
+
+bool mem_detach_spill(void)
+{
+    if (!g_mem_spill_active)
+    {
+        g_mem_spill_tried = false;
+        return true;
+    }
+    /* Only while the arena is one free block: nothing lives in it. */
+    if (!g_mem_static.head || !g_mem_static.head->free ||
+        g_mem_static.head->next)
+    {
+        return false;
+    }
+    if (g_mem_cfg.max_heap != SIZE_MAX && g_mem_cfg.max_heap != 0)
+    {
+        g_mem_cfg.max_heap = (g_mem_cfg.max_heap > g_mem_spill_size) ?
+            g_mem_cfg.max_heap - g_mem_spill_size : 0;
+    }
+    memset(&g_mem_static, 0, sizeof(g_mem_static));
+    g_mem_spill_active = false;
+    g_mem_spill_size = 0;
+    g_mem_spill_tried = false;
+    mem_global_pressure_update();
+    return true;
+}
+
+void mem_set_spill_provider(mem_spill_provider_fn fn)
+{
+    g_mem_spill_provider = fn;
+    g_mem_spill_tried = false;
+}
+
+size_t mem_spill_size(void)
+{
+    return g_mem_spill_size;
 }
 
 bool mem_init_static(void *buffer, size_t buffer_size)
@@ -890,7 +1079,7 @@ struct mem_buffer *mem_buffer_create(enum mem_buffer_type type,
         }
     }
 
-    struct mem_buffer *rb = (struct mem_buffer *)g_mem_cfg.malloc_fn(sizeof(struct mem_buffer));
+    struct mem_buffer *rb = (struct mem_buffer *)mem_raw_malloc(sizeof(struct mem_buffer));
     if (!rb)
     {
         ERROR_CODE(LWIP_E00E9, sizeof(struct mem_buffer) > 0xFFFF ? 0xFFFF : sizeof(struct mem_buffer));
@@ -904,11 +1093,11 @@ struct mem_buffer *mem_buffer_create(enum mem_buffer_type type,
     rb->buf = NULL;
     if (type != MEM_BUFFER_FILE)
     {
-        rb->buf = (uint8_t *)g_mem_cfg.malloc_fn(initial_size);
+        rb->buf = (uint8_t *)mem_raw_malloc(initial_size);
         if (!rb->buf)
         {
             ERROR_CODE(LWIP_E00EA, initial_size > 0xFFFF ? 0xFFFF : initial_size);
-            g_mem_cfg.free_fn(rb);
+            mem_raw_free(rb);
             if (!skip_heap_accounting)
             {
                 mem_buffer_release(sizeof(struct mem_buffer) + initial_size);
@@ -950,14 +1139,14 @@ struct mem_buffer *mem_buffer_create(enum mem_buffer_type type,
     {
         rb->u.file.used_bytes = 0;
         rb->u.file.max_slots = MEM_FILE_MAX_SLOTS;
-        rb->u.file.slots = (struct mem_file_slot *)g_mem_cfg.malloc_fn(sizeof(struct mem_file_slot) * MEM_FILE_MAX_SLOTS);
+        rb->u.file.slots = (struct mem_file_slot *)mem_raw_malloc(sizeof(struct mem_file_slot) * MEM_FILE_MAX_SLOTS);
         if (!rb->u.file.slots)
         {
             ERROR(LWIP_E00EB);
-            g_mem_cfg.free_fn(rb);
+            mem_raw_free(rb);
             if (rb->buf)
             {
-                g_mem_cfg.free_fn(rb->buf);
+                mem_raw_free(rb->buf);
             }
             if (!skip_heap_accounting)
             {
@@ -978,8 +1167,8 @@ struct mem_buffer *mem_buffer_create(enum mem_buffer_type type,
         if (rb->current_size < block_size)
         {
             ERROR_CODE(LWIP_E00EC, block_size > 0xFFFF ? 0xFFFF : block_size);
-            g_mem_cfg.free_fn(rb->buf);
-            g_mem_cfg.free_fn(rb);
+            mem_raw_free(rb->buf);
+            mem_raw_free(rb);
             if (!skip_heap_accounting)
             {
                 mem_buffer_release(sizeof(struct mem_buffer) + initial_size);
@@ -995,13 +1184,13 @@ struct mem_buffer *mem_buffer_create(enum mem_buffer_type type,
             if (!mem_buffer_charge(rb->u.pool.pool_bitmap_bytes))
             {
                 ERROR_CODE(LWIP_E00ED, rb->u.pool.pool_bitmap_bytes);
-                g_mem_cfg.free_fn(rb->buf);
-                g_mem_cfg.free_fn(rb);
+                mem_raw_free(rb->buf);
+                mem_raw_free(rb);
                 mem_buffer_release(sizeof(struct mem_buffer) + initial_size);
                 return NULL;
             }
         }
-        rb->u.pool.pool_bitmap = (uint8_t *)g_mem_cfg.malloc_fn(rb->u.pool.pool_bitmap_bytes);
+        rb->u.pool.pool_bitmap = (uint8_t *)mem_raw_malloc(rb->u.pool.pool_bitmap_bytes);
         if (!rb->u.pool.pool_bitmap)
         {
             ERROR_CODE(LWIP_E00EE, rb->u.pool.pool_bitmap_bytes);
@@ -1009,8 +1198,8 @@ struct mem_buffer *mem_buffer_create(enum mem_buffer_type type,
             {
                 mem_buffer_release(rb->u.pool.pool_bitmap_bytes);
             }
-            g_mem_cfg.free_fn(rb->buf);
-            g_mem_cfg.free_fn(rb);
+            mem_raw_free(rb->buf);
+            mem_raw_free(rb);
             if (!skip_heap_accounting)
             {
                 mem_buffer_release(sizeof(struct mem_buffer) + initial_size);
@@ -1047,7 +1236,7 @@ void mem_buffer_destroy(struct mem_buffer *rb)
         {
             tls_secure_memzero(rb->buf, rb->current_size);
         }
-        g_mem_cfg.free_fn(rb->buf);
+        mem_raw_free(rb->buf);
         if (!skip_heap_accounting)
         {
             mem_buffer_release(rb->current_size);
@@ -1064,12 +1253,12 @@ void mem_buffer_destroy(struct mem_buffer *rb)
                 {
                     tls_secure_memzero(rb->u.file.slots[i].ptr, rb->u.file.slots[i].size);
                 }
-                g_mem_cfg.free_fn(rb->u.file.slots[i].ptr);
+                mem_raw_free(rb->u.file.slots[i].ptr);
                 rb->u.file.slots[i].ptr = NULL;
                 rb->u.file.slots[i].size = 0;
             }
         }
-        g_mem_cfg.free_fn(rb->u.file.slots);
+        mem_raw_free(rb->u.file.slots);
         rb->u.file.slots = NULL;
     }
     if (mem_buffer_is_pool_type(rb) && rb->u.pool.pool_bitmap)
@@ -1078,7 +1267,7 @@ void mem_buffer_destroy(struct mem_buffer *rb)
         {
             tls_secure_memzero(rb->u.pool.pool_bitmap, rb->u.pool.pool_bitmap_bytes);
         }
-        g_mem_cfg.free_fn(rb->u.pool.pool_bitmap);
+        mem_raw_free(rb->u.pool.pool_bitmap);
         if (!skip_heap_accounting)
         {
             mem_buffer_release(rb->u.pool.pool_bitmap_bytes);
@@ -1086,7 +1275,7 @@ void mem_buffer_destroy(struct mem_buffer *rb)
         rb->u.pool.pool_bitmap = NULL;
         rb->u.pool.pool_bitmap_bytes = 0;
     }
-    g_mem_cfg.free_fn(rb);
+    mem_raw_free(rb);
     if (!skip_heap_accounting)
     {
         mem_buffer_release(sizeof(struct mem_buffer));
@@ -1443,7 +1632,7 @@ void *mem_buffer_malloc(struct mem_buffer *rb, size_t size)
         {
             if (!rb->u.file.slots[i].ptr)
             {
-                uint8_t *ptr = (uint8_t *)g_mem_cfg.malloc_fn(size);
+                uint8_t *ptr = (uint8_t *)mem_raw_malloc(size);
                 if (!ptr)
                 {
                     return NULL;
@@ -1534,15 +1723,15 @@ void *mem_buffer_malloc(struct mem_buffer *rb, size_t size)
             uint8_t *new_bitmap = NULL;
             if (g_mem_cfg.realloc_fn)
             {
-                new_bitmap = (uint8_t *)g_mem_cfg.realloc_fn(rb->u.pool.pool_bitmap, new_bitmap_bytes);
+                new_bitmap = (uint8_t *)mem_raw_realloc(rb->u.pool.pool_bitmap, rb->u.pool.pool_bitmap_bytes, new_bitmap_bytes);
             }
             else
             {
-                new_bitmap = (uint8_t *)g_mem_cfg.malloc_fn(new_bitmap_bytes);
+                new_bitmap = (uint8_t *)mem_raw_malloc(new_bitmap_bytes);
                 if (new_bitmap)
                 {
                     memcpy(new_bitmap, rb->u.pool.pool_bitmap, rb->u.pool.pool_bitmap_bytes);
-                    g_mem_cfg.free_fn(rb->u.pool.pool_bitmap);
+                    mem_raw_free(rb->u.pool.pool_bitmap);
                 }
             }
             if (!new_bitmap)
@@ -1671,7 +1860,7 @@ void mem_buffer_free(struct mem_buffer *rb, void *ptr)
                 {
                     tls_secure_memzero(rb->u.file.slots[i].ptr, rb->u.file.slots[i].size);
                 }
-                g_mem_cfg.free_fn(rb->u.file.slots[i].ptr);
+                mem_raw_free(rb->u.file.slots[i].ptr);
                 if (rb->u.file.used_bytes >= rb->u.file.slots[i].size)
                 {
                     rb->u.file.used_bytes -= rb->u.file.slots[i].size;
@@ -2040,7 +2229,7 @@ bool mem_buffer_is_lwip_pool(const struct mem_buffer *mb)
     return false;
 }
 
-static bool mem_user_charge(size_t bytes)
+static bool mem_user_charge_once(size_t bytes)
 {
     if (mem_nonpool_limit() == SIZE_MAX)
     {
@@ -2068,6 +2257,12 @@ static bool mem_user_charge(size_t bytes)
     g_mem_cfg.user_reserved += bytes;
     mem_global_pressure_update();
     return true;
+}
+
+static bool mem_user_charge(size_t bytes)
+{
+    return mem_user_charge_once(bytes) ||
+           (mem_spill_grow() && mem_user_charge_once(bytes));
 }
 
 static void mem_user_release(size_t bytes)
@@ -2110,7 +2305,7 @@ static void *mem_direct_alloc(size_t size, uint16_t flags)
     }
 
     struct mem_direct_header *hdr =
-        (struct mem_direct_header *)g_mem_cfg.malloc_fn(raw_size);
+        (struct mem_direct_header *)mem_raw_malloc(raw_size);
     if (!hdr)
     {
         ERROR_CODE(LWIP_E00F5, raw_size > 0xFFFF ? 0xFFFF : raw_size);
@@ -2155,7 +2350,7 @@ static void mem_direct_free(void *ptr)
     size_t raw_size = hdr->size;
     bool user = (hdr->flags & MEM_DIRECT_FLAG_USER) != 0;
     hdr->magic = 0;
-    g_mem_cfg.free_fn(hdr);
+    mem_raw_free(hdr);
     if (user)
     {
         mem_user_release(raw_size);
@@ -2206,16 +2401,16 @@ static void *mem_direct_resize(void *ptr, size_t size, uint16_t flags)
     struct mem_direct_header *new_hdr = NULL;
     if (g_mem_cfg.realloc_fn)
     {
-        new_hdr = (struct mem_direct_header *)g_mem_cfg.realloc_fn(hdr, new_raw);
+        new_hdr = (struct mem_direct_header *)mem_raw_realloc(hdr, old_raw, new_raw);
     }
     else
     {
-        new_hdr = (struct mem_direct_header *)g_mem_cfg.malloc_fn(new_raw);
+        new_hdr = (struct mem_direct_header *)mem_raw_malloc(new_raw);
         if (new_hdr)
         {
             size_t copy = old_raw < new_raw ? old_raw : new_raw;
             memcpy(new_hdr, hdr, copy);
-            g_mem_cfg.free_fn(hdr);
+            mem_raw_free(hdr);
         }
     }
     if (!new_hdr)

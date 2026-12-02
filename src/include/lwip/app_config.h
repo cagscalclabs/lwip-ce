@@ -40,11 +40,20 @@
  * serialized into the settings AppVar. */
 #define LWIP_TLS_FLOOR_BYTES        (24u * 1024u)
 #define LWIP_MIN_FLOOR_BYTES        LWIP_TLS_FLOOR_BYTES
-#define LWIP_CFG_MEM_CAP_DEF        (0xFFFFu)   /* uncapped: os_MemChk provides the real limit at init */
+#define LWIP_CFG_MEM_CAP_DEF        (0xFFFFu)   /* uncapped at init; lwip_start() then sets the caller's heap size */
 #define LWIP_CFG_MEM_CAP_STEP       1024u
 /* Vestigial log-config fields. The appvar-backed log system was replaced by
  * the unified event callback (lwip_set_event_cb). */
 #define LWIP_CFG_LOG_ENABLED_DEF    1u
+
+/* Spare user RAM: when enabled and lwIP's heap fills up, lwIP claims a
+ * block of free user RAM, up to this many KiB, and allocates from it too
+ * (the library caps it and always leaves some RAM free; see
+ * drivers/usermem.h). */
+#define LWIP_CFG_USERMEM_KB_MIN     4u
+#define LWIP_CFG_USERMEM_KB_MAX     48u
+#define LWIP_CFG_USERMEM_KB_STEP    4u
+#define LWIP_CFG_USERMEM_KB_DEFAULT 16u
 
 /* User-configurable verbosity gate (see lwip_log_verbosity_t). Persisted as
  * a plain uint8_t matching that enum's values. */
@@ -72,6 +81,8 @@ typedef struct lwip_app_config {
     uint8_t crypto_offload; /* hand X25519 and RSA checks to the Wi-Fi bridge */
     uint8_t bridge_rng;     /* seed every random byte from the bridge TRNG */
     uint8_t ocsp_enabled;   /* check certificate revocation via OCSP */
+    uint8_t usermem_enabled; /* also allocate from spare user RAM */
+    uint8_t usermem_max_kb;  /* how much of it, in KiB */
 } lwip_app_config_t;
 
 void lwip_app_config_defaults(lwip_app_config_t *cfg);

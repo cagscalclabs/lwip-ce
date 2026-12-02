@@ -181,6 +181,48 @@ bool mem_init_dynamic(size_t max_heap,
  * @return true on success, false on invalid arena.
  */
 bool mem_init_static(void *buffer, size_t buffer_size);
+
+/**
+ * Replace the dynamic-mode heap cap set by mem_init().
+ *
+ * @param max_heap New cap in bytes (SIZE_MAX to disable).
+ * @return false in static mode, before mem_init(), or if the cap is below
+ *         what is already allocated or reserved.
+ */
+bool mem_set_max_heap(size_t max_heap);
+
+/**
+ * Add a second region that allocations fall back to when the CRT heap
+ * can't serve them (dynamic mode only). Its size is added to the heap cap,
+ * now and on later mem_set_max_heap() calls. The buffer must stay at a fixed
+ * address until mem_detach_spill() succeeds.
+ *
+ * @return false in static mode, before mem_init(), if a region is already
+ *         attached, or if the buffer is too small to hold a block.
+ */
+bool mem_attach_spill(void *buffer, size_t buffer_size);
+
+/**
+ * Detach the spill region and take its size back off the heap cap.
+ *
+ * @return true if nothing is attached or the region was empty and is now
+ *         detached; false if anything is still allocated in it (it then
+ *         stays attached, so frees keep working).
+ */
+bool mem_detach_spill(void);
+
+/** Bytes the attached spill region adds to the heap cap (0 if none). */
+size_t mem_spill_size(void);
+
+/**
+ * Called the first time the heap is full (an allocation would pass the cap,
+ * or the CRT malloc/realloc returns NULL) while no spill region is attached.
+ * It should find memory and call mem_attach_spill(); return true if it did.
+ * It is asked at most once until the next mem_detach_spill() or
+ * mem_set_spill_provider(). NULL disables it.
+ */
+typedef bool (*mem_spill_provider_fn)(void);
+void mem_set_spill_provider(mem_spill_provider_fn fn);
 /**
  * @brief Create a ring/pool buffer with sizing rules and flags.
  * @param type Buffer type.

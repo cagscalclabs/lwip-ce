@@ -496,3 +496,4 @@ tls_ocsp_build_request
 tls_ocsp_free
 lwip_wifi_sha384
 lwip_wifi_sha512
+lwip_set_heap_size

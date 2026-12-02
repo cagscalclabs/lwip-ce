@@ -47,6 +47,7 @@
 #include "lwip/sntp_time.h"
 #include "drivers/usb_ethernet.h"
 #include "drivers/mem.h"
+#include "drivers/usermem.h"
 #include "lwip-imports.h"
 #include "apps/altcp_tls/altcp_tls_ce.h"
 #include "apps/altcp_ws/altcp_ws.h"
@@ -272,6 +273,23 @@ const char *lwip_version_string(void)
     return LWIP_CE_VERSION_STRING;
 }
 
+/* Spill provider for the allocator: the heap is full, so claim spare user
+ * RAM (see drivers/usermem.h) and hand it over. Runs from inside an
+ * allocation. InsertMem shifts RAM variables up, so pointers into them
+ * (ti_GetDataPtr, os_GetAppVarData) go stale, as they already can across an
+ * lwIP call that flushes a PCAP or log appvar. lwIP keeps none. */
+static bool lwip_usermem_spill(void)
+{
+    size_t got = usermem_claim((size_t)g_lwip_cfg.usermem_max_kb * 1024u);
+
+    if (!got)
+        return false;
+    if (mem_attach_spill(usermem_base(), got))
+        return true;
+    usermem_release();
+    return false;
+}
+
 /* No-network bootstrap: stack memory, timers, and (RNG-only) TLS init.
  * Touches nothing USB/netif-related — see lwip_network_up() for that.
  * Dispatched once from lwip_start_with_crt() (the libload bootstrap), but
@@ -310,6 +328,9 @@ bool lwip_stack_init(void)
         lwip_membuffers_release();
         return false;
     }
+
+    /* Opt-in: spare user RAM is claimed only when the heap fills up. */
+    mem_set_spill_provider(g_lwip_cfg.usermem_enabled ? lwip_usermem_spill : NULL);
 
     /* lwip_log_file_start() allocates its stage buffer via mem_malloc(), so
      * it must not run until lwip_init() has set up the custom allocator
@@ -351,6 +372,20 @@ bool lwip_network_up(void)
     }
 
     g_lwip_started = true;
+    return true;
+}
+
+bool lwip_set_heap_size(size_t heap_bytes)
+{
+    if (!g_lwip_stack_started)
+    {
+        return false;
+    }
+    if (heap_bytes < LWIP_TLS_FLOOR_BYTES || !mem_set_max_heap(heap_bytes))
+    {
+        g_lwip_start_error = 3;
+        return false;
+    }
     return true;
 }
 
@@ -1246,6 +1281,11 @@ static void lwip_stack_cleanup(void)
     lwip_dispatch_set_period(LWIP_DISPATCH_CONN_SERVICES, 0);
     STOP_TRACE("P9 memRelease");
     lwip_membuffers_release();
+    /* Return the spare user RAM, unless the app still holds a mem_request()
+     * block in it; the OS then frees it when the program exits. */
+    if (mem_detach_spill())
+        usermem_release();
+    mem_set_spill_provider(NULL);
 
     lwip_log_file_stop();
     STOP_TRACE("P10 complete");

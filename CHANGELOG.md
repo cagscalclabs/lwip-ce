@@ -188,3 +188,8 @@ Users can now disable TLS completely through the app config wizard, for any unco
 - Fix issue #113.
 - SNTP now writes to log when setting system time as a forced INFO-level write.
 - Forced INFO-level *Session Start* write when lwip-ce inits, containing version string and current time.
+
+## v3.2.4
+
+- Fixed a bug where `os_MemChk()` was used to delimit max heap; `os_MemChk()` describes usermem (where TI-OS saves variables), not heap. Heap max is now passed to lwip by subtracting `bss_high` from `bssheap_top` at link time. Incidentally, this explained some previously unexplainable behavior -- a lot of variables in RAM caused "heap" limitations; heap reporting a lot of headroom, while lwip grew sluggish.
+- Because the correctly-computed heap max tends to be lower than the wrongly-computed result of `os_MemChk()`, lwip-ce tends to OOM earlier and become sluggish. To alleviate this, a *swap space* system was added -- A user can enable the user of swap space and set its size, which causes, when lwip-ce runs out of heap, `InsertMem` to be run, inserting the memory into the program's runtime. lwip-ce then uses that region until base heap falls enough. Defaults to 16 KiB and can be raised or lowered in 2 KiB intervals.

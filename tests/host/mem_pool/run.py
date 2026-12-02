@@ -53,9 +53,12 @@ static int failures;
 #define CHECK(cond) do { if (!(cond)) { \
     printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
 
-static void *hw_malloc(size_t n) { return malloc(n); }
+/* heap_full makes the CRT heap refuse everything, to push allocations into
+ * the spill arena. */
+static int heap_full;
+static void *hw_malloc(size_t n) { return heap_full ? NULL : malloc(n); }
 static void hw_free(void *p) { free(p); }
-static void *hw_realloc(void *p, size_t n) { return realloc(p, n); }
+static void *hw_realloc(void *p, size_t n) { return heap_full ? NULL : realloc(p, n); }
 
 /* Byte-level model of the pool bitmap: owned[k] = 1 when block k is used. */
 static uint8_t owned[4096];
@@ -246,6 +249,137 @@ static void test_ring(void)
     mem_buffer_destroy(ring);
 }
 
+static uint8_t spill_buf[4096];
+
+static int in_spill_buf(const void *p)
+{
+    return (const uint8_t *)p >= spill_buf &&
+           (const uint8_t *)p < spill_buf + sizeof(spill_buf);
+}
+
+static int filled(const uint8_t *p, size_t n, uint8_t v)
+{
+    for (size_t i = 0; i < n; i++)
+        if (p[i] != v)
+            return 0;
+    return 1;
+}
+
+static void test_spill(void)
+{
+    struct mem_accounting_stats st;
+    size_t base_total, spill;
+
+    CHECK(mem_get_stats(&st));
+    base_total = st.total_heap;
+    CHECK(mem_spill_size() == 0);
+    CHECK(mem_detach_spill());              /* nothing attached: no-op */
+    CHECK(!mem_attach_spill(spill_buf, 8)); /* too small */
+
+    CHECK(mem_attach_spill(spill_buf, sizeof(spill_buf)));
+    spill = mem_spill_size();
+    CHECK(spill > 0 && spill <= sizeof(spill_buf));
+    CHECK(!mem_attach_spill(spill_buf, sizeof(spill_buf))); /* already */
+    CHECK(mem_get_stats(&st) && st.total_heap == base_total + spill);
+
+    /* The cap set later keeps the spill on top. */
+    CHECK(mem_set_max_heap(base_total));
+    CHECK(mem_get_stats(&st) && st.total_heap == base_total + spill);
+
+    /* Heap first. */
+    uint8_t *h = mem_request(100);
+    CHECK(h && !in_spill_buf(h));
+    memset(h, 0xA5, 100);
+
+    /* Heap full: new blocks land in the spill arena. */
+    heap_full = 1;
+    uint8_t *a = mem_request(500);
+    CHECK(a && in_spill_buf(a));
+    memset(a, 0x5A, 500);
+
+    /* A heap block that can't grow on the heap moves into the arena. */
+    uint8_t *h2 = mem_resize(h, 1000);
+    CHECK(h2 && in_spill_buf(h2) && filled(h2, 100, 0xA5));
+
+    /* Spill block grows within the arena, content kept. */
+    uint8_t *a2 = mem_resize(a, 1500);
+    CHECK(a2 && in_spill_buf(a2) && filled(a2, 500, 0x5A));
+
+    /* Arena exhausted: fails cleanly. */
+    CHECK(mem_request(3000) == NULL);
+
+    /* Heap back: a spill block that can't grow in place moves out. */
+    heap_full = 0;
+    uint8_t *a3 = mem_resize(a2, 3500);
+    CHECK(a3 && !in_spill_buf(a3) && filled(a3, 500, 0x5A));
+
+    /* Detach refuses while anything lives in the arena. */
+    CHECK(!mem_detach_spill());
+    mem_release(h2);
+    CHECK(mem_detach_spill());
+    CHECK(mem_spill_size() == 0);
+    CHECK(mem_get_stats(&st) && st.total_heap == base_total);
+    CHECK(st.user_reserved == 3500 + sizeof(struct mem_direct_header));
+    mem_release(a3);
+    CHECK(mem_get_stats(&st) && st.user_reserved == 0);
+
+    /* Reattach works after a detach. */
+    CHECK(mem_attach_spill(spill_buf, sizeof(spill_buf)));
+    CHECK(mem_detach_spill());
+}
+
+static int provider_calls;
+static int provider_ok = 1;
+static bool provider(void)
+{
+    provider_calls++;
+    return provider_ok && mem_attach_spill(spill_buf, sizeof(spill_buf));
+}
+
+static void test_spill_lazy(void)
+{
+    struct mem_accounting_stats st;
+
+    mem_set_spill_provider(provider);
+
+    /* Room on the heap: the provider is never asked. */
+    uint8_t *h = mem_request(64);
+    CHECK(h && provider_calls == 0 && mem_spill_size() == 0);
+
+    /* CRT heap out of memory: claimed on the spot, the block lands in it. */
+    heap_full = 1;
+    uint8_t *a = mem_request(256);
+    CHECK(provider_calls == 1 && mem_spill_size() > 0);
+    CHECK(a && in_spill_buf(a));
+    heap_full = 0;
+    mem_release(a);
+    mem_release(h);
+    CHECK(mem_detach_spill());
+
+    /* Cap reached (CRT still has room): the claim raises the cap and the
+     * same request then succeeds. */
+    CHECK(mem_get_stats(&st));
+    size_t room = st.heap_limit - st.heap_used - st.user_reserved;
+    uint8_t *big = mem_request(room - sizeof(struct mem_direct_header));
+    CHECK(big && provider_calls == 1);
+    uint8_t *over = mem_request(1024);
+    CHECK(over && provider_calls == 2 && mem_spill_size() > 0);
+    mem_release(over);
+    mem_release(big);
+    CHECK(mem_detach_spill());
+
+    /* A provider that fails is asked only once until reset. */
+    provider_ok = 0;
+    heap_full = 1;
+    CHECK(mem_request(100) == NULL);
+    CHECK(mem_request(100) == NULL);
+    CHECK(provider_calls == 3);
+    mem_set_spill_provider(provider);       /* reset */
+    CHECK(mem_request(100) == NULL && provider_calls == 4);
+    heap_full = 0;
+    mem_set_spill_provider(NULL);
+}
+
 int main(void)
 {
     if (!mem_init_dynamic(64 * 1024, hw_malloc, hw_free, hw_realloc))
@@ -255,6 +389,8 @@ int main(void)
     }
     test_pool();
     test_ring();
+    test_spill();
+    test_spill_lazy();
     if (failures)
     {
         printf("mem allocator tests FAILED (%d)\n", failures);

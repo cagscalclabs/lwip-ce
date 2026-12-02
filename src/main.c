@@ -47,7 +47,9 @@ enum
     ROW_LOG_ENABLED,
     ROW_LOG_VERBOSITY,
     ROW_LOG_SLOTS,
-    ROW_LOG_VIEW
+    ROW_LOG_VIEW,
+    ROW_USERMEM_ENABLED,
+    ROW_USERMEM_MAX
 };
 
 static lwip_app_config_t g_cfg;
@@ -377,7 +379,8 @@ static void edit_hostname(void)
 }
 
 static int build_menu(ui_item_t *items, uint8_t *roles, char *tz, size_t tz_size, char *pcap, size_t pcap_size,
-                      char *slots, size_t slots_size, bool has_pcap, bool has_log)
+                      char *slots, size_t slots_size, char *usermem, size_t usermem_size, bool has_pcap,
+                      bool has_log)
 {
     uint8_t wifi_color;
     const char *wifi = app_wifi_summary(&wifi_color);
@@ -386,6 +389,7 @@ static int build_menu(ui_item_t *items, uint8_t *roles, char *tz, size_t tz_size
     format_tz(tz, tz_size, g_cfg.tz_offset_minutes);
     snprintf(pcap, pcap_size, "%u KiB", g_cfg.pcap_max_bytes / 1024u);
     snprintf(slots, slots_size, "%u", (unsigned)g_cfg.log_archive_slots);
+    snprintf(usermem, usermem_size, "%u KiB", (unsigned)g_cfg.usermem_max_kb);
 
 #define ADD(role, ...) (roles[count] = (role), items[count++] = (ui_item_t){__VA_ARGS__})
     ADD(ROW_SECTION, UI_ITEM_SECTION, "Network", NULL, NULL, false, 0);
@@ -415,6 +419,10 @@ static int build_menu(ui_item_t *items, uint8_t *roles, char *tz, size_t tz_size
     ADD(ROW_LOG_SLOTS, UI_ITEM_VALUE, "Archive slots", "left/right to change", slots, false, 0);
     if (has_log)
         ADD(ROW_LOG_VIEW, UI_ITEM_ACTION, "View log", "Inspect saved log", NULL, false, 0);
+    ADD(ROW_SECTION, UI_ITEM_SECTION, "Memory", NULL, NULL, false, 0);
+    ADD(ROW_USERMEM_ENABLED, UI_ITEM_TOGGLE, "Enable swap", "Use spare RAM when heap is full", NULL,
+        g_cfg.usermem_enabled != 0, 0);
+    ADD(ROW_USERMEM_MAX, UI_ITEM_VALUE, "Swap size", "left/right to change", usermem, false, 0);
 #undef ADD
     return count;
 }
@@ -439,11 +447,12 @@ static void restore_os_screen(void)
 
 int main(void)
 {
-    ui_item_t items[22];
-    uint8_t roles[22];
+    ui_item_t items[24];
+    uint8_t roles[24];
     char tz[16];
     char pcap[16];
     char slots[4];
+    char usermem[12];
     char log_names[LOG_MAX_SLOTS][9];
     char version[16];
     ui_list_t list = {1, 0};
@@ -463,8 +472,8 @@ int main(void)
 
     for (;;)
     {
-        int count = build_menu(items, roles, tz, sizeof tz, pcap, sizeof pcap, slots, sizeof slots, has_pcap,
-                               has_log);
+        int count = build_menu(items, roles, tz, sizeof tz, pcap, sizeof pcap, slots, sizeof slots, usermem,
+                               sizeof usermem, has_pcap, has_log);
 
         ui_frame("lwIP-CE Settings", version, NULL, 0, "enter: open   left/right: change   clear: save and quit");
         ui_list_draw(&list, items, count);
@@ -546,6 +555,16 @@ int main(void)
                 g_cfg.log_archive_slots--;
             if ((right || enter) && g_cfg.log_archive_slots < LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX)
                 g_cfg.log_archive_slots++;
+            break;
+        case ROW_USERMEM_ENABLED:
+            if (enter || left || right)
+                g_cfg.usermem_enabled = right ? 1 : left ? 0 : (uint8_t)!g_cfg.usermem_enabled;
+            break;
+        case ROW_USERMEM_MAX:
+            if (left && g_cfg.usermem_max_kb > LWIP_CFG_USERMEM_KB_MIN)
+                g_cfg.usermem_max_kb = (uint8_t)(g_cfg.usermem_max_kb - LWIP_CFG_USERMEM_KB_STEP);
+            if ((right || enter) && g_cfg.usermem_max_kb < LWIP_CFG_USERMEM_KB_MAX)
+                g_cfg.usermem_max_kb = (uint8_t)(g_cfg.usermem_max_kb + LWIP_CFG_USERMEM_KB_STEP);
             break;
         case ROW_LOG_VIEW:
             if (enter)

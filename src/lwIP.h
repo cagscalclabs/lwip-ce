@@ -53,8 +53,8 @@ extern "C" {
 /** lwIP-CE release version (distinct from the vendored upstream lwIP version). */
 #define LWIP_CE_VERSION_MAJOR 3
 #define LWIP_CE_VERSION_MINOR 2
-#define LWIP_CE_VERSION_PATCH 3
-#define LWIP_CE_VERSION_STRING "3.2.3"
+#define LWIP_CE_VERSION_PATCH 4
+#define LWIP_CE_VERSION_STRING "3.2.4"
 
     struct netif;
     struct tcp_pcb;
@@ -285,6 +285,13 @@ struct lwip_socket;
 
 uint8_t  lwip_start_last_error(void);
 uint8_t  lwip_get_start_errno(void);
+/** Cap lwIP's heap use at the caller's real heap size. The lwip_start()
+ *  macro calls this right after the bootstrap with the size of the
+ *  caller's toolchain heap (from its __heap_low/__heap_high linker
+ *  symbols: the space between its .bss and BSSHEAP_HIGH). Returns false,
+ *  with lwip_start_last_error() == 3, if that is under the 24 KB TLS floor
+ *  or below what lwIP already holds. */
+bool lwip_set_heap_size(size_t heap_bytes);
 /** Returns the NUL-terminated lwIP-CE release version string. */
 const char *lwip_version_string(void);
 void     lwip_stop(void);

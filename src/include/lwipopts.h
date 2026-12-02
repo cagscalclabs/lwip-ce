@@ -108,7 +108,7 @@ uint16_t lwip_ce_chksum(const void *dataptr, int len);
 #endif
 
 /* Compile-time sizing estimate only — not an actual runtime cap.
- * The real limit is determined by os_MemChk at lwip_init time. */
+ * The real limit is the caller's heap size, set by lwip_start(). */
 #define MAX_HEAP_USAGE (50u * 1024u)
 /* Pbuf pool budget. With MEMP_MEM_MALLOC + the custom allocator, pool counts
  * are a soft budget routed through the heap, and in practice the pool stays

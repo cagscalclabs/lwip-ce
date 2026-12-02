@@ -32,6 +32,8 @@ enum lwip_cfg_setting_id {
     LWIP_CFG_ID_CRYPTO_OFFLOAD,
     LWIP_CFG_ID_BRIDGE_RNG,
     LWIP_CFG_ID_OCSP_ENABLED,
+    LWIP_CFG_ID_USERMEM_ENABLED,
+    LWIP_CFG_ID_USERMEM_MAX_KB,
 };
 
 static const uint8_t lwip_cfg_magic[4] = {'L', 'W', 'C', 'F'};
@@ -116,6 +118,11 @@ static void lwip_app_config_normalize(lwip_app_config_t *cfg)
     cfg->crypto_offload = cfg->crypto_offload ? 1u : 0u;
     cfg->bridge_rng = cfg->bridge_rng ? 1u : 0u;
     cfg->ocsp_enabled = cfg->ocsp_enabled ? 1u : 0u;
+    cfg->usermem_enabled = cfg->usermem_enabled ? 1u : 0u;
+    if (cfg->usermem_max_kb < LWIP_CFG_USERMEM_KB_MIN ||
+        cfg->usermem_max_kb > LWIP_CFG_USERMEM_KB_MAX ||
+        cfg->usermem_max_kb % LWIP_CFG_USERMEM_KB_STEP != 0u)
+        cfg->usermem_max_kb = LWIP_CFG_USERMEM_KB_DEFAULT;
 
     switch (cfg->pcap_max_bytes)
     {
@@ -155,6 +162,8 @@ void lwip_app_config_defaults(lwip_app_config_t *cfg)
     cfg->crypto_offload = 1;
     cfg->bridge_rng = 1;
     cfg->ocsp_enabled = 0;
+    cfg->usermem_enabled = 0;
+    cfg->usermem_max_kb = LWIP_CFG_USERMEM_KB_DEFAULT;
 }
 
 static bool parse_serialized_config(lwip_app_config_t *cfg,
@@ -247,6 +256,14 @@ static bool parse_serialized_config(lwip_app_config_t *cfg,
         case LWIP_CFG_ID_OCSP_ENABLED:
             if (length != 1u) return false;
             cfg->ocsp_enabled = data[pos];
+            break;
+        case LWIP_CFG_ID_USERMEM_ENABLED:
+            if (length != 1u) return false;
+            cfg->usermem_enabled = data[pos];
+            break;
+        case LWIP_CFG_ID_USERMEM_MAX_KB:
+            if (length != 1u) return false;
+            cfg->usermem_max_kb = data[pos];
             break;
         default:
             /* Forward-compatible setting: retain framing, ignore value. */
@@ -414,7 +431,11 @@ bool lwip_app_config_save(const lwip_app_config_t *cfg)
         !append_setting(serialized, serialized_cap, &used,
                         LWIP_CFG_ID_BRIDGE_RNG, &normalized->bridge_rng, 1u) ||
         !append_setting(serialized, serialized_cap, &used,
-                        LWIP_CFG_ID_OCSP_ENABLED, &normalized->ocsp_enabled, 1u))
+                        LWIP_CFG_ID_OCSP_ENABLED, &normalized->ocsp_enabled, 1u) ||
+        !append_setting(serialized, serialized_cap, &used,
+                        LWIP_CFG_ID_USERMEM_ENABLED, &normalized->usermem_enabled, 1u) ||
+        !append_setting(serialized, serialized_cap, &used,
+                        LWIP_CFG_ID_USERMEM_MAX_KB, &normalized->usermem_max_kb, 1u))
         return false;
 
     write_u16_le(serialized + 6, (uint16_t)(used - LWIP_CFG_HEADER_SIZE));

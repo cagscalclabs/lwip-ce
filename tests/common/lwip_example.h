@@ -1142,7 +1142,8 @@ static bool lwip_example_stack_start(void)
     lwip_example_show("lwIP runtime", (const char *)NULL);
 
 #ifdef __cplusplus
-    if (!lwip_start_with_crt((void *)malloc, (void *)free, (void *)realloc))
+    if (!lwip_start_with_crt((void *)malloc, (void *)free, (void *)realloc) ||
+        !lwip_set_heap_size((size_t)(__heap_high - __heap_low)))
 #else
     if (!lwip_start()) /* bootstrap + stack init (no network yet) */
 #endif

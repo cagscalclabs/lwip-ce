@@ -498,3 +498,4 @@
 	export	tls_ocsp_free
 	export	lwip_wifi_sha384
 	export	lwip_wifi_sha512
+	export	lwip_set_heap_size
