@@ -1,0 +1,77 @@
+{
+  "description": "LZSS one-shot and streaming correctness against the host reference",
+  "transfer_files": [
+    "bin/XLZSS.8xp"
+  ],
+  "target": {
+    "name": "XLZSS",
+    "isASM": true
+  },
+  "sequence": [
+    "delay|3000",
+    "action|launch",
+    "delay|2000",
+    "hashWait|1",
+    "key|enter",
+    "hashWait|2",
+    "key|enter",
+    "hashWait|3",
+    "key|enter",
+    "hashWait|4",
+    "key|enter",
+    "hashWait|5",
+    "key|enter"
+  ],
+  "hashes": {
+    "1": {
+      "description": "One-shot output is byte-identical to the host reference (tools/lzss) and round-trips",
+      "start": "vram_start",
+      "size": "vram_16_size",
+      "label": "@success",
+      "expected_CRCs": [
+        "D1F2869F"
+      ],
+      "timeout": 60000
+    },
+    "2": {
+      "description": "Exact-fit capacities succeed; one byte short fails cleanly",
+      "start": "vram_start",
+      "size": "vram_16_size",
+      "label": "@success",
+      "expected_CRCs": [
+        "D1F2869F"
+      ],
+      "timeout": 60000
+    },
+    "3": {
+      "description": "Streaming encoder matches one-shot for every split, with the fast-RAM window clobbered in callbacks",
+      "start": "vram_start",
+      "size": "vram_16_size",
+      "label": "@success",
+      "expected_CRCs": [
+        "D1F2869F"
+      ],
+      "timeout": 60000
+    },
+    "4": {
+      "description": "Streaming decoder reproduces the input for every split",
+      "start": "vram_start",
+      "size": "vram_16_size",
+      "label": "@success",
+      "expected_CRCs": [
+        "D1F2869F"
+      ],
+      "timeout": 60000
+    },
+    "5": {
+      "description": "Malformed streams (truncated, out-of-window distance, lone flag byte, overflow) are rejected",
+      "start": "vram_start",
+      "size": "vram_16_size",
+      "label": "@success",
+      "expected_CRCs": [
+        "D1F2869F"
+      ],
+      "timeout": 60000
+    }
+  }
+}

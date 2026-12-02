@@ -34,6 +34,7 @@ enum lwip_cfg_setting_id {
     LWIP_CFG_ID_OCSP_ENABLED,
     LWIP_CFG_ID_USERMEM_ENABLED,
     LWIP_CFG_ID_USERMEM_MAX_KB,
+    LWIP_CFG_ID_LOG_ARCHIVE_KB,
 };
 
 static const uint8_t lwip_cfg_magic[4] = {'L', 'W', 'C', 'F'};
@@ -136,9 +137,10 @@ static void lwip_app_config_normalize(lwip_app_config_t *cfg)
         break;
     }
 
-    if (cfg->log_archive_slots < LWIP_CFG_LOG_ARCHIVE_SLOTS_MIN ||
-        cfg->log_archive_slots > LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX)
-        cfg->log_archive_slots = LWIP_CFG_LOG_ARCHIVE_SLOTS_DEFAULT;
+    if (cfg->log_archive_kb < LWIP_CFG_LOG_ARCHIVE_KB_MIN ||
+        cfg->log_archive_kb > LWIP_CFG_LOG_ARCHIVE_KB_MAX ||
+        cfg->log_archive_kb % LWIP_CFG_LOG_ARCHIVE_KB_STEP != 0u)
+        cfg->log_archive_kb = LWIP_CFG_LOG_ARCHIVE_KB_DEFAULT;
 
     cfg->hostname[LWIP_CFG_HOSTNAME_MAX - 1] = '\0';
 }
@@ -158,7 +160,7 @@ void lwip_app_config_defaults(lwip_app_config_t *cfg)
     cfg->tls_enabled = 1;
     cfg->pcap_enabled = 0;
     cfg->file_log_enabled = 0;
-    cfg->log_archive_slots = LWIP_CFG_LOG_ARCHIVE_SLOTS_DEFAULT;
+    cfg->log_archive_kb = LWIP_CFG_LOG_ARCHIVE_KB_DEFAULT;
     cfg->crypto_offload = 1;
     cfg->bridge_rng = 1;
     cfg->ocsp_enabled = 0;
@@ -170,6 +172,7 @@ static bool parse_serialized_config(lwip_app_config_t *cfg,
                                     const uint8_t *data, size_t size)
 {
     uint32_t seen = 0;
+    uint8_t legacy_slots = 0;
     size_t pos;
 
     if (size < LWIP_CFG_HEADER_SIZE ||
@@ -239,7 +242,7 @@ static bool parse_serialized_config(lwip_app_config_t *cfg,
             break;
         case LWIP_CFG_ID_LOG_ARCHIVE_SLOTS:
             if (length != 1u) return false;
-            cfg->log_archive_slots = data[pos];
+            legacy_slots = data[pos];
             break;
         case LWIP_CFG_ID_LOG_VERBOSITY:
             if (length != 1u) return false;
@@ -265,6 +268,10 @@ static bool parse_serialized_config(lwip_app_config_t *cfg,
             if (length != 1u) return false;
             cfg->usermem_max_kb = data[pos];
             break;
+        case LWIP_CFG_ID_LOG_ARCHIVE_KB:
+            if (length != 1u) return false;
+            cfg->log_archive_kb = data[pos];
+            break;
         default:
             /* Forward-compatible setting: retain framing, ignore value. */
             break;
@@ -274,6 +281,13 @@ static bool parse_serialized_config(lwip_app_config_t *cfg,
             seen |= bit;
         pos += length;
     }
+
+    /* A config from before the archive budget only has a slot count: each
+     * slot was 16 KiB, so keep the same flash footprint. */
+    if (!(seen & ((uint32_t)1u << LWIP_CFG_ID_LOG_ARCHIVE_KB)) &&
+        legacy_slots >= LWIP_CFG_LOG_ARCHIVE_SLOTS_MIN &&
+        legacy_slots <= LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX)
+        cfg->log_archive_kb = (uint8_t)(legacy_slots * 16u);
 
     lwip_app_config_normalize(cfg);
     return true;
@@ -377,6 +391,7 @@ bool lwip_app_config_save(const lwip_app_config_t *cfg)
     const size_t serialized_cap = sizeof(g_cfg_io.serialized);
     lwip_app_config_t *normalized = &g_cfg_io.normalized;
     uint8_t scalar[2];
+    uint8_t legacy_slots;
     uint8_t h;
     size_t hostname_len = 0;
     size_t used = LWIP_CFG_HEADER_SIZE;
@@ -394,6 +409,11 @@ bool lwip_app_config_save(const lwip_app_config_t *cfg)
     {
         hostname_len++;
     }
+
+    /* Nearest slot count for older readers (see app_config.h). */
+    legacy_slots = (uint8_t)(normalized->log_archive_kb / 16u);
+    if (legacy_slots > LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX)
+        legacy_slots = LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX;
 
     memcpy(serialized, lwip_cfg_magic, sizeof(lwip_cfg_magic));
     serialized[4] = LWIP_CFG_FORMAT_VERSION;
@@ -422,7 +442,7 @@ bool lwip_app_config_save(const lwip_app_config_t *cfg)
     if (!append_setting(serialized, serialized_cap, &used,
                         LWIP_CFG_ID_FILE_LOG_ENABLED, &normalized->file_log_enabled, 1u) ||
         !append_setting(serialized, serialized_cap, &used,
-                        LWIP_CFG_ID_LOG_ARCHIVE_SLOTS, &normalized->log_archive_slots, 1u) ||
+                        LWIP_CFG_ID_LOG_ARCHIVE_SLOTS, &legacy_slots, 1u) ||
         !append_setting(serialized, serialized_cap, &used,
                         LWIP_CFG_ID_LOG_VERBOSITY, &normalized->log_verbosity, 1u))
         return false;
@@ -435,7 +455,9 @@ bool lwip_app_config_save(const lwip_app_config_t *cfg)
         !append_setting(serialized, serialized_cap, &used,
                         LWIP_CFG_ID_USERMEM_ENABLED, &normalized->usermem_enabled, 1u) ||
         !append_setting(serialized, serialized_cap, &used,
-                        LWIP_CFG_ID_USERMEM_MAX_KB, &normalized->usermem_max_kb, 1u))
+                        LWIP_CFG_ID_USERMEM_MAX_KB, &normalized->usermem_max_kb, 1u) ||
+        !append_setting(serialized, serialized_cap, &used,
+                        LWIP_CFG_ID_LOG_ARCHIVE_KB, &normalized->log_archive_kb, 1u))
         return false;
 
     write_u16_le(serialized + 6, (uint16_t)(used - LWIP_CFG_HEADER_SIZE));

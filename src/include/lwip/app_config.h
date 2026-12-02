@@ -26,10 +26,19 @@
  * the running program, whoever calls them. */
 #define LWIP_APPVAR_RAM_FLOOR (4u * 1024u)
 
-/* Range for the user-configurable archive slot count. */
+/* Log archive budget: total archived (compressed) log bytes to keep, in KiB.
+ * Each rotation adds one compressed slot; the oldest slots are deleted until
+ * the archive fits. Stored as one byte; 16 KiB steps. */
+#define LWIP_CFG_LOG_ARCHIVE_KB_MIN     16u
+#define LWIP_CFG_LOG_ARCHIVE_KB_MAX     240u
+#define LWIP_CFG_LOG_ARCHIVE_KB_STEP    16u
+#define LWIP_CFG_LOG_ARCHIVE_KB_DEFAULT 32u
+
+/* Former setting: a fixed count of uncompressed 16 KiB archive slots. Read
+ * only to migrate a saved count to a budget (slots * 16 KiB), and still
+ * written so an older lwIP-CE reading this config keeps a similar size. */
 #define LWIP_CFG_LOG_ARCHIVE_SLOTS_MIN     1u
 #define LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX     9u
-#define LWIP_CFG_LOG_ARCHIVE_SLOTS_DEFAULT 2u
 
 #define LWIP_CFG_DNS                  (1u << 0) /* legacy config bit */
 #define LWIP_CFG_LOG_USB              (1u << 1) /* legacy config bit */
@@ -83,7 +92,7 @@ typedef struct lwip_app_config {
     uint8_t tls_enabled;
     uint8_t pcap_enabled;       /* User-persisted PCAP on/off toggle. */
     uint8_t file_log_enabled;   /* Route all events to lwIPLog appvar. */
-    uint8_t log_archive_slots;  /* How many archive slots to keep (1-9). */
+    uint8_t log_archive_kb;     /* Archive budget in KiB (see LWIP_CFG_LOG_ARCHIVE_KB_*). */
     uint8_t crypto_offload; /* hand X25519 and RSA checks to the Wi-Fi bridge */
     uint8_t bridge_rng;     /* seed every random byte from the bridge TRNG */
     uint8_t ocsp_enabled;   /* check certificate revocation via OCSP */

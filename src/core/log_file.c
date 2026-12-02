@@ -16,6 +16,7 @@
 #include "../lwIP.h"
 #include "../lwip-imports.h"
 #include "../drivers/rtc_tod.h"
+#include "../parsers/lzss.h"
 
 /* Log line format (plain ASCII, newline-terminated):
  *
@@ -60,7 +61,9 @@
  * Ring metadata layout in lwIPLgMD (4 bytes; archived, survives a RAM clear):
  *   [0] head        — index of the oldest archive slot
  *   [1] count       — number of occupied archive slots
- *   [2] max_slots   — saved copy of the user setting
+ *   [2] max_slots   — ring size: LWIP_LOG_RING_SLOTS.  A smaller value is a
+ *                     ring written before the archive budget, when this was
+ *                     the user's slot count (1-9); ring_migrate() converts it.
  *   [3] open        — 1 between lwip_log_file_start() and _stop(). Still set
  *                     at the next start means the previous session never
  *                     stopped: a crash/NMI reset, a RAM clear, or a program
@@ -74,7 +77,7 @@ typedef struct { uint8_t head, count, max_slots, open; } log_ring_t;
 
 static uint8_t     *g_stage        = NULL;
 static size_t       g_stage_used   = 0;
-static uint8_t      g_max_slots    = LWIP_CFG_LOG_ARCHIVE_SLOTS_DEFAULT;
+static uint32_t     g_budget       = (uint32_t)LWIP_CFG_LOG_ARCHIVE_KB_DEFAULT * 1024u;
 static bool         g_running      = false;
 static lwip_event_fn g_prev_cb     = NULL;
 
@@ -85,13 +88,13 @@ static lwip_event_fn g_prev_cb     = NULL;
 static void ring_read(log_ring_t *r)
 {
     uint8_t h = file_fn.ti_open(LWIP_LOG_META_APPVAR, "r");
-    if (!h) { r->head = 0; r->count = 0; r->max_slots = g_max_slots; r->open = 0; return; }
+    if (!h) { r->head = 0; r->count = 0; r->max_slots = LWIP_LOG_RING_SLOTS; r->open = 0; return; }
     uint8_t buf[4] = {0};
     file_fn.ti_read(buf, 1, 4, h);
     file_fn.ti_close(h);
     r->head      = buf[0];
     r->count     = buf[1];
-    r->max_slots = buf[2] ? buf[2] : g_max_slots;
+    r->max_slots = buf[2] ? buf[2] : LWIP_LOG_RING_SLOTS;
     r->open      = buf[3] == 1;
 }
 
@@ -118,75 +121,182 @@ static void slot_name(uint8_t idx, char out[9])
     out[8] = '\0';
 }
 
+/* Size of archive slot idx, 0 if it doesn't exist. */
+static uint16_t slot_size(uint8_t idx)
+{
+    char name[9];
+    uint8_t h;
+    uint16_t sz;
+    slot_name(idx, name);
+    h = file_fn.ti_open(name, "r");
+    if (!h)
+        return 0;
+    sz = file_fn.ti_getsize(h);
+    file_fn.ti_close(h);
+    return sz;
+}
+
+static void slot_delete(uint8_t idx)
+{
+    char name[9];
+    slot_name(idx, name);
+    file_fn.ti_delete(name);
+}
+
+/* Convert a ring written before the archive budget, whose ring size was the
+ * user's slot count (1-9), to the LWIP_LOG_RING_SLOTS ring.  Slot names are
+ * kept: if the old ring had not wrapped its slots are already in order.  If
+ * it had, the newest run (from index 0) is kept and the older run is
+ * dropped, since renaming archived slots would need RAM for each copy. */
+static void ring_migrate(log_ring_t *r)
+{
+    uint8_t old = r->max_slots;
+    if (old == LWIP_LOG_RING_SLOTS)
+        return;
+    if (old == 0 || old > LWIP_LOG_RING_SLOTS || r->head >= old || r->count > old)
+    {
+        r->head = 0;
+        r->count = 0;
+    }
+    else if ((unsigned)r->head + r->count > old)
+    {
+        for (uint8_t i = r->head; i < old; i++)
+            slot_delete(i);
+        r->count = (uint8_t)(r->head + r->count - old);
+        r->head = 0;
+    }
+    r->max_slots = LWIP_LOG_RING_SLOTS;
+}
+
+/* Scratch appvar holding the compressed log between the steps below. */
+#define LOG_TMP_APPVAR "lwIPLgTM"
+
+/* Move the active log (active_size bytes) into a new archived appvar `name`:
+ * compressed with a LWIP_LOG_SLOT_* header, or as plain text (renamed, as
+ * before compression existed) if it doesn't get smaller.
+ *
+ * fileioc's ti_Resize does not keep a variable's contents, so a variable is
+ * only ever sized while empty: compress into a scratch appvar, delete the
+ * active log (freeing its RAM), create the slot at its exact size, copy. Peak
+ * extra RAM is one active log's worth, which the caller has checked is free.
+ * Needs no heap: lzss_compress() works on the appvars' data in place.
+ * Returns false if the slot wasn't made; the active log then survives unless
+ * the failure came after it was already compressed and deleted, in which
+ * case the compressed text is dropped with the scratch appvar. */
+static bool slot_store(const char *name, uint16_t active_size)
+{
+    uint8_t th, ah, sh;
+    size_t cap = (size_t)active_size - LWIP_LOG_SLOT_HDR_LEN;
+    size_t len = LZSS_ERR;
+    uint8_t *dst;
+
+    file_fn.ti_delete(LOG_TMP_APPVAR);
+    th = file_fn.ti_open(LOG_TMP_APPVAR, "w");
+    if (!th)
+        return false;
+    if (file_fn.ti_resize(cap, th) == (int)cap &&
+        (ah = file_fn.ti_open(LWIP_LOG_APPVAR, "r")) != 0)
+    {
+        /* Data pointers are taken after every create/resize above and used
+         * before anything else allocates. */
+        len = lzss_compress(file_fn.ti_getdataptr(ah), active_size,
+                            file_fn.ti_getdataptr(th), cap);
+        file_fn.ti_close(ah);
+    }
+    if (len == LZSS_ERR)
+    {
+        file_fn.ti_close(th);
+        file_fn.ti_delete(LOG_TMP_APPVAR);
+        if (!file_fn.ti_rename(LWIP_LOG_APPVAR, name))
+            return false;
+        sh = file_fn.ti_open(name, "r+");
+        if (sh)
+        {
+            file_fn.ti_setarchivestatus(1, sh);
+            file_fn.ti_close(sh);
+        }
+        return true;
+    }
+
+    file_fn.ti_delete(LWIP_LOG_APPVAR);
+    sh = file_fn.ti_open(name, "w");
+    if (!sh || file_fn.ti_resize(len + LWIP_LOG_SLOT_HDR_LEN, sh) != (int)(len + LWIP_LOG_SLOT_HDR_LEN))
+    {
+        if (sh)
+            file_fn.ti_close(sh);
+        file_fn.ti_delete(name);
+        file_fn.ti_close(th);
+        file_fn.ti_delete(LOG_TMP_APPVAR);
+        return false;
+    }
+    dst = file_fn.ti_getdataptr(sh);
+    memcpy(dst, LWIP_LOG_SLOT_MAGIC, LWIP_LOG_SLOT_MAGIC_LEN);
+    dst[4] = (uint8_t)active_size;
+    dst[5] = (uint8_t)(active_size >> 8);
+    memcpy(dst + LWIP_LOG_SLOT_HDR_LEN, file_fn.ti_getdataptr(th), len);
+    file_fn.ti_setarchivestatus(1, sh);
+    file_fn.ti_close(sh);
+    file_fn.ti_close(th);
+    file_fn.ti_delete(LOG_TMP_APPVAR);
+    return true;
+}
+
 /* ---------------------------------------------------------------------------
- * Rotation: rename lwIPLog → lwIPLgXX, update ring metadata.
- * Called only when the active file is full. Returns false if it didn't
- * rotate, leaving the active log as it was.
+ * Rotation: compress lwIPLog into the next archive slot, then delete the
+ * oldest slots while the archive is over budget.  Called only when the
+ * active file is full.  Returns false if it didn't rotate, leaving the
+ * active log as it was.
  * ------------------------------------------------------------------------- */
 
-/* ti_Rename copies the variable with CreateVar and doesn't check free RAM
- * first, so with too little RAM the OS throws ERR: Memory and kills the
- * program. Make sure the copy fits (plus a little for the VAT entry and
- * the OS) before starting. */
+/* CreateVar/InsertMem don't check free RAM first, so with too little RAM the
+ * OS throws ERR: Memory and kills the program. slot_store() needs one active
+ * log's worth of extra RAM at its peak (the scratch appvar, or the copy a
+ * rename makes); make sure that fits, plus a little for the VAT entries and
+ * the OS, before starting. */
 #define LOG_ROTATE_RAM_MARGIN 1024u
 
 static bool log_rotate(uint16_t active_size)
 {
     log_ring_t r;
     void *free_start;
+    char name[9];
+    uint8_t idx;
+    uint32_t total = 0;
 
-    if (os_MemChk(&free_start) < (size_t)active_size + LOG_ROTATE_RAM_MARGIN)
+    if (os_MemChk(&free_start) <
+        (size_t)active_size + LWIP_LOG_SLOT_HDR_LEN + LOG_ROTATE_RAM_MARGIN)
         return false;
     ring_read(&r);
+    ring_migrate(&r);
 
-    /* If max_slots shrank since these slots were written (e.g. the user
-     * lowered the archive-slot setting), the saved count can exceed the new
-     * max. Evict the extra oldest slots first so count/head/max_slots stay
-     * consistent; otherwise (head + i) % max_slots aliases two logical
-     * slots onto the same index and the viewer shows one archive twice. */
-    while (r.count > g_max_slots)
+    /* Ring full: the oldest slot makes room regardless of the budget. */
+    if (r.count >= LWIP_LOG_RING_SLOTS)
     {
-        char orphan[9];
-        slot_name(r.head, orphan);
-        file_fn.ti_delete(orphan);
-        r.head = (uint8_t)((r.head + 1u) % (r.max_slots ? r.max_slots : g_max_slots));
+        slot_delete(r.head);
+        r.head = (uint8_t)((r.head + 1u) % LWIP_LOG_RING_SLOTS);
         r.count--;
     }
-    r.max_slots = g_max_slots;
 
-    uint8_t write_idx;
-    if (r.count < r.max_slots)
+    idx = (uint8_t)((r.head + r.count) % LWIP_LOG_RING_SLOTS);
+    slot_name(idx, name);
+    file_fn.ti_delete(name);
+    if (!slot_store(name, active_size))
     {
-        /* Free slot: (head + count) % max_slots */
-        write_idx = (uint8_t)((r.head + r.count) % r.max_slots);
-        r.count++;
-    }
-    else
-    {
-        /* All slots full: evict oldest (head), advance head. */
-        write_idx = r.head;
-        r.head = (uint8_t)((r.head + 1u) % r.max_slots);
-        /* count stays at max_slots */
-    }
-
-    char aname[9];
-    slot_name(write_idx, aname);
-
-    /* Delete the target slot if it exists, then rename active log into it. */
-    file_fn.ti_delete(aname);
-    if (!file_fn.ti_rename(LWIP_LOG_APPVAR, aname))
-    {
-        /* Rename failed: the active log is still intact under its old name.
-         * Do not advance the ring or let the next flush truncate it. */
+        /* Metadata may have been migrated; keep that. */
+        ring_write(&r);
         return false;
     }
+    r.count++;
 
-    /* Archive the slot (survives a RAM clear). */
-    uint8_t ah = file_fn.ti_open(aname, "r+");
-    if (ah)
+    /* Keep the newest slot always; drop the oldest while over budget. */
+    for (uint8_t i = 0; i < r.count; i++)
+        total += slot_size((uint8_t)((r.head + i) % LWIP_LOG_RING_SLOTS));
+    while (r.count > 1 && total > g_budget)
     {
-        file_fn.ti_setarchivestatus(1, ah);
-        file_fn.ti_close(ah);
+        total -= slot_size(r.head);
+        slot_delete(r.head);
+        r.head = (uint8_t)((r.head + 1u) % LWIP_LOG_RING_SLOTS);
+        r.count--;
     }
 
     ring_write(&r);
@@ -563,20 +673,20 @@ void lwip_log_file_clock_set(const char *source, const char *from, const char *t
  * Public API
  * ------------------------------------------------------------------------- */
 
-bool lwip_log_file_start(uint8_t max_archive_slots)
+bool lwip_log_file_start(uint8_t archive_kb)
 {
     if (g_running)
         return true;
-    if (max_archive_slots < LWIP_CFG_LOG_ARCHIVE_SLOTS_MIN)
-        max_archive_slots = LWIP_CFG_LOG_ARCHIVE_SLOTS_MIN;
-    if (max_archive_slots > LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX)
-        max_archive_slots = LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX;
+    if (archive_kb < LWIP_CFG_LOG_ARCHIVE_KB_MIN)
+        archive_kb = LWIP_CFG_LOG_ARCHIVE_KB_MIN;
+    if (archive_kb > LWIP_CFG_LOG_ARCHIVE_KB_MAX)
+        archive_kb = LWIP_CFG_LOG_ARCHIVE_KB_MAX;
 
     g_stage = (uint8_t *)mem_malloc(LOG_STAGE_SIZE);
     if (!g_stage)
         return false;
 
-    g_max_slots   = max_archive_slots;
+    g_budget      = (uint32_t)archive_kb * 1024u;
     g_stage_used  = 0;
     g_prev_cb     = lwip_get_event_cb();
     g_running     = true;
