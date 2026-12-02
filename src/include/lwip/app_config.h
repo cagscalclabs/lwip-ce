@@ -20,6 +20,12 @@
  * by log_file.c and the config app. */
 #define LWIP_CFG_LOG_FILE_MAX_BYTES  (16u * 1024u)
 
+/* lwIP's own appvar writes (PCAP, log) stop while this much RAM would no
+ * longer be free afterwards. Running user RAM dry makes OS routines that
+ * don't check first (CreateVar, Arc_Unarc, ...) throw ERR: Memory and kill
+ * the running program, whoever calls them. */
+#define LWIP_APPVAR_RAM_FLOOR (4u * 1024u)
+
 /* Range for the user-configurable archive slot count. */
 #define LWIP_CFG_LOG_ARCHIVE_SLOTS_MIN     1u
 #define LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX     9u
@@ -46,13 +52,13 @@
  * the unified event callback (lwip_set_event_cb). */
 #define LWIP_CFG_LOG_ENABLED_DEF    1u
 
-/* Spare user RAM: when enabled and lwIP's heap fills up, lwIP claims a
- * block of free user RAM, up to this many KiB, and allocates from it too
- * (the library caps it and always leaves some RAM free; see
- * drivers/usermem.h). */
+/* Swap: when enabled and lwIP's heap fills up, lwIP claims a block of free
+ * user RAM, up to usermem_max_kb KiB, and allocates from it too. The real
+ * limit is half of free RAM (see drivers/usermem.h); the settings app tops
+ * out there. KB_MAX only bounds the stored byte. */
 #define LWIP_CFG_USERMEM_KB_MIN     4u
-#define LWIP_CFG_USERMEM_KB_MAX     48u
-#define LWIP_CFG_USERMEM_KB_STEP    4u
+#define LWIP_CFG_USERMEM_KB_MAX     254u
+#define LWIP_CFG_USERMEM_KB_STEP    2u
 #define LWIP_CFG_USERMEM_KB_DEFAULT 16u
 
 /* User-configurable verbosity gate (see lwip_log_verbosity_t). Persisted as

@@ -22,18 +22,11 @@ size_t usermem_claim(size_t want)
         return g_usermem_size;
     }
     free_ram = os_MemChk(&free_start);
-    if (free_ram <= USERMEM_RESERVE_BYTES)
-    {
-        return 0;
-    }
-    free_ram -= USERMEM_RESERVE_BYTES;
+    /* Hard cap: half of free RAM, rounded down to a whole KiB. */
+    free_ram = (free_ram / 2u) & ~(size_t)1023u;
     if (want > free_ram)
     {
         want = free_ram;
-    }
-    if (want > USERMEM_CAP_BYTES)
-    {
-        want = USERMEM_CAP_BYTES;
     }
     if (want < USERMEM_MIN_BYTES)
     {

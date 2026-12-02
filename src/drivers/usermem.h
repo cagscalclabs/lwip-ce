@@ -20,11 +20,10 @@
  * fixed, and the OS frees it with the program on exit even if lwIP never
  * gets to. */
 
-/* Never claim more than this, whatever the setting says. */
-#define USERMEM_CAP_BYTES     (48u * 1024u)
-/* Always leave at least this much free RAM for variables (PCAP and log
- * appvars, the app's own) and the OS. */
-#define USERMEM_RESERVE_BYTES (16u * 1024u)
+/* Hard cap: never claim more than half of the free RAM os_MemChk()
+ * reports, rounded down to a whole KiB, whatever the setting says. The
+ * other half stays free for variables (PCAP and log appvars, the app's
+ * own) and the OS. */
 /* Not worth claiming less than this. */
 #define USERMEM_MIN_BYTES     (2u * 1024u)
 

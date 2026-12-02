@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <ti/vars.h> /* os_MemChk */
 #include "lwip/netif.h"
 #include "lwip/debug.h"
 #include "lwip/app_config.h"
@@ -170,6 +171,13 @@ static pcap_append_result_t pcap_append_appvar(const uint8_t *src, size_t nbytes
 
     size_t write_len = pcap_prefix_within_limit(
         src, nbytes, max_size - current_size);
+    void *free_start;
+    if (os_MemChk(&free_start) < write_len + LWIP_APPVAR_RAM_FLOOR)
+    {
+        /* RAM is nearly gone: end the capture rather than take the rest. */
+        file_fn.ti_close(h);
+        return PCAP_APPEND_FULL;
+    }
     file_fn.ti_seek(0, SEEK_END, h);
     size_t written = write_len ? file_fn.ti_write(src, 1, write_len, h) : 0;
     file_fn.ti_close(h);

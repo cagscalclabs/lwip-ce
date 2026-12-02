@@ -378,6 +378,21 @@ static void edit_hostname(void)
         snprintf(g_cfg.hostname, sizeof g_cfg.hostname, "%s", buffer);
 }
 
+/* Swap size limit: the highest multiple of the step that is at most half
+ * of free RAM, the same hard cap the library applies when it claims. */
+static uint8_t swap_max_kb(void)
+{
+    void *free_start;
+    size_t kb = os_MemChk(&free_start) / 2u / 1024u;
+
+    kb -= kb % LWIP_CFG_USERMEM_KB_STEP;
+    if (kb > LWIP_CFG_USERMEM_KB_MAX)
+        kb = LWIP_CFG_USERMEM_KB_MAX;
+    if (kb < LWIP_CFG_USERMEM_KB_MIN)
+        kb = LWIP_CFG_USERMEM_KB_MIN;
+    return (uint8_t)kb;
+}
+
 static int build_menu(ui_item_t *items, uint8_t *roles, char *tz, size_t tz_size, char *pcap, size_t pcap_size,
                       char *slots, size_t slots_size, char *usermem, size_t usermem_size, bool has_pcap,
                       bool has_log)
@@ -389,6 +404,8 @@ static int build_menu(ui_item_t *items, uint8_t *roles, char *tz, size_t tz_size
     format_tz(tz, tz_size, g_cfg.tz_offset_minutes);
     snprintf(pcap, pcap_size, "%u KiB", g_cfg.pcap_max_bytes / 1024u);
     snprintf(slots, slots_size, "%u", (unsigned)g_cfg.log_archive_slots);
+    if (g_cfg.usermem_max_kb > swap_max_kb())
+        g_cfg.usermem_max_kb = swap_max_kb();
     snprintf(usermem, usermem_size, "%u KiB", (unsigned)g_cfg.usermem_max_kb);
 
 #define ADD(role, ...) (roles[count] = (role), items[count++] = (ui_item_t){__VA_ARGS__})
@@ -563,7 +580,7 @@ int main(void)
         case ROW_USERMEM_MAX:
             if (left && g_cfg.usermem_max_kb > LWIP_CFG_USERMEM_KB_MIN)
                 g_cfg.usermem_max_kb = (uint8_t)(g_cfg.usermem_max_kb - LWIP_CFG_USERMEM_KB_STEP);
-            if ((right || enter) && g_cfg.usermem_max_kb < LWIP_CFG_USERMEM_KB_MAX)
+            if ((right || enter) && g_cfg.usermem_max_kb + LWIP_CFG_USERMEM_KB_STEP <= swap_max_kb())
                 g_cfg.usermem_max_kb = (uint8_t)(g_cfg.usermem_max_kb + LWIP_CFG_USERMEM_KB_STEP);
             break;
         case ROW_LOG_VIEW:

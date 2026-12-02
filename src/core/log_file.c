@@ -7,6 +7,7 @@
 #define LWIP_DBG_MODULE  LWIP_DBG_MOD_LWIP
 
 #include <sys/rtc.h>
+#include <ti/vars.h> /* os_MemChk */
 
 #include "lwip/log_file.h"
 #include "lwip/app_config.h"
@@ -119,12 +120,23 @@ static void slot_name(uint8_t idx, char out[9])
 
 /* ---------------------------------------------------------------------------
  * Rotation: rename lwIPLog → lwIPLgXX, update ring metadata.
- * Called only when the active file is full.
+ * Called only when the active file is full. Returns false if it didn't
+ * rotate, leaving the active log as it was.
  * ------------------------------------------------------------------------- */
 
-static void log_rotate(void)
+/* ti_Rename copies the variable with CreateVar and doesn't check free RAM
+ * first, so with too little RAM the OS throws ERR: Memory and kills the
+ * program. Make sure the copy fits (plus a little for the VAT entry and
+ * the OS) before starting. */
+#define LOG_ROTATE_RAM_MARGIN 1024u
+
+static bool log_rotate(uint16_t active_size)
 {
     log_ring_t r;
+    void *free_start;
+
+    if (os_MemChk(&free_start) < (size_t)active_size + LOG_ROTATE_RAM_MARGIN)
+        return false;
     ring_read(&r);
 
     /* If max_slots shrank since these slots were written (e.g. the user
@@ -166,7 +178,7 @@ static void log_rotate(void)
     {
         /* Rename failed: the active log is still intact under its old name.
          * Do not advance the ring or let the next flush truncate it. */
-        return;
+        return false;
     }
 
     /* Archive the slot (survives a RAM clear). */
@@ -179,6 +191,7 @@ static void log_rotate(void)
 
     ring_write(&r);
     /* Active log is now gone; next flush will create a fresh one. */
+    return true;
 }
 
 /* ---------------------------------------------------------------------------
@@ -206,6 +219,15 @@ static void log_flush_internal(void)
                    ? (uint16_t)(LWIP_CFG_LOG_FILE_MAX_BYTES - current_size)
                    : 0u;
 
+    void *free_start;
+    if (space > 0 &&
+        os_MemChk(&free_start) < (size_t)g_stage_used + LWIP_APPVAR_RAM_FLOOR)
+    {
+        /* RAM is nearly gone: drop this batch rather than take the rest. */
+        file_fn.ti_close(h);
+        g_stage_used = 0;
+        return;
+    }
     if (space > 0)
     {
         size_t write_len = g_stage_used < space ? g_stage_used : (size_t)space;
@@ -226,13 +248,24 @@ static void log_flush_internal(void)
     file_fn.ti_close(h);
 
     /* If the file is now full, rotate it into an archive slot. */
+    bool full = false;
+    bool rotated = false;
     h = file_fn.ti_open(LWIP_LOG_APPVAR, "r");
     if (h)
     {
         uint16_t sz = file_fn.ti_getsize(h);
         file_fn.ti_close(h);
-        if (sz >= LWIP_CFG_LOG_FILE_MAX_BYTES)
-            log_rotate();
+        full = sz >= LWIP_CFG_LOG_FILE_MAX_BYTES;
+        if (full)
+            rotated = log_rotate(sz);
+    }
+
+    /* The log is full and couldn't rotate (low RAM): keep it as it is and
+     * drop what's staged. Opening it with "w" below would truncate it. */
+    if (full && !rotated)
+    {
+        g_stage_used = 0;
+        return;
     }
 
     /* If staged bytes remain (they fit in the next file), write them now. */

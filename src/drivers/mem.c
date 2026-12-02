@@ -606,7 +606,11 @@ static bool mem_buffer_resize(struct mem_buffer *rb, size_t new_cap)
 
     uint8_t *new_buf = NULL;
     size_t current_head = (rb->type == MEM_BUFFER_RING) ? rb->u.ring.head : 0;
-    if (g_mem_cfg.realloc_fn && current_head == 0 && current_len <= old_cap)
+    /* Secure buffers never use realloc: a block that moves (within the CRT
+     * heap, or between it and the spill arena) leaves its old copy behind
+     * unzeroed. The copy path below zeroes the old block before freeing. */
+    if (g_mem_cfg.realloc_fn && current_head == 0 && current_len <= old_cap &&
+        (rb->flags & BUFFER_SECURE_MODE) == 0)
     {
         if ((rb->flags & BUFFER_SECURE_MODE) != 0 && shrink > 0)
         {
@@ -895,6 +899,10 @@ bool mem_detach_spill(void)
         g_mem_cfg.max_heap = (g_mem_cfg.max_heap > g_mem_spill_size) ?
             g_mem_cfg.max_heap - g_mem_spill_size : 0;
     }
+    /* Freed blocks keep their old bytes (secure buffers zero themselves
+     * before freeing; others don't). Wipe it all before the region goes
+     * back to the OS as free RAM. */
+    tls_secure_memzero(g_mem_static.base, g_mem_static.size);
     memset(&g_mem_static, 0, sizeof(g_mem_static));
     g_mem_spill_active = false;
     g_mem_spill_size = 0;

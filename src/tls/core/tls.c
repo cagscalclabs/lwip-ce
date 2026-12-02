@@ -300,14 +300,17 @@ static void tls_psk_cache_save(void)
     uint8_t h = file_fn.ti_open(TLS_PSK_CACHE_APPVAR, "w");
     if (!h)
         return;
-    file_fn.ti_resize(total, h);
-    file_fn.ti_write(&hdr, sizeof(hdr), 1, h);
-    for (unsigned i = 0; i < TLS_PSK_CACHE_MAX_ENTRIES; i++)
+    /* Low RAM makes resize/write fail: don't leave a partial cache. */
+    bool ok = file_fn.ti_resize(total, h) == (int)total &&
+              file_fn.ti_write(&hdr, sizeof(hdr), 1, h) == 1u;
+    for (unsigned i = 0; ok && i < TLS_PSK_CACHE_MAX_ENTRIES; i++)
     {
         if (g_psk_cache[i].in_use && !tls_psk_cache_entry_expired(&g_psk_cache[i], now))
-            file_fn.ti_write(&g_psk_cache[i], sizeof(struct tls_psk_cache_entry), 1, h);
+            ok = file_fn.ti_write(&g_psk_cache[i], sizeof(struct tls_psk_cache_entry), 1, h) == 1u;
     }
     file_fn.ti_close(h);
+    if (!ok)
+        file_fn.ti_delete(TLS_PSK_CACHE_APPVAR);
 }
 
 bool tls_init(void)
