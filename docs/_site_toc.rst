@@ -9,6 +9,7 @@
    acm-bridge
    flasher
    parsing
+   compression
    using-cryptography
    debugging
    technical-details

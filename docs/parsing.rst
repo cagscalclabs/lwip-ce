@@ -119,3 +119,9 @@ body from parallel key and value arrays. Percent-encoding follows RFC 3986.
 
 Individual percent-encode and percent-decode helpers are in
 ``lwip/parsers/url.h`` for use with raw URI components.
+
+Compression
+-----------
+
+``lwip/parsers/lzss.h`` compresses and decompresses buffers and streams. See
+:doc:`compression`.

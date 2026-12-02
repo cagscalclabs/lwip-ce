@@ -54,6 +54,7 @@ Where to start
 - :doc:`using-the-network`: Using sockets, PCBs, and networking details.
 - :doc:`using-wifi`: The Wi-Fi bridge and the Wi-Fi control API.
 - :doc:`parsing`: Using the JSON, XML, and URL encode parsers.
+- :doc:`compression`: LZSS compression, compressed logs, and benchmarks.
 - :doc:`using-cryptography`: Using the cryptography subsystem.
 - :doc:`debugging`: Using the stack debugging tools.
 - :doc:`technical-details`: LibLoad handshake, TLS specifications, test harnesses.

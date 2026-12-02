@@ -30,6 +30,8 @@ The XML parser is event-based and streaming. ``xml_take()`` feeds bytes,
        inner-text, and entity helpers.
    * - :doc:`url.h <parsers/url>`
      - RFC 3986 percent-encoding and query-string builder.
+   * - :doc:`lzss.h <parsers/lzss>`
+     - LZSS compression: one-shot and streaming. See :doc:`/compression`.
 
 .. toctree::
    :hidden:
@@ -37,3 +39,4 @@ The XML parser is event-based and streaming. ``xml_take()`` feeds bytes,
    parsers/json
    parsers/xml
    parsers/url
+   parsers/lzss
