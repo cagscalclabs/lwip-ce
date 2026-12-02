@@ -24,6 +24,8 @@ STOPS = {"reset", "nmi"}
 READ_LIMIT = 4096
 APPVAR = 0x15
 ARCHIVED = 0x80
+ARCHIVE_HEADER = 10
+ARCHIVE_VALID = "FC"
 
 
 class CeboxError(RuntimeError):
@@ -130,8 +132,11 @@ class Calculator:
         Path(path).write_bytes(header + entry + struct.pack("<H", sum(entry) & 0xFFFF))
 
     def archived(self, name: str) -> bool:
-        return any(variable["name"] == name and variable["archived"]
-                   for variable in self.call("variables")["variables"])
+        for variable in self.call("variables")["variables"]:
+            if variable["name"] == name and variable["archived"]:
+                status = int(variable["address"], 16) - ARCHIVE_HEADER - len(name)
+                return self.call("read_memory", address=f"${status:X}", length=1)["hex"].upper() == ARCHIVE_VALID
+        return False
 
     def run_until_archived(self, name: str, seconds: float, step: float = 0.5) -> str:
         frames = int(step * FRAMES_PER_SECOND)
