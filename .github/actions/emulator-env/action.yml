@@ -15,9 +15,9 @@ inputs:
     required: false
     default: "false"
 outputs:
-  cebox-ref:
-    description: CEbox version pinned in .github/ci-versions.env.
-    value: ${{ steps.ci_versions.outputs.CEBOX_REF }}
+  cebox-path:
+    description: Path of the installed cebox binary.
+    value: ${{ steps.cebox.outputs.cebox-path }}
 
 runs:
   using: composite
@@ -79,6 +79,7 @@ runs:
         path: ${{ runner.temp }}
 
     - name: Set up CEbox with the decrypted ROM
+      id: cebox
       uses: alessiodam/CEbox-action@main
       with:
         version: ${{ steps.ci_versions.outputs.CEBOX_REF }}

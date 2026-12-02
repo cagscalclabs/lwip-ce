@@ -107,7 +107,7 @@ jobs:
         id: units
         uses: alessiodam/CEbox-action@main
         with:
-          version: ${{ steps.env.outputs.cebox-ref }}
+          cebox-path: ${{ steps.env.outputs.cebox-path }}
           rom-path: ${{ env.CEBOX_ROM }}
           paths: tests/unit.test.lua
           timeout: "600"
