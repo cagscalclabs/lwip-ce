@@ -1,0 +1,41 @@
+{
+  "description": "Log rotation compresses into archive slots (installed library)",
+  "transfer_files": [
+    "bin/XLOGARC.8xp"
+  ],
+  "target": {
+    "name": "XLOGARC",
+    "isASM": true
+  },
+  "sequence": [
+    "delay|3000",
+    "action|launch",
+    "delay|2000",
+    "hashWait|1",
+    "key|enter",
+    "hashWait|2",
+    "key|enter"
+  ],
+  "hashes": {
+    "1": {
+      "description": "A full active log rotates into a compressed archived slot that decompresses to the first 16 KiB",
+      "start": "vram_start",
+      "size": "vram_16_size",
+      "label": "@success",
+      "expected_CRCs": [
+        "D1F2869F"
+      ],
+      "timeout": 60000
+    },
+    "2": {
+      "description": "The remainder starts a fresh active log; ring metadata shows one slot in a 100-slot ring; no scratch appvar left",
+      "start": "vram_start",
+      "size": "vram_16_size",
+      "label": "@success",
+      "expected_CRCs": [
+        "D1F2869F"
+      ],
+      "timeout": 60000
+    }
+  }
+}

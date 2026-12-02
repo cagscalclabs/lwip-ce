@@ -18,6 +18,7 @@
 #include "drivers/mem.h"
 #include "lwip-imports.h"
 #include "lwIP.h"
+#include "parsers/lzss.h"
 #include "app/ui.h"
 #include "app/wifi_screen.h"
 
@@ -28,7 +29,6 @@
 #define PCAP_HEX_COLS 8
 #define TEXT_ROWS 14
 #define TEXT_COLS 48
-#define LOG_MAX_SLOTS (LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX + 1u)
 
 enum
 {
@@ -252,26 +252,102 @@ static const char *verbosity_name(uint8_t level)
     }
 }
 
-static int log_slots(char names[LOG_MAX_SLOTS][9])
+/* Saved logs, newest first: the active log (if any), then the archive slots
+ * from newest to oldest. Entries are ring indices; LOG_ACTIVE is lwIPLog. */
+#define LOG_ACTIVE 0xFFu
+typedef struct
+{
+    uint8_t count;
+    uint8_t idx[LWIP_LOG_RING_SLOTS + 1u];
+} log_list_t;
+
+static void log_name(uint8_t idx, char out[9])
+{
+    if (idx == LOG_ACTIVE)
+        memcpy(out, LWIP_LOG_APPVAR, sizeof LWIP_LOG_APPVAR);
+    else
+        snprintf(out, 9, LWIP_LOG_ARCHIVE_PFX "%02u", (unsigned)idx);
+}
+
+static int log_slots(log_list_t *list)
 {
     var_t *var;
     uint8_t meta[3] = {0};
-    int count = 0;
+    char name[9];
 
+    list->count = 0;
     if ((var = os_GetAppVarData(LWIP_LOG_APPVAR, NULL)) && var->size)
-        memcpy(names[count++], LWIP_LOG_APPVAR, sizeof LWIP_LOG_APPVAR);
+        list->idx[list->count++] = LOG_ACTIVE;
     if ((var = os_GetAppVarData(LWIP_LOG_META_APPVAR, NULL)) && var->size >= sizeof meta)
         memcpy(meta, var->data, sizeof meta);
 
-    uint8_t max = meta[2] ? meta[2] : (uint8_t)LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX;
+    /* meta[2] is the ring size; older rings used the slot count (1-9). */
+    uint8_t ring = meta[2] ? meta[2] : (uint8_t)LWIP_LOG_RING_SLOTS;
+    if (ring > LWIP_LOG_RING_SLOTS)
+        ring = LWIP_LOG_RING_SLOTS;
 
-    for (int i = (int)meta[1] - 1; i >= 0 && count < (int)LOG_MAX_SLOTS; i--)
+    for (int i = (int)meta[1] - 1; i >= 0 && list->count < sizeof list->idx; i--)
     {
-        snprintf(names[count], 9, LWIP_LOG_ARCHIVE_PFX "%02u", (unsigned)((meta[0] + i) % max));
-        if ((var = os_GetAppVarData(names[count], NULL)) && var->size)
-            count++;
+        uint8_t idx = (uint8_t)((meta[0] + i) % ring);
+        log_name(idx, name);
+        if ((var = os_GetAppVarData(name, NULL)) && var->size)
+            list->idx[list->count++] = idx;
     }
-    return count;
+    return list->count;
+}
+
+/* A decompressed archive slot, held from the static heap while it's shown. */
+static uint8_t *g_log_text;
+
+static void log_text_free(void)
+{
+    if (g_log_text)
+        mem_free(g_log_text);
+    g_log_text = NULL;
+}
+
+/* Text of saved log `name`. A plain log is read in place (re-fetched each
+ * time: the stack runs while the viewer waits for keys, and a rotation can
+ * move or replace the variable). A compressed slot is decompressed once into
+ * g_log_text; a slot that can't be shown yields a one-line message. */
+static const uint8_t *log_text(const char *name, uint16_t *size, bool reload)
+{
+    static const char no_mem[] = "Not enough memory to open this log.";
+    static const char damaged[] = "This log is damaged and can't be shown.";
+    var_t *var = os_GetAppVarData(name, NULL);
+    const uint8_t *msg;
+
+    if (!var || var->size < LWIP_LOG_SLOT_HDR_LEN ||
+        memcmp(var->data, LWIP_LOG_SLOT_MAGIC, LWIP_LOG_SLOT_MAGIC_LEN))
+    {
+        log_text_free();
+        *size = var ? var->size : 0;
+        return var ? var->data : NULL;
+    }
+    if (!reload && g_log_text)
+    {
+        *size = (uint16_t)(var->data[4] | (var->data[5] << 8));
+        return g_log_text;
+    }
+
+    uint16_t orig = (uint16_t)(var->data[4] | (var->data[5] << 8));
+    log_text_free();
+    msg = (const uint8_t *)no_mem;
+    *size = sizeof no_mem - 1;
+    if (orig && app_mem_ready() && (g_log_text = mem_malloc(orig)))
+    {
+        if (lzss_decompress(var->data + LWIP_LOG_SLOT_HDR_LEN,
+                            var->size - LWIP_LOG_SLOT_HDR_LEN,
+                            g_log_text, orig) == orig)
+        {
+            *size = orig;
+            return g_log_text;
+        }
+        log_text_free();
+        msg = (const uint8_t *)damaged;
+        *size = sizeof damaged - 1;
+    }
+    return msg;
 }
 
 static uint16_t log_wrap_next(const uint8_t *data, uint16_t size, uint16_t pos, char *out, size_t cap)
@@ -300,11 +376,12 @@ static uint16_t log_wrap_next(const uint8_t *data, uint16_t size, uint16_t pos, 
 
 static void log_viewer(void)
 {
-    char names[LOG_MAX_SLOTS][9];
-    int count = log_slots(names);
+    log_list_t list;
+    int count = log_slots(&list);
     int slot = 0;
     int top = 0;
     int total = -1;
+    char name[9];
 
     if (!count)
     {
@@ -314,9 +391,11 @@ static void log_viewer(void)
 
     for (;;)
     {
-        var_t *var = os_GetAppVarData(names[slot], NULL);
-        const uint8_t *data = var ? var->data : NULL;
-        uint16_t size = var ? var->size : 0;
+        uint16_t size;
+        const uint8_t *data;
+
+        log_name(list.idx[slot], name);
+        data = log_text(name, &size, total < 0);
         char lines[TEXT_ROWS][TEXT_COLS];
         const char *ptrs[TEXT_ROWS];
         char title[32];
@@ -338,10 +417,11 @@ static void log_viewer(void)
             ptrs[shown] = lines[shown];
         }
 
-        if (slot)
-            snprintf(title, sizeof title, "Log archive %d", slot);
-        else
+        if (list.idx[slot] == LOG_ACTIVE)
             snprintf(title, sizeof title, "Log");
+        else
+            snprintf(title, sizeof title, "Log archive %d",
+                     slot + (list.idx[0] == LOG_ACTIVE ? 0 : 1));
         char right[8];
         snprintf(right, sizeof right, "%d/%d", slot + 1, count);
         ui_frame(title, right, NULL, 0, "left/right: file   del: delete   clear: back");
@@ -350,11 +430,18 @@ static void log_viewer(void)
 
         uint8_t key = ui_wait_key();
         if (key == sk_Clear)
+        {
+            log_text_free();
             return;
+        }
         if (key == sk_Del && ui_confirm("Delete log", "Delete all saved logs?"))
         {
+            log_text_free();
             for (int i = 0; i < count; i++)
-                ti_Delete(names[i]);
+            {
+                log_name(list.idx[i], name);
+                ti_Delete(name);
+            }
             ti_Delete(LWIP_LOG_META_APPVAR);
             return;
         }
@@ -403,7 +490,7 @@ static int build_menu(ui_item_t *items, uint8_t *roles, char *tz, size_t tz_size
 
     format_tz(tz, tz_size, g_cfg.tz_offset_minutes);
     snprintf(pcap, pcap_size, "%u KiB", g_cfg.pcap_max_bytes / 1024u);
-    snprintf(slots, slots_size, "%u", (unsigned)g_cfg.log_archive_slots);
+    snprintf(slots, slots_size, "%u KiB", (unsigned)g_cfg.log_archive_kb);
     if (g_cfg.usermem_max_kb > swap_max_kb())
         g_cfg.usermem_max_kb = swap_max_kb();
     snprintf(usermem, usermem_size, "%u KiB", (unsigned)g_cfg.usermem_max_kb);
@@ -433,7 +520,7 @@ static int build_menu(ui_item_t *items, uint8_t *roles, char *tz, size_t tz_size
         g_cfg.file_log_enabled != 0, 0);
     ADD(ROW_LOG_VERBOSITY, UI_ITEM_VALUE, "Verbosity", "left/right to change",
         verbosity_name(g_cfg.log_verbosity), false, 0);
-    ADD(ROW_LOG_SLOTS, UI_ITEM_VALUE, "Archive slots", "left/right to change", slots, false, 0);
+    ADD(ROW_LOG_SLOTS, UI_ITEM_VALUE, "Log archive size", "Flash kept for old logs", slots, false, 0);
     if (has_log)
         ADD(ROW_LOG_VIEW, UI_ITEM_ACTION, "View log", "Inspect saved log", NULL, false, 0);
     ADD(ROW_SECTION, UI_ITEM_SECTION, "Memory", NULL, NULL, false, 0);
@@ -468,9 +555,9 @@ int main(void)
     uint8_t roles[24];
     char tz[16];
     char pcap[16];
-    char slots[4];
+    char slots[12];
     char usermem[12];
-    char log_names[LOG_MAX_SLOTS][9];
+    log_list_t log_list;
     char version[16];
     ui_list_t list = {1, 0};
     bool has_pcap;
@@ -480,7 +567,7 @@ int main(void)
     lwip_app_config_load(&g_cfg);
     lwip_set_log_verbosity((lwip_log_verbosity_t)g_cfg.log_verbosity);
     has_pcap = load_pcap_offsets() > 0;
-    has_log = log_slots(log_names) > 0;
+    has_log = log_slots(&log_list) > 0;
     snprintf(version, sizeof version, "v%s", lwip_version_string());
 
     ui_begin();
@@ -568,10 +655,10 @@ int main(void)
             lwip_set_log_verbosity((lwip_log_verbosity_t)g_cfg.log_verbosity);
             break;
         case ROW_LOG_SLOTS:
-            if (left && g_cfg.log_archive_slots > LWIP_CFG_LOG_ARCHIVE_SLOTS_MIN)
-                g_cfg.log_archive_slots--;
-            if ((right || enter) && g_cfg.log_archive_slots < LWIP_CFG_LOG_ARCHIVE_SLOTS_MAX)
-                g_cfg.log_archive_slots++;
+            if (left && g_cfg.log_archive_kb > LWIP_CFG_LOG_ARCHIVE_KB_MIN)
+                g_cfg.log_archive_kb = (uint8_t)(g_cfg.log_archive_kb - LWIP_CFG_LOG_ARCHIVE_KB_STEP);
+            if ((right || enter) && g_cfg.log_archive_kb < LWIP_CFG_LOG_ARCHIVE_KB_MAX)
+                g_cfg.log_archive_kb = (uint8_t)(g_cfg.log_archive_kb + LWIP_CFG_LOG_ARCHIVE_KB_STEP);
             break;
         case ROW_USERMEM_ENABLED:
             if (enter || left || right)
@@ -587,7 +674,7 @@ int main(void)
             if (enter)
             {
                 log_viewer();
-                has_log = log_slots(log_names) > 0;
+                has_log = log_slots(&log_list) > 0;
             }
             break;
         default:

@@ -8,9 +8,9 @@
 extern "C" {
 #endif
 
-/* Active log appvar.  Hard-capped at LWIP_CFG_LOG_FILE_MAX_BYTES (16 KiB).
- * When it fills, it is rotated into an archive slot via ti_Rename and a fresh
- * active file begins. */
+/* Active log appvar (RAM).  Hard-capped at LWIP_CFG_LOG_FILE_MAX_BYTES
+ * (16 KiB).  When it fills, it is compressed into a new archive slot and a
+ * fresh active file begins. */
 #define LWIP_LOG_APPVAR      "lwIPLog"
 
 /* Longest single formatted log line log_file.c ever writes (including the
@@ -19,10 +19,24 @@ extern "C" {
  * wrapped across rows instead of silently truncated. */
 #define LWIP_LOG_LINE_MAX    192u
 
-/* Archive slot appvars: "lwIPLg00" .. "lwIPLg08" (max 9 slots, indices 0-8).
- * A 3-byte ring-metadata appvar tracks which slots are occupied. */
+/* Archive slot appvars: "lwIPLg00" .. "lwIPLg99", a ring of up to
+ * LWIP_LOG_RING_SLOTS archived slots.  A 4-byte ring-metadata appvar
+ * (lwIPLgMD: head, count, ring size, session-open flag) tracks them; slot
+ * (head + i) % ring size is the i-th oldest.  The oldest slots are deleted
+ * once the archived slots together exceed the user's archive budget
+ * (LWIP_CFG_LOG_ARCHIVE_KB_*). */
 #define LWIP_LOG_ARCHIVE_PFX "lwIPLg"
 #define LWIP_LOG_META_APPVAR "lwIPLgMD"
+#define LWIP_LOG_RING_SLOTS  100u
+
+/* A compressed slot starts with this 6-byte header, then an LZSS stream
+ * (lwip/parsers/lzss.h) of the log text:
+ *   0x1B 'L' 'Z' 0x01 | original length (u16 little-endian)
+ * A slot without the header is plain log text (slots written before
+ * compression, or a log that did not compress). */
+#define LWIP_LOG_SLOT_MAGIC     "\x1BLZ\x01"
+#define LWIP_LOG_SLOT_MAGIC_LEN 4u
+#define LWIP_LOG_SLOT_HDR_LEN   6u
 
 /**
  * Start the file logger.
@@ -32,10 +46,10 @@ extern "C" {
  * callback is chained: both still fire.
  *
  * Each active log is hard-capped at LWIP_CFG_LOG_FILE_MAX_BYTES (16 KiB).
- * When it fills, it is rotated into the next archive slot; the oldest slot
- * is evicted if max_archive_slots are already occupied.
+ * When it fills, it is compressed into the next archive slot; the oldest
+ * slots are deleted while the archive exceeds archive_kb.
  *
- * @param max_archive_slots  Number of archive slots to keep (1-9).
+ * @param archive_kb  Archive budget in KiB (LWIP_CFG_LOG_ARCHIVE_KB_MIN..MAX).
  * @return true on success.
  *
  * @internal Not part of the public API (absent from exports.txt and
@@ -45,7 +59,7 @@ extern "C" {
  * embedding this stack must not be able to start logging the user disabled,
  * or stop logging the user enabled.
  */
-bool lwip_log_file_start(uint8_t max_archive_slots);
+bool lwip_log_file_start(uint8_t archive_kb);
 
 /** Flush the in-RAM staging buffer to the appvar immediately.
  *  No-op if the logger is not running.

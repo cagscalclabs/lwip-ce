@@ -29,6 +29,9 @@ Encoder (greedy, one hash probe per position):
 Usage:
   lzss.py c IN OUT      compress
   lzss.py d IN OUT      decompress
+  lzss.py log IN OUT    extract the text of an lwIP-CE log (lwIPLog or an
+                        archive slot lwIPLg00..99), from a .8xv file or the
+                        raw appvar data; handles compressed and plain slots
   lzss.py selftest      round-trip a set of generated inputs
 """
 
@@ -125,6 +128,37 @@ def decompress(stream, max_out=None):
     return bytes(out)
 
 
+# Compressed log slot header (src/include/lwip/log_file.h):
+#   0x1B 'L' 'Z' 0x01 | original length (u16 little-endian) | LZSS stream
+LOG_SLOT_MAGIC = b"\x1bLZ\x01"
+LOG_SLOT_HDR_LEN = 6
+
+
+def appvar_data(blob):
+    """Return the variable data of a single-variable .8xv file, or blob
+    unchanged if it is not one."""
+    if not blob.startswith(b"**TI83F*") or len(blob) < 57:
+        return blob
+    pos = 55
+    hdr_len = blob[pos] | blob[pos + 1] << 8      # 0x0B or 0x0D
+    data_len = blob[pos + 2] | blob[pos + 3] << 8
+    data = blob[pos + 4 + hdr_len:pos + 4 + hdr_len + data_len]
+    # An appvar's data begins with its own 2-byte size.
+    size = data[0] | data[1] << 8
+    return data[2:2 + size]
+
+
+def log_text(blob):
+    data = appvar_data(bytes(blob))
+    if data[:4] != LOG_SLOT_MAGIC:
+        return data
+    orig = data[4] | data[5] << 8
+    text = decompress(data[LOG_SLOT_HDR_LEN:], max_out=orig)
+    if len(text) != orig:
+        raise LzssError("log slot length mismatch (%d != %d)" % (len(text), orig))
+    return text
+
+
 def compress_bound(n):
     """Worst-case compressed size (all literals) for an n-byte input."""
     return n + (n + 7) // 8
@@ -165,12 +199,17 @@ def main(argv):
     if len(argv) == 2 and argv[1] == "selftest":
         selftest()
         return 0
-    if len(argv) != 4 or argv[1] not in ("c", "d"):
+    if len(argv) != 4 or argv[1] not in ("c", "d", "log"):
         sys.stderr.write(__doc__)
         return 2
     with open(argv[2], "rb") as f:
         data = f.read()
-    result = compress(data) if argv[1] == "c" else decompress(data)
+    if argv[1] == "c":
+        result = compress(data)
+    elif argv[1] == "d":
+        result = decompress(data)
+    else:
+        result = log_text(data)
     with open(argv[3], "wb") as f:
         f.write(result)
     return 0

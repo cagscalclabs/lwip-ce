@@ -18,6 +18,8 @@
  *   byte-identical to lzss_compress(), however the input is split.
  *
  * Known constraints:
+ * - As with every lwIP-CE function, call lwip_start() first. Before that, the
+ *   library isn't wired up and every call returns 0.
  * - The compressor is greedy with a single 256-entry hash probe per position.
  *   This trades ratio for speed (roughly 35-45% on text).
  * - The 0xE30800 window is shared with the TLS crypto primitives. Do not call

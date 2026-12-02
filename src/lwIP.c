@@ -336,7 +336,7 @@ bool lwip_stack_init(void)
      * it must not run until lwip_init() has set up the custom allocator
      * pool -- calling it earlier dereferences an uninitialized pool. */
     if (g_lwip_cfg.file_log_enabled)
-        lwip_log_file_start(g_lwip_cfg.log_archive_slots);
+        lwip_log_file_start(g_lwip_cfg.log_archive_kb);
 
     if (g_lwip_cfg.tls_enabled && !tls_init())
         WARN(LWIP_E010A);

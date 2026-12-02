@@ -67,6 +67,14 @@ static void on_wifi_event(const lwip_wifi_state_t *state, void *arg)
     g_dirty = true;
 }
 
+/* The app's own heap is only the few bytes left in its 8 KiB BSS window, so
+ * anything bigger comes from this static heap above it (also the stack's
+ * heap once networking starts). Set it up on first use. */
+bool app_mem_ready(void)
+{
+    return mem_is_ready() || mem_init_static(NET_HEAP_START, NET_HEAP_SIZE);
+}
+
 static bool net_start(void)
 {
     if (g_net_started)
@@ -76,13 +84,13 @@ static bool net_start(void)
 
     g_net_failed = true;
     lwip_usb_self_init();
-    if (!mem_is_ready() && !mem_init_static(NET_HEAP_START, NET_HEAP_SIZE))
+    if (!app_mem_ready())
         return false;
     eth_reset_shutdown();
     if (lwip_init() != ERR_OK)
         return false;
     if (lwip_app_config_get()->file_log_enabled)
-        lwip_log_file_start(lwip_app_config_get()->log_archive_slots);
+        lwip_log_file_start(lwip_app_config_get()->log_archive_kb);
     g_profiles = mem_malloc(PROFILES_MAX * sizeof *g_profiles);
     g_networks = mem_malloc(NETWORKS_MAX * sizeof *g_networks);
     g_items = mem_malloc(ITEMS_MAX * sizeof *g_items);
