@@ -107,19 +107,18 @@ tests/common/*.8xg
 
 # fuzzing
 tests/fuzz/out/
-tests/net/autotest-*.json
+tests/net/screen-*.png
 tests/net/NETLOG*.8xv
 tests/net/metrics.json
 tests/net/endpoint-probes.json
 tests/net/*.pcap
-tests/validation/acvp/autotest.json
 tests/validation/acvp/response.json
 tests/validation/acvp/results.json
 tests/validation/acvp/summary.md
 tests/validation/acvp/corpus/
 tests/validation/acvp/artifacts/
-tests/profiling/lwip_dast/autotest.json
-tests/profiling/lwip_dast/autotester.log
+cebox-artifacts/
+cebox-report/
 
 POST.md
 

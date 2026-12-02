@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Run ACVP vector-set JSON through lwip.lib inside networked CEmu."""
+"""Run ACVP vector-set JSON through lwip.lib inside networked CEbox."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import socket
-import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -16,8 +14,9 @@ from acvp_client import AcvpError, SocketBackend, process_file
 from validate import validate_document
 
 HERE = Path(__file__).resolve().parent
-VERDICT_CRCS = ["A511C030", "22D544B5"]
-CRASH_CRC = "93BFC41E"
+sys.path.insert(0, str(HERE.parents[1] / "common"))
+
+from cebox import Calculator, TapBridge
 
 
 class Control:
@@ -33,23 +32,6 @@ class Control:
             self.socket.sendto(sequence + b" OK", address)
 
 
-def write_autotest(path: Path, usb: str, timeout_ms: int,
-                   program: str, binary: Path) -> None:
-    relative = lambda item: os.path.relpath(item, path.parent)
-    files = [relative(binary)]
-    path.write_text(json.dumps({
-        "description": "lwIP-CE ACVP network validation",
-        "transfer_files": files,
-        "target": {"name": program, "isASM": True},
-        "sequence": ["delay|1000", usb, "action|launch", "hashWait|2", "delay|2000",
-                     "saveVar|NETLOG", "key|enter"],
-        "hashes": {
-            "2": {"description": "ACVP service finished", "start": "vram_start", "size": "vram_8_size",
-                  "expected_CRCs": VERDICT_CRCS + [CRASH_CRC], "timeout": timeout_ms},
-        },
-    }, indent=2) + "\n")
-
-
 def read_log(path: Path) -> str:
     data = path.read_bytes()
     length = int.from_bytes(data[0x48:0x4A], "little")
@@ -58,8 +40,7 @@ def read_log(path: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--autotester", required=True)
-    parser.add_argument("--usb", required=True)
+    parser.add_argument("--iface", default="cemu0")
     parser.add_argument("--vectors", type=Path, default=HERE / "corpus" / "prompt.json")
     parser.add_argument("--expected", type=Path, default=HERE / "corpus" / "expected.json")
     parser.add_argument("--oracle", type=Path, default=HERE / "corpus" / "oracle.json")
@@ -67,9 +48,6 @@ def main() -> int:
     parser.add_argument("--program", required=True)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, default=HERE)
-    # CEmu's autotester deadline advances with emulated time.  Full ACVP
-    # Monte Carlo groups perform hundreds of thousands of primitive calls, so
-    # use the same generous allowance as the legacy CAVP profiling harness.
     parser.add_argument("--timeout-ms", type=int, default=60000000)
     args = parser.parse_args()
 
@@ -98,11 +76,20 @@ def main() -> int:
         print(f"ACVP listener failed: {outcome.get('error', 'startup timeout')}", file=sys.stderr)
         return 1
     args.work_dir.mkdir(parents=True, exist_ok=True)
-    autotest = args.work_dir / "autotest.json"
     log_path = args.work_dir / "NETLOG.8xv"
     log_path.unlink(missing_ok=True)
-    write_autotest(autotest, args.usb, args.timeout_ms, args.program, args.binary)
-    proc = subprocess.run([args.autotester, str(autotest)], cwd=args.work_dir)
+    bridge = TapBridge(args.iface)
+    try:
+        with Calculator(log=args.work_dir / "cebox.log") as calc:
+            calc.install_lwip()
+            calc.send([args.binary])
+            calc.call("launch", program=args.program)
+            calc.plug(bridge)
+            finished = calc.run_until_archived("NETLOG", args.timeout_ms / 1000)
+            if finished == "done":
+                calc.save_appvar("NETLOG", log_path)
+    finally:
+        bridge.close()
     thread.join(timeout=10)
 
     if "error" in outcome:
@@ -126,7 +113,7 @@ def main() -> int:
     log = read_log(log_path)
     print(log)
     failed = any(line.startswith("FAIL ") for line in log.splitlines())
-    return 1 if proc.returncode or failed else 0
+    return 1 if finished != "done" or failed else 0
 
 
 if __name__ == "__main__":

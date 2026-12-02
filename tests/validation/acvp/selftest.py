@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate ACVP parsing and response generation without CEmu."""
+"""Validate ACVP parsing and response generation without CEbox."""
 
 import json
 import socket
@@ -206,7 +206,7 @@ asymmetric_vectors = [
 asymmetric_response = process_document(asymmetric_vectors, asymmetric_backend)
 assert all(item["testGroups"][0]["tests"] for item in asymmetric_response)
 
-# Exercise the actual synchronous frame format independently of CEmu.
+# Exercise the actual synchronous frame format independently of CEbox.
 client, server = socket.socketpair()
 def reply() -> None:
     magic, operation, reserved, request_id, length = HEADER.unpack(server.recv(HEADER.size))

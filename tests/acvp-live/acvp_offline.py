@@ -190,7 +190,7 @@ def write_vector_files(combined_req: Path) -> list[Path]:
     """Split a combined acvp_app vector request file into per-vsId files.
 
     Also writes vectors/combined.json in ACVP prompt-list format
-    ([{acvVersion}, {vsId...}, ...]) for use with the CEmu runner.
+    ([{acvVersion}, {vsId...}, ...]) for use with the CEbox runner.
     """
     if VECTORS_DIR.exists():
         shutil.rmtree(VECTORS_DIR)
@@ -217,7 +217,7 @@ def write_vector_files(combined_req: Path) -> list[Path]:
         out.write_text(json.dumps(vs, indent=2) + "\n")
         paths.append(out)
         print(f"  vector set {vsid} → {out.name}", flush=True)
-    # Write combined prompt in ACVP list format for the CEmu runner
+    # Write combined prompt in ACVP list format for the CEbox runner
     combined = [{"acvVersion": "1.0"}, *sets]
     (VECTORS_DIR / "combined.json").write_text(json.dumps(combined, indent=2) + "\n")
     return paths
@@ -226,7 +226,7 @@ def write_vector_files(combined_req: Path) -> list[Path]:
 def collect_responses() -> Path:
     """Collect responses for upload.
 
-    If responses/combined.json exists (written by the CEmu runner), use it
+    If responses/combined.json exists (written by the CEbox runner), use it
     directly after splitting it into per-vsId files.  Otherwise merge all
     per-vsId files in responses/.
     """
@@ -234,7 +234,7 @@ def collect_responses() -> Path:
     RESPONSES_DIR.mkdir(exist_ok=True)
     cemu_combined = RESPONSES_DIR / "combined.json"
     if cemu_combined.exists():
-        # CEmu writes [ACVP version header, response, ...].  libacvp upload
+        # CEbox writes [ACVP version header, response, ...].  libacvp upload
         # requires [session metadata, response, ...].
         data = json.loads(cemu_combined.read_text())
         if (not isinstance(data, list) or not data or

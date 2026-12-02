@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused ACVP 1.0 host client and CEmu operation bridge.
+"""Focused ACVP 1.0 host client and CEbox operation bridge.
 
 This module deliberately keeps ACVP JSON and future ACVTS credentials on the
 host.  The calculator sees only bounded binary primitive-operation requests.

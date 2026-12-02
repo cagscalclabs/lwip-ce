@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Process live NIST ACVP vector sets concurrently in isolated CEmu instances."""
+"""Process live NIST ACVP vector sets concurrently in isolated CEbox instances."""
 
 from __future__ import annotations
 
@@ -141,7 +141,7 @@ def run_worker(args: argparse.Namespace, unit: LiveUnit, namespace) -> tuple[int
     work = (args.artifacts_dir / unit.name).resolve()
     vectors = work / "vectors"
     responses = work / "responses"
-    cemu_work = work / "cemu_work"
+    cebox_work = work / "cebox_work"
     vectors.mkdir(parents=True, exist_ok=True)
     responses.mkdir(parents=True, exist_ok=True)
     prompt = ([args.header] if args.header else []) + [unit.vector]
@@ -151,17 +151,14 @@ def run_worker(args: argparse.Namespace, unit: LiveUnit, namespace) -> tuple[int
 
     child = [
         "ip", "netns", "exec", namespace.name,
-        "env", f"AUTOTESTER_IMAGE={os.environ['AUTOTESTER_IMAGE']}",
         sys.executable, str(args.runner.resolve()),
-        "--cemu",
-        "--autotester", str(args.autotester.resolve()),
-        "--usb", args.usb,
+        "--cebox",
         "--binary", str(args.binary.resolve()),
         "--vectors", str(vectors),
         "--responses", str(responses),
-        "--work-dir", str(cemu_work),
+        "--work-dir", str(cebox_work),
         "--timeout", str(args.socket_timeout),
-        "--autotester-timeout-ms", str(args.autotester_timeout_ms),
+        "--emulated-timeout-ms", str(args.emulated_timeout_ms),
     ]
     returncode = run_streamed(
         child, work / "host.log", f"{unit.vsid} {unit.algorithm}",
@@ -186,9 +183,7 @@ def atomic_json(path: Path, value: object) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runner", type=Path, required=True,
-                        help="Per-CEmu live runner (tests/acvp-live/run.py)")
-    parser.add_argument("--autotester", type=Path, required=True)
-    parser.add_argument("--usb", required=True)
+                        help="Per-CEbox live runner (tests/acvp-live/run.py)")
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--vectors", type=Path, required=True,
                         help="Combined NIST prompt document")
@@ -196,23 +191,23 @@ def main() -> int:
                         help="Combined response document to create")
     parser.add_argument("--artifacts-dir", type=Path, required=True)
     parser.add_argument("--socket-timeout", type=int, default=21600)
-    parser.add_argument("--autotester-timeout-ms", type=int, default=600_000_000)
+    parser.add_argument("--emulated-timeout-ms", type=int, default=600_000_000)
     parser.add_argument("--process-timeout", type=int, default=18000)
     parser.add_argument("--max-workers", type=int,
                         help="optional concurrency cap; never exceeds CPU count")
     args = parser.parse_args()
 
-    image = os.environ.get("AUTOTESTER_IMAGE")
-    if not image or not Path(image).is_file():
-        parser.error("AUTOTESTER_IMAGE must point to the prepared CEmu state")
-    for label, path in (("autotester", args.autotester), ("binary", args.binary),
+    rom = os.environ.get("CEBOX_ROM")
+    if not rom or not Path(rom).is_file():
+        parser.error("CEBOX_ROM must point to the calculator ROM")
+    for label, path in (("binary", args.binary),
                         ("runner", args.runner), ("vectors", args.vectors)):
         if not path.is_file():
             parser.error(f"{label} does not exist: {path}")
     if args.max_workers is not None and args.max_workers < 1:
         parser.error("--max-workers must be positive")
     if os.geteuid() != 0:
-        parser.error("concurrent CEmu execution requires root network namespaces")
+        parser.error("concurrent CEbox execution requires root network namespaces")
 
     args.header, units = make_units(json.loads(args.vectors.read_text()))
     workers = worker_count(len(units), args.max_workers)

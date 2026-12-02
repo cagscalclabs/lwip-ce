@@ -19,9 +19,6 @@ concurrency:
 env:
   CEDEV: ${{ github.workspace }}/CEdev
   CEDEV_BIN: ${{ github.workspace }}/CEdev/bin
-  AUTOTESTER_ROM: ${{ github.workspace }}/${{ vars.AUTOTESTER_ROM }}
-  LWIP_DYLIB_TESTS: ${{ github.workspace }}/tests/unit
-  LWIP_TESTS_COMMON: ${{ github.workspace }}/tests/common
 
 jobs:
   changes:

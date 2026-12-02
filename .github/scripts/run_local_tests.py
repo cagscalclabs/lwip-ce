@@ -14,7 +14,6 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-USB_STEP = "usb|eth,cemu0,dhcp=192.168.84.2/24,gw=192.168.84.1,dns=192.168.84.1"
 
 
 class LocalTestError(RuntimeError):
@@ -73,7 +72,8 @@ def root_command(command: list[str], env: dict[str, str]) -> list[str]:
     environment = [
         f"PATH={env['PATH']}",
         f"CEDEV={env.get('CEDEV', '')}",
-        f"AUTOTESTER_IMAGE={env['AUTOTESTER_IMAGE']}",
+        f"CEBOX_ROM={env['CEBOX_ROM']}",
+        f"CEBOX={env.get('CEBOX', 'cebox')}",
     ]
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return ["env", *environment, *command]
@@ -82,23 +82,7 @@ def root_command(command: list[str], env: dict[str, str]) -> list[str]:
     return ["sudo", "env", *environment, *command]
 
 
-def raw_rom_root_command(command: list[str], env: dict[str, str]) -> list[str]:
-    environment = [
-        "-u", "AUTOTESTER_IMAGE",
-        f"PATH={env['PATH']}",
-        f"CEDEV={env.get('CEDEV', '')}",
-        f"AUTOTESTER_ROM={env['AUTOTESTER_ROM']}",
-    ]
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
-        return ["env", *environment, *command]
-    if shutil.which("sudo") is None:
-        raise LocalTestError("network tests require root and sudo is unavailable")
-    return ["sudo", "env", *environment, *command]
-
-
-def network_tests(
-    env: dict[str, str], results: Path, autotester: Path, signer: Path
-) -> int:
+def network_tests(env: dict[str, str], results: Path, signer: Path) -> int:
     if platform.system() != "Linux":
         raise LocalTestError("network, ACVP, and DAST emulator tests require Linux namespaces")
     for program in ("ip", "iptables", "sysctl"):
@@ -114,8 +98,6 @@ def network_tests(
         sys.executable, str(ROOT / ".github/scripts/run_acvp_tests.py"),
         str(ROOT / "tests/acvp-fast"),
         "--validation-dir", str(validation),
-        "--autotester", str(autotester),
-        "--usb", USB_STEP,
         "--prompt", str(validation / "corpus/prompt.json"),
         "--expected", str(validation / "corpus/expected.json"),
         "--oracle", str(validation / "corpus/oracle.json"),
@@ -131,8 +113,6 @@ def network_tests(
     net_command = [
         sys.executable, str(ROOT / ".github/scripts/run_nettests.py"),
         str(ROOT / "tests/net"),
-        "--autotester", str(autotester),
-        "--usb", USB_STEP,
         "--truststore-signer", str(signer),
         "--convbin", convbin,
         "--output", str(results / "results-net.json"),
@@ -164,12 +144,9 @@ def network_tests(
         ["make", "-C", str(dast_dir), f"RELEASE_ROOT={ROOT / 'build'}"],
         env=env,
     ) != 0
-    dast_command = [
-        sys.executable, str(dast_dir / "ci.py"),
-        "--autotester", str(autotester), "--usb", USB_STEP,
-    ]
+    dast_command = [sys.executable, str(dast_dir / "ci.py")]
     failures += run(
-        "live DAST probes", raw_rom_root_command(dast_command, env), env=env
+        "live DAST probes", root_command(dast_command, env), env=env
     ) != 0
     failures += run(
         "render DAST report",
@@ -182,13 +159,13 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--rom", type=Path,
-        default=Path(os.environ["AUTOTESTER_ROM"]) if os.environ.get("AUTOTESTER_ROM") else None,
-        help="local CE ROM (default: AUTOTESTER_ROM)",
+        default=Path(os.environ["CEBOX_ROM"]) if os.environ.get("CEBOX_ROM") else None,
+        help="local CE ROM (default: CEBOX_ROM)",
     )
     parser.add_argument(
         "--work-dir", type=Path,
         default=Path(tempfile.gettempdir()) / "lwip-ce-local-tests",
-        help="prepared image, tools, logs, and JSON results (default: system temp directory)",
+        help="logs and JSON results (default: system temp directory)",
     )
     parser.add_argument(
         "--fuzz-seconds", type=int,
@@ -211,7 +188,7 @@ def main() -> int:
     args = parse_args()
     if args.rom is None:
         raise LocalTestError(
-            "set AUTOTESTER_ROM=/path/to/ce.rom or pass --rom; the ROM is never bundled"
+            "set CEBOX_ROM=/path/to/ce.rom or pass --rom; the ROM is never bundled"
         )
     if args.fuzz_seconds < 1:
         raise LocalTestError("FUZZ_SECONDS must be positive")
@@ -225,35 +202,24 @@ def main() -> int:
         signer = require_file(args.truststore_signer, "truststore signer")
 
     results = args.work_dir.resolve()
-    tools = results / "bin"
-    image = results / "ce-patched.ce"
-    autotester = tools / "cemu-autotester"
     results.mkdir(parents=True, exist_ok=True)
-    tools.mkdir(parents=True, exist_ok=True)
+    if shutil.which("cebox") is None and not os.environ.get("CEBOX"):
+        raise LocalTestError("install CEbox (https://github.com/alessiodam/CEbox) or set CEBOX")
 
     env = os.environ.copy()
-    env["PATH"] = os.pathsep.join([str(tools), env.get("PATH", "")])
-    env["AUTOTESTER_ROM"] = str(rom)
-    env["AUTOTESTER_IMAGE"] = str(image)
+    env["CEBOX_ROM"] = str(rom)
     env.setdefault("CEDEV", str(Path(shutil.which("cedev-config") or "").parent.parent))
-
-    prepare = [
-        sys.executable, str(ROOT / ".github/scripts/prepare_cemu_image.py"),
-        "--rom", str(rom),
-        "--release", str(ROOT / "build"),
-        "--output", str(image),
-        "--autotester-output", str(autotester),
-        "--headless-output", str(tools / "cemu-headless"),
-        "--work-dir", str(results / "CEmu"),
-    ]
-    run("prepare CEmu image", prepare, env=env, check=True)
+    cebox = env.get("CEBOX", "cebox")
 
     failures = 0
+    for unit in sorted((ROOT / "tests/unit").glob("*/makefile")):
+        failures += run(f"build {unit.parent.name}", ["make", "-C", str(unit.parent)], env=env) != 0
     failures += run(
         "calculator unit tests",
         [
-            sys.executable, str(ROOT / ".github/scripts/run_unit_tests.py"),
-            str(ROOT / "tests/unit"), "--output", str(results / "results-unit.json"),
+            cebox, "test", str(ROOT / "tests/unit.test.lua"), "--timeout", "600",
+            "--json", str(results / "results-unit.json"),
+            "--artifacts", str(results / "unit-artifacts"),
         ],
         env=env,
     ) != 0
@@ -291,14 +257,14 @@ def main() -> int:
     if benchmark_rc == 0:
         run(
             "run informational benchmark",
-            [str(autotester), str(benchmark_dir / "autotest.json")],
+            [sys.executable, str(benchmark_dir / "run.py")],
             env=env,
             informational=True,
         )
 
     if args.network:
         assert signer is not None
-        failures += network_tests(env, results, autotester, signer)
+        failures += network_tests(env, results, signer)
     else:
         print(
             "\nSKIP network/ACVP-emulator/DAST stages: set LOCAL_NETWORK_TESTS=1 "

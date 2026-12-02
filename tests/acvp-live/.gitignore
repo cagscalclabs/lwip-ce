@@ -15,8 +15,8 @@ results.log
 # Private key — never committed
 *.key
 *_totp.txt
-# CEmu autotest working directory (generated at runtime)
-cemu_work/
+# CEbox working directory (generated at runtime)
+cebox_work/
 units/
 bin/
 obj/

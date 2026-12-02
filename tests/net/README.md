@@ -1,7 +1,7 @@
 # Networked suites
 
-These suites run lwIP-CE over a real network path. CEmu-lwIP-CE emulates the calc's USB CDC-ECM Ethernet adapter and
-bridges it to a TAP interface. [`run.py`](run.py) serves every endpoint the calc talks to on that interface,
+These suites run lwIP-CE over a real network path. [CEbox](https://github.com/alessiodam/CEbox) emulates the calc's USB
+CDC-ECM Ethernet adapter, and its UDP frame bridge connects it to a TAP interface, leasing 192.168.84.2 over DHCP. [`run.py`](run.py) serves every endpoint the calc talks to on that interface,
 answers control requests the calc sends on UDP 7000 (start an openssl peer, send an IPv6 router advertisement,
 connect to the calc, report what it saw on the wire), and grades the `NETLOG` appvar each suite saves.
 
@@ -50,9 +50,9 @@ every 2 s window, up to 1024 kbit/s. The bounds are the `RAMP_*` defines in [`pe
 - **TCP-based sockets:** windows are split at the `ramp-mark` sent when each window starts. The drop rate is
   retransmitted segments as a share of all data segments.
 
-The calc reads every window's result once, after its last window (`ramp-result`). The autotester's suite timeout
-counts emulated time, which runs far ahead of wall time while the calc waits on the host, so per-window host
-waits would use up the budget.
+The calc reads every window's result once, after its last window (`ramp-result`). The suite timeout counts emulated
+time, which runs ahead of wall time while the calc waits on the host, so per-window host waits would use up the
+budget.
 
 Each socket's result takes one of three forms:
 
@@ -82,12 +82,12 @@ CI uses `.github/scripts/run_nettests.py` to build and run all seven suites
 concurrently. Each unchanged `run.py` process gets its own Linux network
 namespace and private `cemu0`, so the suites can retain the fixed calculator
 addresses and service ports without interfering with one another. The runner
-emits the same nested module/unit/test JSON schema as the dyload unit runner,
+emits the same nested module/unit/test JSON schema as the ACVP runner,
 plus the existing flat rows, metrics, endpoint probes, pcaps, and `NETLOG`
 artifacts.
 
-Locally, after `make dylib`, with `lwIPCERT.8xv` in `tests/common`, a prepared
-CEmu state, and scapy installed:
+Locally, after `make dylib`, with `clibs.8xg` and `lwIPCERT.8xv` in
+`tests/common`, `cebox` on `PATH`, and scapy installed:
 
 ```sh
 make -C tests/net
@@ -97,9 +97,7 @@ unshare -rn sh -c '
   ip tuntap add dev cemu0 mode tap user 0
   ip addr add 192.168.84.1/24 dev cemu0
   ip link set cemu0 up
-  AUTOTESTER_IMAGE=/path/to/ce-patched.ce python3 tests/net/run.py --suite sockets \
-    --autotester /path/to/CEmu-lwIP-CE/tests/autotester/autotester \
-    --usb "usb|eth,cemu0,dhcp=192.168.84.2/24,gw=192.168.84.1,dns=192.168.84.1"'
+  CEBOX_ROM=/path/to/ce.rom python3 tests/net/run.py --suite sockets'
 ```
 
 The `tls` suite additionally requires `--truststore-signer /secure/path/to/key.pem`.

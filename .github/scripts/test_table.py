@@ -77,51 +77,6 @@ def stats_of(row: dict) -> str:
     return "; ".join(unique)
 
 
-def module_name(name: str) -> str:
-    for prefix in ("tls_", "parsers_", "lwip_"):
-        if name.startswith(prefix):
-            name = name[len(prefix):]
-            break
-    return name.replace("_", " ").upper()
-
-
-def unit_rows(results_path: Path, repo: Path) -> list[dict[str, str]]:
-    document = json.loads(results_path.read_text(encoding="utf-8"))
-    rows: list[dict[str, str]] = []
-    manifests = {p.parent.name: p for p in (repo / "tests/unit").glob("*/autotest.json")}
-    for result in document.get("results", {}).get("tests", []):
-        name = str(result.get("name", "unit"))
-        status = str(result.get("status", "failed"))
-        # No timing here: `duration` is the whole module's wall time, and
-        # repeating it on every vector makes each vector look that slow.
-        stats = stats_of({k: v for k, v in result.items()
-                          if k not in _TIME_KEYS})
-        failed = {part for part in str(result.get("failed_hash_ids", "")).split(",") if part}
-        manifest_path = manifests.get(name)
-        if not manifest_path:
-            rows.append({"group": "UNIT", "module": module_name(name),
-                         "test": name, "grade": grade(status),
-                         "stats": stats})
-            continue
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        hash_ids = [entry.split("|", 1)[1] for entry in manifest.get("sequence", [])
-                    if entry.startswith("hashWait|")]
-        for hash_id in hash_ids:
-            description = manifest.get("hashes", {}).get(hash_id, {}).get(
-                "description", f"Hash {hash_id}"
-            )
-            if status == "passed":
-                row_grade = "Pass"
-            elif status.startswith("skipped") or status.startswith("timeout"):
-                row_grade = "Skipped"
-            else:
-                row_grade = "Fail" if not failed or hash_id in failed else "Pass"
-            rows.append({"group": "UNIT", "module": module_name(name),
-                         "test": str(description), "grade": row_grade,
-                         "stats": stats})
-    return rows
-
-
 def acvp_rows(path: Path) -> list[dict[str, str]]:
     document = json.loads(path.read_text(encoding="utf-8"))
     rows = []
@@ -416,13 +371,6 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
 
-    unit = sub.add_parser("unit")
-    unit.add_argument("--results", type=Path, required=True)
-    unit.add_argument("--repo", type=Path, default=Path("."))
-    unit.add_argument("--output", type=Path, required=True)
-    unit.add_argument("--stat", action="append", default=[],
-                      help="suite-level measurement applied to every row")
-
     acvp = sub.add_parser("acvp")
     acvp.add_argument("--results", type=Path, required=True)
     acvp.add_argument("--output", type=Path, required=True)
@@ -456,9 +404,7 @@ def main() -> None:
                 row["stats"] = "; ".join(p for p in (row.get("stats", ""), extra) if p)
         return rows
 
-    if args.command == "unit":
-        write_rows(args.output, with_stats(unit_rows(args.results, args.repo)))
-    elif args.command == "acvp":
+    if args.command == "acvp":
         write_rows(args.output, with_stats(acvp_rows(args.results)))
     elif args.command == "dast":
         write_rows(args.output, with_stats(dast_rows(args.results)))

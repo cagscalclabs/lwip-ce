@@ -9,20 +9,20 @@ all: dylib
 # Reproduce the locally runnable CI workflow. A calculator ROM must be
 # supplied by the developer; it is never downloaded or stored by this repo.
 #
-#   AUTOTESTER_ROM=/path/to/ce.rom make run-tests
+#   CEBOX_ROM=/path/to/ce.rom make run-tests
 #
 # Set LOCAL_NETWORK_TESTS=1 and TRUSTSTORE_SIGNER_FILE=/secure/key.pem on
 # Linux to include the root/network-namespace calculator suites.
 LOCAL_TEST_ROOT ?= $(if $(TMPDIR),$(TMPDIR)lwip-ce-local-tests,/tmp/lwip-ce-local-tests)
 FUZZ_SECONDS ?= 300
 run-tests:
-	@if [ -z "$(AUTOTESTER_ROM)" ]; then \
-		echo "AUTOTESTER_ROM=/path/to/ce.rom is required" >&2; \
+	@if [ -z "$(CEBOX_ROM)" ]; then \
+		echo "CEBOX_ROM=/path/to/ce.rom is required" >&2; \
 		exit 2; \
 	fi
 	$(MAKE) dylib
 	python3 .github/scripts/run_local_tests.py \
-		--rom "$(AUTOTESTER_ROM)" \
+		--rom "$(CEBOX_ROM)" \
 		--work-dir "$(LOCAL_TEST_ROOT)" \
 		--fuzz-seconds "$(FUZZ_SECONDS)"
 
@@ -61,7 +61,6 @@ dylib: build
 	mkdir -p tests/common
 	rm -f tests/common/LWIP.*.8xv
 	cp build/appinst/* build/lwip.8xv build/lwip.lib tests/common/
-	python3 tests/common/scripts/sync_appvars.py
 
 .PHONY: clean
 clean:

@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <ti/screen.h>
-#include <ti/getcsc.h>
+#include <ti/getkey.h>
 
 extern bool p256_test_retry_k(uint8_t out_k[32], const uint8_t hash[32],
                               const uint8_t priv[32]);
@@ -80,8 +80,6 @@ int main(void)
         os_ClrHome();
     }
     printf(failures ? "fail" : "success");
-    while (!os_GetCSC())
-    {
-    }
+    os_GetKey();
     return failures ? 1 : 0;
 }

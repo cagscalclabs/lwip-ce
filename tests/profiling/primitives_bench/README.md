@@ -1,10 +1,10 @@
 # TLS primitive cycle benchmark
 
-Measures the primitives behind the handshake and record paths under
-cemu-autotester. Results are appended as `name,ticks,units` lines to the
-`TLSBENCH` AppVar, which the host converts with convbin:
+Measures the primitives behind the handshake and record paths in CEbox.
+Results are appended as `name,ticks,units` lines to the `TLSBENCH` AppVar,
+which `run.py` saves and the host converts with convbin:
 
-    make && make test
+    make && CEBOX_ROM=/path/to/ce.rom python3 run.py
     ~/CEdev/bin/convbin -i TLSBENCH.8xv -o /tmp/bench.bin -j 8x -k bin
 
 `clock()` counts 32768 Hz OS timer ticks (roughly 1465 CPU cycles each at

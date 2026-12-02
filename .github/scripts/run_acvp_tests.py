@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one isolated CEmu ACVP RPC service per primitive, concurrently."""
+"""Run one isolated CEbox ACVP RPC service per primitive, concurrently."""
 
 from __future__ import annotations
 
@@ -136,10 +136,7 @@ def run_worker(args: argparse.Namespace, unit: AcvpUnit, ns, validate_module) ->
     response = work / "response.json"
     child = [
         "ip", "netns", "exec", ns.name,
-        "env", f"AUTOTESTER_IMAGE={os.environ['AUTOTESTER_IMAGE']}",
         sys.executable, str((args.validation_dir / "run.py").resolve()),
-        "--autotester", str(args.autotester.resolve()),
-        "--usb", args.usb,
         "--vectors", str(work / "prompt.json"),
         "--expected", str(work / "expected.json"),
         "--oracle", str(work / "oracle.json"),
@@ -170,8 +167,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tests_dir", type=Path)
     parser.add_argument("--validation-dir", type=Path, required=True)
-    parser.add_argument("--autotester", type=Path, required=True)
-    parser.add_argument("--usb", required=True)
     parser.add_argument("--prompt", type=Path, required=True)
     parser.add_argument("--expected", type=Path, required=True)
     parser.add_argument("--oracle", type=Path, required=True)
@@ -184,11 +179,9 @@ def main() -> int:
                         help="optional lower concurrency cap; never exceeds os.cpu_count()")
     args = parser.parse_args()
 
-    image = os.environ.get("AUTOTESTER_IMAGE")
-    if not image or not Path(image).is_file():
-        parser.error("AUTOTESTER_IMAGE must point to the prepared CEmu state")
-    if not args.autotester.is_file():
-        parser.error(f"autotester does not exist: {args.autotester}")
+    rom = os.environ.get("CEBOX_ROM")
+    if not rom or not Path(rom).is_file():
+        parser.error("CEBOX_ROM must point to the calculator ROM")
     if not args.tests_dir.is_dir():
         parser.error(f"ACVP test directory does not exist: {args.tests_dir}")
     if not args.validation_dir.is_dir():
@@ -216,7 +209,7 @@ def main() -> int:
             namespaces[unit.directory] = ns
             setup_namespace(ns)
         # ThreadPoolExecutor keeps the remaining primitives queued until an
-        # active CEmu process releases one of the CPU-sized worker slots.
+        # active CEbox process releases one of the CPU-sized worker slots.
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(run_worker, args, unit, namespaces[unit.directory], validate_module): unit
                        for unit in UNITS}

@@ -1,45 +1,36 @@
 # Running calculator units locally
 
-The unit runner uses the same prepared CEmu image in CI and on a developer
-machine. You need a calculator ROM that you are authorized to use; the ROM is
-not stored in this repository and the preparation script never deletes it.
+The units run in [CEbox](https://github.com/alessiodam/CEbox), in CI and on a
+developer machine. You need a calculator ROM that you are authorized to use;
+the ROM is not stored in this repository.
 
-Build the current lwIP release, then prepare a CEmu state containing it:
+Build the current lwIP release, which also copies the installer files into
+`tests/common`, add `clibs.8xg` and the truststore there, then build the units:
 
 ```sh
 make dylib
-python3 .github/scripts/prepare_cemu_image.py \
-  --rom /path/to/ce.rom \
-  --release build \
-  --output /tmp/lwip-ce-patched.ce \
-  --autotester-output /tmp/cemu-autotester-image \
-  --work-dir /tmp/lwip-ce-cemu-build
+curl -fsSL -o tests/common/clibs.8xg \
+  https://github.com/CE-Programming/libraries/releases/latest/download/clibs.8xg
+curl -fsSL -o tests/common/lwIPCERT.8xv \
+  https://github.com/cagscalclabs/lwip-ce/releases/download/truststore-latest/lwIPCERT.8xv
+for unit in tests/unit/*/makefile; do make -C "$(dirname "$unit")"; done
 ```
 
-The script reads the pinned CEmu revision from `.github/ci-versions.env`,
-applies `tools/build/patches/cemu-autotester.patch`, builds the headless tools,
-downloads `clibs.8xg` unless `--clibs` is supplied, sends the release files,
-runs the installer, and saves the resulting state. It requires `git`, `make`,
-`cmake`, and `ninja`, plus the platform dependencies needed to build CEmu.
-
-Install the generated autotester in `PATH`, or invoke the unit runner with the
-CEdev binary directory containing it:
+`tests/unit.test.lua` installs lwIP once, then runs every unit program on its
+own copy of that calculator and checks the screen at each key prompt:
 
 ```sh
-install -m755 /tmp/cemu-autotester-image "$CEDEV/bin/cemu-autotester"
-AUTOTESTER_IMAGE=/tmp/lwip-ce-patched.ce \
-  python3 .github/scripts/run_unit_tests.py tests/unit \
-    --output /tmp/results-unit.json
+cebox test tests/unit.test.lua --rom /path/to/ce.rom --timeout 600
 ```
 
-Pass `--clibs /path/to/clibs.8xg` for a fully offline run after the pinned CEmu
-checkout and its submodules have already been populated in `--work-dir`.
+A new unit is a folder under `tests/unit` plus one line in the `UNITS` table of
+`tests/unit.test.lua` with its program name and the number of key prompts.
 
-To build lwIP, prepare the image, and run the complete locally reproducible
-test workflow in one command:
+To build lwIP and run the complete locally reproducible test workflow in one
+command:
 
 ```sh
-AUTOTESTER_ROM=/path/to/ce.rom make run-tests
+CEBOX_ROM=/path/to/ce.rom make run-tests
 ```
 
 This runs calculator units, host tests, ACVP host validation, all fuzz targets,
@@ -50,7 +41,7 @@ The live network, calculator ACVP, and DAST-style stages require Linux root
 network namespaces and the truststore signing key. Enable those explicitly:
 
 ```sh
-AUTOTESTER_ROM=/path/to/ce.rom \
+CEBOX_ROM=/path/to/ce.rom \
 TRUSTSTORE_SIGNER_FILE=/secure/path/to/key.pem \
 LOCAL_NETWORK_TESTS=1 \
 make run-tests

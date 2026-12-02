@@ -1,34 +1,23 @@
 name: lwIP-CE emulator environment
 description: >
-  CEdev with this workflow run's lwip-latest build installed, the decrypted CE ROM,
-  the shared dyload files in tests/common, and the CEmu-lwIP-CE autotester
-  with its emulated USB Ethernet adapter bridged to a NATed TAP interface.
+  CEdev with this workflow run's lwip-latest build installed, the shared
+  dyload files in tests/common, and CEbox on PATH with CEBOX_ROM pointing at
+  the decrypted CE ROM.
 
 inputs:
   rom-key:
-    description: ROM decryption passphrase when artifact-backed assets are used.
-    required: false
-    default: ""
+    description: ROM decryption passphrase.
+    required: true
   local-assets:
     description: >
-      Use release/, $RUNNER_TEMP/ce.rom, $RUNNER_TEMP/ce-patched.ce, and
-      $RUNNER_TEMP/cemu-autotester-image already prepared in this job instead
-      of downloading ROM-bearing artifacts.
+      Use release/ and $RUNNER_TEMP/CE.rom.enc already prepared in this job
+      instead of downloading the lwip-latest and ce-rom-encrypted artifacts.
     required: false
     default: "false"
 outputs:
-  autotester:
-    description: Path to the autotester binary.
-    value: ${{ steps.cemu.outputs.autotester }}
-  image-autotester:
-    description: Path to the networked autotester that loads AUTOTESTER_IMAGE.
-    value: ${{ runner.temp }}/cemu-autotester-image
-  usb-step:
-    description: Autotester sequence step that plugs the Ethernet adapter in.
-    value: ${{ steps.cemu.outputs.usb-step }}
-  patched-image:
-    description: Path to the decrypted patched CEmu image (.ce) with lwIP installed.
-    value: ${{ runner.temp }}/ce-patched.ce
+  cebox-ref:
+    description: CEbox version pinned in .github/ci-versions.env.
+    value: ${{ steps.ci_versions.outputs.CEBOX_REF }}
 
 runs:
   using: composite
@@ -80,57 +69,26 @@ runs:
           "https://github.com/${{ github.repository }}/releases/download/truststore-latest/lwIPCERT.8xv"
         curl -fsSL --retry 3 -o tests/common/clibs.8xg \
           https://github.com/CE-Programming/libraries/releases/latest/download/clibs.8xg
-        python3 tests/common/scripts/extract_ti_group_var.py \
-          tests/common/clibs.8xg tests/common/libload.8xv LibLoad
-        python3 tests/common/scripts/extract_ti_group_var.py \
-          tests/common/clibs.8xg tests/common/fileioc.8xv FILEIOC
-        python3 tests/common/scripts/extract_ti_group_var.py \
-          tests/common/clibs.8xg tests/common/usbdrvce.8xv USBDRVCE
         ls -lh tests/common
 
-    - name: Download encrypted CEmu ROM artifact
+    - name: Download encrypted ROM artifact
       if: inputs.local-assets != 'true'
       uses: actions/download-artifact@v4
       with:
-        name: cemu-rom-encrypted
+        name: ce-rom-encrypted
         path: ${{ runner.temp }}
 
-    - name: Download patched CEmu image artifact
-      if: inputs.local-assets != 'true'
-      uses: actions/download-artifact@v4
+    - name: Set up CEbox with the decrypted ROM
+      uses: alessiodam/CEbox-action@main
       with:
-        name: cemu-rom-patched
-        path: ${{ runner.temp }}
+        version: ${{ steps.ci_versions.outputs.CEBOX_REF }}
+        rom-encrypted: ${{ runner.temp }}/CE.rom.enc
+        rom-passphrase: ${{ inputs.rom-key }}
+        keep-rom: "true"
+        run-tests: "false"
+        upload-artifacts: never
+        summary: "false"
 
-    - name: Decrypt CE ROM and patched image
-      if: inputs.local-assets != 'true'
+    - name: Remove encrypted ROM
       shell: bash
-      env:
-        ROM_KEY: ${{ inputs.rom-key }}
-      run: |
-        gpg --batch --yes --passphrase "$ROM_KEY" --output "$RUNNER_TEMP/ce.rom" --decrypt "$RUNNER_TEMP/CE.rom.enc"
-        shred -u "$RUNNER_TEMP/CE.rom.enc"
-        gpg --batch --yes --passphrase "$ROM_KEY" --output "$RUNNER_TEMP/ce-patched.ce" --decrypt "$RUNNER_TEMP/ce-patched.ce.enc"
-        shred -u "$RUNNER_TEMP/ce-patched.ce.enc"
-        echo "AUTOTESTER_ROM=$RUNNER_TEMP/ce.rom" >> "$GITHUB_ENV"
-        echo "AUTOTESTER_IMAGE=$RUNNER_TEMP/ce-patched.ce" >> "$GITHUB_ENV"
-        chmod 755 "$RUNNER_TEMP/cemu-autotester-image"
-        strings "$RUNNER_TEMP/cemu-autotester-image" | grep -q "AUTOTESTER_IMAGE"
-
-    - name: Use job-local CE ROM and patched image
-      if: inputs.local-assets == 'true'
-      shell: bash
-      run: |
-        test -f "$RUNNER_TEMP/ce.rom"
-        test -f "$RUNNER_TEMP/ce-patched.ce"
-        test -f "$RUNNER_TEMP/cemu-autotester-image"
-        echo "AUTOTESTER_ROM=$RUNNER_TEMP/ce.rom" >> "$GITHUB_ENV"
-        echo "AUTOTESTER_IMAGE=$RUNNER_TEMP/ce-patched.ce" >> "$GITHUB_ENV"
-        chmod 755 "$RUNNER_TEMP/cemu-autotester-image"
-        strings "$RUNNER_TEMP/cemu-autotester-image" | grep -q "AUTOTESTER_IMAGE"
-
-    - name: Set up CEmu with emulated networking
-      id: cemu
-      uses: alessiodam/cemu-net-action@v1
-      with:
-        cemu-ref: ${{ steps.ci_versions.outputs.CEMU_REF }}
+      run: shred -u "$RUNNER_TEMP/CE.rom.enc"
