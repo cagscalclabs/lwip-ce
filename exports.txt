@@ -497,3 +497,13 @@ tls_ocsp_free
 lwip_wifi_sha384
 lwip_wifi_sha512
 lwip_set_heap_size
+lzss_compress
+lzss_decompress
+lzss_encoder_new
+lzss_encoder_write
+lzss_encoder_finish
+lzss_encoder_free
+lzss_decoder_new
+lzss_decoder_write
+lzss_decoder_finish
+lzss_decoder_free
