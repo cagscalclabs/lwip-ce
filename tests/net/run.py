@@ -993,7 +993,6 @@ class Control:
     def cmd_psk_client(self, port: str, cipher: str, group: str, key: bytes = PSK) -> str:
         peer = OpenSSL(["s_client", "-connect", f"{CALC}:{port}", *psk_args(cipher, group, key), "-quiet"],
                        self.tmp, None)
-        time.sleep(2)
         peer.send("lwip-ce psk server check\n")
         deadline = time.monotonic() + 60
         while (time.monotonic() < deadline and "lwip-ce psk server check" not in peer.output
@@ -1012,7 +1011,6 @@ class Control:
                         "-tls1_3", "-CAfile", str(ca_file),
                         "-verify_return_error", "-quiet"],
                        self.tmp, None)
-        time.sleep(2)
         peer.send("lwip-ce cert server check\n")
         deadline = time.monotonic() + 60
         while (time.monotonic() < deadline and "lwip-ce cert server check" not in peer.output

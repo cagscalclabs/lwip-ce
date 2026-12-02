@@ -7,8 +7,8 @@ import select
 import socket
 import struct
 import subprocess
+import sys
 import threading
-import time
 from pathlib import Path
 
 COMMON = Path(__file__).resolve().parent
@@ -22,7 +22,6 @@ HOST = "192.168.84.1"
 DNS = os.environ.get("CALC_DNS", "1.1.1.1")
 STOPS = {"reset", "nmi"}
 READ_LIMIT = 4096
-SPEED_LIMIT = float(os.environ.get("CEBOX_SPEED_LIMIT", "8"))
 APPVAR = 0x15
 ARCHIVED = 0x80
 
@@ -43,16 +42,19 @@ def release_files(common: Path = COMMON) -> list[Path]:
 class Calculator:
     def __init__(self, rom: str | None = None, log: Path | None = None) -> None:
         rom = rom or os.environ.get("CEBOX_ROM")
-        if not rom:
+        state = os.environ.get("CEBOX_STATE")
+        self.installed = bool(state) and Path(state).is_file()
+        if not rom and not self.installed:
             raise CeboxError("set CEBOX_ROM to the calculator ROM")
         self.log = log.open("a", encoding="utf-8") if log else None
         self.process = subprocess.Popen(
             [CEBOX, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
         )
         self.next_id = 0
-        self.paced = False
-        self.anchor = None
-        self.call("open", rom=str(Path(rom).resolve()))
+        if self.installed:
+            self.call("open", state=str(Path(state).resolve()))
+        else:
+            self.call("open", rom=str(Path(rom).resolve()))
 
     def call(self, command: str, **arguments) -> dict:
         self.next_id += 1
@@ -94,30 +96,22 @@ class Calculator:
         return self.call("screen_text")["lines"]
 
     def install_lwip(self, common: Path = COMMON) -> None:
+        if self.installed:
+            return
         self.send(release_files(common))
         self.call("launch", program="INSTALL")
         found = self.call("wait_for_text", text="Successfully installed", frames=60 * FRAMES_PER_SECOND)
         if not found["found"]:
             raise CeboxError("lwIP installer did not finish: " + " | ".join(found["lines"]))
         self.call("press", keys=["left", "enter"])
+        self.installed = True
 
     def plug(self, bridge: "TapBridge", dns: str = DNS) -> None:
         self.call("usb_attach", device="ethernet", bridge=bridge.address,
                   address=f"{CALC}/24", gateway=HOST, dns=dns)
-        self.paced = True
-        self.anchor = None
 
     def run(self, frames: int) -> str:
-        result = self.call("run", frames=frames)
-        if not self.paced:
-            return result["stopped"]
-        seconds = result["status"]["seconds"]
-        if self.anchor is None:
-            self.anchor = (time.monotonic(), seconds)
-        ahead = (seconds - self.anchor[1]) / SPEED_LIMIT - (time.monotonic() - self.anchor[0])
-        if ahead > 0:
-            time.sleep(ahead)
-        return result["stopped"]
+        return self.call("run", frames=frames)["stopped"]
 
     def save_appvar(self, name: str, path: Path) -> None:
         variable = next(item for item in self.call("variables")["variables"]
@@ -181,3 +175,16 @@ class TapBridge:
         self.thread.join(2)
         os.close(self.tap)
         self.socket.close()
+
+
+def prepare_state(output: Path) -> None:
+    os.environ.pop("CEBOX_STATE", None)
+    with Calculator() as calc:
+        calc.install_lwip()
+        calc.call("save_state", path=str(Path(output).resolve()))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: cebox.py STATE_OUTPUT")
+    prepare_state(Path(sys.argv[1]))

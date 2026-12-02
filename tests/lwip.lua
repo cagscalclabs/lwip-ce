@@ -2,7 +2,15 @@ local lwip = {}
 
 local STOP_FRAMES = 900 * cebox.frames_per_second
 
+local STATE = "common/lwip.cebox"
+
 function lwip.install(calc)
+  local saved = io.open(STATE)
+  if saved then
+    saved:close()
+    calc:restore(cebox.open{state = STATE}:snapshot())
+    return
+  end
   calc:send("common/clibs.8xg")
   calc:send("common/lwip.8xv")
   calc:send("common/lwIPINST.8xp")

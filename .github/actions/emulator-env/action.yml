@@ -2,7 +2,7 @@ name: lwIP-CE emulator environment
 description: >
   CEdev with this workflow run's lwip-latest build installed, the shared
   dyload files in tests/common, and CEbox on PATH with CEBOX_ROM pointing at
-  the decrypted CE ROM.
+  the decrypted CE ROM and CEBOX_STATE at a saved state with lwIP installed.
 
 inputs:
   rom-key:
@@ -92,3 +92,9 @@ runs:
     - name: Remove encrypted ROM
       shell: bash
       run: shred -u "$RUNNER_TEMP/CE.rom.enc"
+
+    - name: Install lwIP into a saved CEbox state
+      shell: bash
+      run: |
+        python3 tests/common/cebox.py tests/common/lwip.cebox
+        echo "CEBOX_STATE=$GITHUB_WORKSPACE/tests/common/lwip.cebox" >> "$GITHUB_ENV"

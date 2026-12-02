@@ -115,7 +115,7 @@ jobs:
 
       - name: Remove ROM
         if: always()
-        run: shred -u "$CEBOX_ROM" 2>/dev/null || true
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
 
   rfc_compliance:
     name: RFC compliance
@@ -218,7 +218,7 @@ jobs:
         id: run_acvp
         run: |
           set +e
-          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" \
+          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" \
             python3 .github/scripts/run_acvp_tests.py \
             tests/acvp-fast \
             --validation-dir tests/validation/acvp \
@@ -251,7 +251,7 @@ jobs:
 
       - name: Remove ROM
         if: always()
-        run: shred -u "$CEBOX_ROM" 2>/dev/null || true
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -519,7 +519,7 @@ jobs:
       - name: Run network suites concurrently
         run: |
           set +e
-          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" \
+          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" \
             python3 .github/scripts/run_nettests.py \
             tests/net \
             --truststore-signer "$RUNNER_TEMP/truststore-signer.pem" \
@@ -539,7 +539,7 @@ jobs:
       - name: Remove ROM
         if: always()
         run: |
-          shred -u "$CEBOX_ROM" 2>/dev/null || true
+          shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
           shred -u "$RUNNER_TEMP/truststore-signer.pem" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
@@ -598,7 +598,7 @@ jobs:
           sudo iptables -I FORWARD -o cemu0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 
       - name: Run DAST probes
-        run: sudo env PATH="$PATH" CEBOX_ROM="$CEBOX_ROM" python3 tests/profiling/lwip_dast/ci.py
+        run: sudo env PATH="$PATH" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" python3 tests/profiling/lwip_dast/ci.py
 
       - name: Render report and gate on failures
         run: python3 tools/dast/dast_report.py
@@ -619,7 +619,7 @@ jobs:
 
       - name: Remove ROM
         if: always()
-        run: shred -u "$CEBOX_ROM" 2>/dev/null || true
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -721,7 +721,7 @@ jobs:
 
       - name: Remove ROM
         if: always()
-        run: shred -u "$CEBOX_ROM" 2>/dev/null || true
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
 
       - name: Upload benchmark artifact
         if: always()

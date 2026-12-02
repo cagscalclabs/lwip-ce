@@ -118,6 +118,7 @@ tests/validation/acvp/summary.md
 tests/validation/acvp/corpus/
 tests/validation/acvp/artifacts/
 cebox-artifacts/
+tests/common/lwip.cebox
 cebox-report/
 
 POST.md

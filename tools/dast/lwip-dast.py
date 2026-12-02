@@ -521,7 +521,8 @@ def ping_alive(ip: str, dry: bool) -> bool | None:
         return None
     flag = "-c" if sys.platform != "win32" else "-n"
     try:
-        r = subprocess.run([ping, flag, "2", "-W", "1", ip],
+        interval = ["-i", "0.2"] if sys.platform.startswith("linux") else []
+        r = subprocess.run([ping, flag, "2", *interval, "-W", "1", ip],
                            capture_output=True, timeout=8)
         return r.returncode == 0
     except (subprocess.TimeoutExpired, OSError):
@@ -878,7 +879,7 @@ def run(args) -> int:
             # Fragment/flood tests need extra settle for the reassembly reaper.
             settle = 14.0 if t["probe"] in ("ip_frag_bomb", "ip_frag_overlap",
                                              "icmp_oversize") else args.settle
-            time.sleep(settle)
+            time.sleep(settle * args.time_scale)
             ping_state = ping_alive(args.ip, args.self_test)
             assume = "ALIVE" if args.self_test else None
 
@@ -948,6 +949,8 @@ def main() -> int:
     ap.add_argument("--iface", help="network interface to send from")
     ap.add_argument("--settle", type=float, default=1.0,
                     help="seconds to wait after a probe before grading")
+    ap.add_argument("--time-scale", type=float, default=1.0,
+                    help="multiply settle waits, below 1 for a calc running faster than real time")
     ap.add_argument("--tls-bind", default="0.0.0.0",
                     help="local address for host-side TLS fixtures")
     ap.add_argument("--gen-header", action="store_true",

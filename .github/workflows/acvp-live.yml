@@ -132,7 +132,7 @@ jobs:
         id: run_vectors
         run: |
           set +e
-          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" \
+          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" \
             python3 .github/scripts/run_acvp_live_tests.py \
             --runner "${{ github.workspace }}/tests/acvp-live/run.py" \
             --binary "${{ github.workspace }}/tests/acvp-live/bin/ACVPRUN.8xp" \
@@ -160,7 +160,7 @@ jobs:
         if: always()
         run: |
           shred -u "$RUNNER_TEMP/CE.rom.enc" 2>/dev/null || true
-          shred -u "$CEBOX_ROM" 2>/dev/null || true
+          shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
 
       - name: Remove client private key
         if: always()

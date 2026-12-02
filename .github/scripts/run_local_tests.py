@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import platform
 import shutil
@@ -74,6 +75,7 @@ def root_command(command: list[str], env: dict[str, str]) -> list[str]:
         f"CEDEV={env.get('CEDEV', '')}",
         f"CEBOX_ROM={env['CEBOX_ROM']}",
         f"CEBOX={env.get('CEBOX', 'cebox')}",
+        f"CEBOX_STATE={env['CEBOX_STATE']}",
     ]
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return ["env", *environment, *command]
@@ -210,6 +212,11 @@ def main() -> int:
     env["CEBOX_ROM"] = str(rom)
     env.setdefault("CEDEV", str(Path(shutil.which("cedev-config") or "").parent.parent))
     cebox = env.get("CEBOX", "cebox")
+    state = ROOT / "tests/common/lwip.cebox"
+    atexit.register(lambda: state.unlink(missing_ok=True))
+    run("install lwIP into a saved CEbox state",
+        [sys.executable, str(ROOT / "tests/common/cebox.py"), str(state)], env=env, check=True)
+    env["CEBOX_STATE"] = str(state)
 
     failures = 0
     for unit in sorted(path for path in (ROOT / "tests/unit").iterdir() if path.is_dir()):

@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "common"))
 
-from cebox import CALC, STOPS, Calculator, TapBridge
+from cebox import CALC, FRAMES_PER_SECOND, STOPS, Calculator, TapBridge
 
 
 def wait_for_calc(ip: str, running: threading.Event, timeout: float) -> bool:
@@ -46,10 +46,12 @@ def main() -> int:
     calc = Calculator(log=HERE / "cebox.log")
     running = threading.Event()
     running.set()
+    frames = [0]
 
     def emulate() -> None:
         try:
             while running.is_set():
+                frames[0] += 30
                 if calc.run(30) in STOPS:
                     print("LWDAST reset the calculator")
                     break
@@ -66,9 +68,13 @@ def main() -> int:
         if not wait_for_calc(args.ip, running, 900):
             print(f"LWDAST never answered pings at {args.ip}")
             return 1
-        print(f"LWDAST is up at {args.ip}, starting probes")
+        start, before = time.monotonic(), frames[0]
+        time.sleep(2)
+        speed = (frames[0] - before) / FRAMES_PER_SECOND / (time.monotonic() - start)
+        print(f"LWDAST is up at {args.ip}, running at {speed:.1f}x real time, starting probes")
         return subprocess.run([sys.executable, str(ROOT / "tools" / "dast" / "lwip-dast.py"),
-                               "--ip", args.ip, "--iface", args.iface],
+                               "--ip", args.ip, "--iface", args.iface,
+                               "--time-scale", f"{min(1.0, 1 / max(speed, 0.01)):.3f}"],
                               input="\n", text=True).returncode
     finally:
         running.clear()
