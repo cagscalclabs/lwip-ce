@@ -5,6 +5,7 @@
 #include <ti/getcsc.h>
 
 #include "../tls/includes/bytes.h"
+#include "app/qrcodegen.h"
 #include "app/ui.h"
 
 #define MARGIN 8
@@ -139,6 +140,28 @@ void ui_frame(const char *title, const char *right, const char *status, uint8_t 
     fill(0, UI_HEIGHT - UI_FOOTER_H, UI_WIDTH, 1, UI_LINE);
     if (keys)
         text_center(keys, UI_WIDTH / 2, UI_HEIGHT - UI_FOOTER_H + 6, UI_WIDTH - 2 * MARGIN, UI_MUTED);
+}
+
+void ui_qr(const uint8_t *qrcode, const char *const *lines, int count)
+{
+    int size = qrcodegen_getSize(qrcode);
+    int body = UI_HEIGHT - UI_FOOTER_H - g_body_top;
+    int scale = body / (size + 8) < 4 ? body / (size + 8) : 4;
+    int side = (size + 8) * scale;
+    int top = g_body_top + (body - side) / 2;
+    int x = MARGIN + side + MARGIN;
+    int y = top + 4 * scale;
+
+    fill(MARGIN, top, side, side, UI_SURFACE);
+    for (int row = 0; row < size; row++)
+        for (int col = 0; col < size; col++)
+            if (qrcodegen_getModule(qrcode, col, row))
+                fill(MARGIN + (col + 4) * scale, top + (row + 4) * scale, scale, scale, UI_TEXT);
+    for (int i = 0; i < count; i++)
+    {
+        text_fit(lines[i], x, y, UI_WIDTH - MARGIN - x, i % 2 ? UI_TEXT : UI_MUTED);
+        y += i % 2 ? 20 : 12;
+    }
 }
 
 int ui_body_rows(void)

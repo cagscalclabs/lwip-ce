@@ -41,6 +41,7 @@ enum
     CTL_OP_ECDSA_VERIFY,
     CTL_OP_ECDSA_P384_VERIFY,
     CTL_OP_SHA,
+    CTL_OP_SERVICE,
     CTL_OP_EVENT = 0x40,
 };
 
@@ -85,5 +86,9 @@ enum
 #define CTL_SHA_MAX LWIP_WIFI_SHA_MAX
 
 #define CTL_RANDOM_MAX LWIP_WIFI_RANDOM_MAX
+
+#define CTL_SERVICE_OFF 0
+#define CTL_SERVICE_ON 1
+#define CTL_SERVICE_QUERY 2
 
 #endif

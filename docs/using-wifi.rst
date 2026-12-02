@@ -313,10 +313,31 @@ The Wi-Fi Screen
 
 Running the lwIP-CE app directly opens its settings; **Wi-Fi** shows the
 bridge's state at the top and the saved networks below, followed by **Scan for
-networks**, **Add a network** and **Join automatically** / **Disconnect**. Opening
+networks**, **Add a network**, **Join automatically** / **Disconnect** and
+**Service mode**. Opening
 a saved network offers connect, change password, rename, change security,
 skip or use when joining, move to top, and forget. The screen updates on its
 own when the bridge joins or leaves a network.
 
 Text entry cycles through four key sets with **alpha**: lower case, upper case,
 digits, and symbols. In password fields, **mode** shows or hides the text.
+
+Service Mode
+------------
+
+**Service mode** makes the bridge open its own Wi-Fi network,
+``lwip-bridge-XXXX``, while it keeps bridging the calculator. The screen shows
+the network name, a new random password and a QR code that phones scan to join.
+Then open ``http://192.168.4.1`` in a browser for the bridge's status, live
+logs, a live packet capture of the calculator's traffic for Wireshark, and
+firmware updates without a USB cable. See the bridge's README for the details.
+
+Service mode stays on after you leave the screen, so you can run your own
+program and watch its traffic. Press **del** on the screen to turn it off; the
+bridge also turns it off when it restarts. It needs bridge firmware 2.2.0 or
+newer.
+
+The capture keeps only the header of the bridge's control frames, because they
+carry Wi-Fi passwords and key material. Everything else the calculator sends
+and receives is in the capture, including DNS and unencrypted HTTP, so share
+the service mode password only with people who may see that traffic.
