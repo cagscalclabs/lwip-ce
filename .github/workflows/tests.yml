@@ -99,8 +99,8 @@ jobs:
 
       - name: Build calculator units
         run: |
-          for unit in tests/unit/*/makefile; do
-            make -C "$(dirname "$unit")"
+          for unit in tests/unit/*/; do
+            make -C "$unit"
           done
 
       - name: Run calculator units in CEbox

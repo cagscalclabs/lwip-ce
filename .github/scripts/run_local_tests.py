@@ -212,8 +212,8 @@ def main() -> int:
     cebox = env.get("CEBOX", "cebox")
 
     failures = 0
-    for unit in sorted((ROOT / "tests/unit").glob("*/makefile")):
-        failures += run(f"build {unit.parent.name}", ["make", "-C", str(unit.parent)], env=env) != 0
+    for unit in sorted(path for path in (ROOT / "tests/unit").iterdir() if path.is_dir()):
+        failures += run(f"build {unit.name}", ["make", "-C", str(unit)], env=env) != 0
     failures += run(
         "calculator unit tests",
         [

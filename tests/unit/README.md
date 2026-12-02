@@ -13,7 +13,7 @@ curl -fsSL -o tests/common/clibs.8xg \
   https://github.com/CE-Programming/libraries/releases/latest/download/clibs.8xg
 curl -fsSL -o tests/common/lwIPCERT.8xv \
   https://github.com/cagscalclabs/lwip-ce/releases/download/truststore-latest/lwIPCERT.8xv
-for unit in tests/unit/*/makefile; do make -C "$(dirname "$unit")"; done
+for unit in tests/unit/*/; do make -C "$unit"; done
 ```
 
 `tests/unit.test.lua` installs lwIP once, then runs every unit program on its
