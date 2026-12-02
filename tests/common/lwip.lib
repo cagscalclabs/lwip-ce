@@ -499,3 +499,13 @@
 	export	lwip_wifi_sha384
 	export	lwip_wifi_sha512
 	export	lwip_set_heap_size
+	export	lzss_compress
+	export	lzss_decompress
+	export	lzss_encoder_new
+	export	lzss_encoder_write
+	export	lzss_encoder_finish
+	export	lzss_encoder_free
+	export	lzss_decoder_new
+	export	lzss_decoder_write
+	export	lzss_decoder_finish
+	export	lzss_decoder_free
