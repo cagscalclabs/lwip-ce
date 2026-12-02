@@ -2,7 +2,6 @@ import importlib.util
 import json
 import re
 import sys
-import tempfile
 from pathlib import Path
 
 
@@ -77,30 +76,10 @@ def test_nested_result_matches_other_parallel_runners() -> None:
     }]
 
 
-def test_single_unit_autotest_transfers_only_its_program() -> None:
-    validation = ROOT / "tests/validation/acvp"
-    sys.path.insert(0, str(validation))
-    spec = importlib.util.spec_from_file_location("acvp_run", validation / "run.py")
-    run_module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(run_module)
-    with tempfile.TemporaryDirectory() as directory:
-        work = Path(directory)
-        binary = work / "AVS256.8xp"
-        binary.touch()
-        autotest = work / "autotest.json"
-        run_module.write_autotest(autotest, "usb|plug", 1234, "AVS256", binary)
-        document = json.loads(autotest.read_text())
-    assert document["transfer_files"] == ["AVS256.8xp"]
-    assert document["target"]["name"] == "AVS256"
-    assert all("INSTALL" not in step for step in document["sequence"])
-
-
 if __name__ == "__main__":
     test_every_unit_has_one_build_directory_and_unique_program()
     test_generated_corpus_is_covered_exactly_once()
     test_documents_are_split_by_algorithm_and_mode()
     test_worker_count_never_oversubscribes_cpus()
     test_nested_result_matches_other_parallel_runners()
-    test_single_unit_autotest_transfers_only_its_program()
     print("parallel ACVP runner self-test: PASS")

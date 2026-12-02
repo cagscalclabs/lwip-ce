@@ -71,7 +71,7 @@ def render(
         "## ACVP primitive validation",
         "",
         f"**{'✅ PASS' if overall else '❌ FAIL'}** — "
-        f"{passed_count}/{len(rows)} test cases matched; CEmu execution: `{table_text(run_outcome)}`.",
+        f"{passed_count}/{len(rows)} test cases matched; CEbox execution: `{table_text(run_outcome)}`.",
         "",
         "| Primitive | Modes exercised | Vectors | Passed | Result |",
         "| --- | --- | ---: | ---: | --- |",

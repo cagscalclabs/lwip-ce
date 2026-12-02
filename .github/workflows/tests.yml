@@ -15,15 +15,26 @@ permissions:
 env:
   CEDEV: ${{ github.workspace }}/CEdev
   CEDEV_BIN: ${{ github.workspace }}/CEdev/bin
-  AUTOTESTER_ROM: ${{ github.workspace }}/${{ vars.AUTOTESTER_ROM }}
-  LWIP_DYLIB_TESTS: ${{ github.workspace }}/tests/unit
-  LWIP_TESTS_COMMON: ${{ github.workspace }}/tests/common
 
 jobs:
   prepare_rom:
-    name: Prepare encrypted CEmu ROM
+    name: Prepare encrypted ROM and CEbox
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Load pinned CI dependency versions
+        id: ci_versions
+        run: grep -E '^[A-Z_]+=' .github/ci-versions.env >> "$GITHUB_OUTPUT"
+
+      - name: Build and cache CEbox once
+        uses: alessiodam/CEbox-action@main
+        with:
+          version: ${{ steps.ci_versions.outputs.CEBOX_REF }}
+          run-tests: "false"
+          upload-artifacts: never
+          summary: "false"
+
       - name: Download encrypted ROM once
         env:
           ROM_NAME: ${{ vars.AUTOTESTER_ROM }}
@@ -67,190 +78,44 @@ jobs:
       - name: Share encrypted ROM with test jobs
         uses: actions/upload-artifact@v4
         with:
-          name: cemu-rom-encrypted
+          name: ce-rom-encrypted
           path: ${{ runner.temp }}/CE.rom.enc
           if-no-files-found: error
           retention-days: 1
 
-  prepare_patched_rom:
-    name: Install lwIP into CEmu image
+  dylib_unit_tests:
+    name: Calculator unit tests
     needs: prepare_rom
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libgl1-mesa-dev
-
-      - name: Download lwip-latest build artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: lwip-latest
-          path: ${{ github.workspace }}/release
-
-      - name: Download encrypted CEmu ROM artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: cemu-rom-encrypted
-          path: ${{ runner.temp }}
-
-      - name: Decrypt CEmu ROM
-        run: |
-          gpg --batch --yes \
-            --passphrase "${{ secrets.AES_ENCRYPT_KEY }}" \
-            --output "$RUNNER_TEMP/ce.rom" \
-            --decrypt "$RUNNER_TEMP/CE.rom.enc"
-          shred -u "$RUNNER_TEMP/CE.rom.enc"
-          test -f "$RUNNER_TEMP/ce.rom"
-
-      - name: Build CEmu and install lwIP into a reproducible image
-        run: |
-          python3 .github/scripts/prepare_cemu_image.py \
-            --rom "$RUNNER_TEMP/ce.rom" \
-            --release "$GITHUB_WORKSPACE/release" \
-            --output "$RUNNER_TEMP/ce-patched.ce" \
-            --autotester-output "$RUNNER_TEMP/cemu-autotester-image" \
-            --headless-output "$RUNNER_TEMP/cemu-headless" \
-            --work-dir "$RUNNER_TEMP/CEmu"
-
-      - name: Shred decrypted ROM
-        if: always()
-        run: shred -u "$RUNNER_TEMP/ce.rom" 2>/dev/null || true
-
-      - name: Encrypt patched image for artifact sharing
-        run: |
-          gpg --batch --yes --symmetric \
-            --passphrase "${{ secrets.AES_ENCRYPT_KEY }}" \
-            --output "$RUNNER_TEMP/ce-patched.ce.enc" \
-            "$RUNNER_TEMP/ce-patched.ce"
-          shred -u "$RUNNER_TEMP/ce-patched.ce"
-
-      - name: Upload patched CEmu image
-        uses: actions/upload-artifact@v4
-        with:
-          name: cemu-rom-patched
-          path: |
-            ${{ runner.temp }}/ce-patched.ce.enc
-            ${{ runner.temp }}/cemu-autotester-image
-          if-no-files-found: error
-          retention-days: 1
-
-  dylib_unit_tests:
-    needs: prepare_patched_rom
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout Repo
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           submodules: true
 
-      - name: Load pinned CI dependency versions
-        id: ci_versions
-        run: grep -E '^[A-Z_]+=' .github/ci-versions.env >> "$GITHUB_OUTPUT"
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update && sudo apt-get install -y make tar wget
-
-      - name: Cache CEdev Toolchain
-        id: cedev-cache
-        uses: actions/cache@v5
+      - id: env
+        uses: ./.github/actions/emulator-env
         with:
-          path: ${{github.workspace}}/CEdev
-          key: ${{ runner.os }}-cedev-${{ steps.ci_versions.outputs.TOOLCHAIN_REF }}
+          rom-key: ${{ secrets.AES_ENCRYPT_KEY }}
 
-      - name: Download and extract CEdev
-        if: steps.cedev-cache.outputs.cache-hit != 'true'
+      - name: Build calculator units
         run: |
-          curl -sL "github.com/CE-Programming/toolchain/releases/download/${{ steps.ci_versions.outputs.TOOLCHAIN_REF }}/CEdev-Linux.tar.gz" | tar xz
+          for unit in tests/unit/*/; do
+            make -C "$unit"
+          done
 
-      - name: Add CEdev to PATH
-        run: |
-          echo "${{github.workspace}}/CEdev/bin" >> $GITHUB_PATH
-          echo $GITHUB_PATH
-
-      - name: Download this run's lwip-latest artifact
-        uses: actions/download-artifact@v4
+      - name: Run calculator units in CEbox
+        id: units
+        uses: alessiodam/CEbox-action@main
         with:
-          name: lwip-latest
-          path: ${{ github.workspace }}/release
+          cebox-path: ${{ steps.env.outputs.cebox-path }}
+          rom-path: ${{ env.CEBOX_ROM }}
+          paths: tests/unit.test.lua
+          timeout: "600"
+          artifact-name: cebox-unit-results
 
-      - name: Verify build artifact contents
-        run: |
-          test -f "${{github.workspace}}/release/appinst/lwIPINST.8xp"
-          test -n "$(find "${{github.workspace}}/release/appinst" -name 'LWIP.*.8xv' -print -quit)"
-          ls -lh "${{github.workspace}}/release"
-
-      - name: Install lwip.lib + headers into CEdev
-        run: |
-          mkdir -p "${{env.CEDEV}}/lib/libload" "${{env.CEDEV}}/include"
-          cp "${{github.workspace}}/release/lwip.lib" "${{env.CEDEV}}/lib/libload/lwip.lib"
-          cp "${{github.workspace}}/release/lwip.h" "${{env.CEDEV}}/include/lwip.h"
-          cp -r "${{github.workspace}}/release/lwip" "${{env.CEDEV}}/include/lwip"
-          test -f "${{env.CEDEV}}/lib/libload/lwip.lib"
-          test -f "${{env.CEDEV}}/include/lwip.h"
-          test -d "${{env.CEDEV}}/include/lwip"
-
-      - name: Download patched CEmu image artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: cemu-rom-patched
-          path: ${{ runner.temp }}
-
-      - name: Decrypt patched CEmu image
-        run: |
-          gpg --batch --yes \
-            --passphrase "${{ secrets.AES_ENCRYPT_KEY }}" \
-            --output "${{ runner.temp }}/ce-patched.ce" \
-            --decrypt "${{ runner.temp }}/ce-patched.ce.enc"
-          shred -u "${{ runner.temp }}/ce-patched.ce.enc"
-
-          test -f "${{ runner.temp }}/ce-patched.ce"
-          test -f "${{ runner.temp }}/cemu-autotester-image"
-          echo "AUTOTESTER_IMAGE=${{ runner.temp }}/ce-patched.ce" >> "$GITHUB_ENV"
-
-      - name: Install Autotester CLI
-        run: |
-          install -m755 "${{ runner.temp }}/cemu-autotester-image" "${{env.CEDEV_BIN}}/cemu-autotester"
-          strings "${{env.CEDEV_BIN}}/cemu-autotester" | grep -q "AUTOTESTER_IMAGE"
-
-      - name: Prepare unit-test truststore
-        run: |
-          mkdir -p ${{env.LWIP_TESTS_COMMON}}
-          curl -fL \
-            -o ${{env.LWIP_TESTS_COMMON}}/lwIPCERT.8xv \
-            https://github.com/${{ github.repository }}/releases/download/truststore-latest/lwIPCERT.8xv
-          test -f ${{env.LWIP_TESTS_COMMON}}/lwIPCERT.8xv
-          ls -lh ${{env.LWIP_TESTS_COMMON}}
-
-      - name: Run Dyload Unit Tests
-        run: |
-          python3 .github/scripts/run_unit_tests.py \
-            "${{ env.LWIP_DYLIB_TESTS }}" \
-            --output "${{ github.workspace }}/results-unit.json"
-
-      - name: Upload unit-test rows
+      - name: Remove ROM
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-rows-unit
-          path: ${{ github.workspace }}/results-unit.json
-          if-no-files-found: warn
-
-      - name: Remove CEmu Rom
-        if: always()
-        run: |
-          shred -u "${{env.AUTOTESTER_IMAGE}}" 2>/dev/null || true
-
-      - name: Publish unit-test summary
-        if: always()
-        run: |
-          python3 .github/scripts/test_table.py render \
-            --input "${{ github.workspace }}/results-unit.json" \
-            --output "$GITHUB_STEP_SUMMARY" \
-            --fallback "UNIT|Suite execution|${{ job.status }}"
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
 
   rfc_compliance:
     name: RFC compliance
@@ -322,7 +187,7 @@ jobs:
             --fallback "RFC|Compliance review|${{ steps.rfc_review.outcome }}"
 
   acvp_self_test:
-    needs: [prepare_rom, prepare_patched_rom]
+    needs: prepare_rom
     name: ACVP self-test (internal corpus)
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -349,16 +214,14 @@ jobs:
         with:
           rom-key: ${{ secrets.AES_ENCRYPT_KEY }}
 
-      - name: Process ACVP primitives concurrently through CEmu
+      - name: Process ACVP primitives concurrently through CEbox
         id: run_acvp
         run: |
           set +e
-          sudo env PATH="$PATH" CEDEV="$CEDEV" AUTOTESTER_IMAGE="$AUTOTESTER_IMAGE" \
+          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" \
             python3 .github/scripts/run_acvp_tests.py \
             tests/acvp-fast \
             --validation-dir tests/validation/acvp \
-            --autotester "${{ steps.env.outputs.image-autotester }}" \
-            --usb "${{ steps.env.outputs.usb-step }}" \
             --prompt tests/validation/acvp/corpus/prompt.json \
             --expected tests/validation/acvp/corpus/expected.json \
             --oracle tests/validation/acvp/corpus/oracle.json \
@@ -386,11 +249,9 @@ jobs:
           path: tests/validation/acvp/results-units.json
           if-no-files-found: warn
 
-      - name: Remove CEmu ROM
+      - name: Remove ROM
         if: always()
-        run: |
-          shred -u "$AUTOTESTER_ROM" 2>/dev/null || true
-          shred -u "$AUTOTESTER_IMAGE" 2>/dev/null || true
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -624,7 +485,7 @@ jobs:
             --fallback "SAST|CodeQL|${{ steps.codeql.outcome }}"
 
   nettest:
-    needs: [prepare_rom, prepare_patched_rom]
+    needs: prepare_rom
     name: NETTEST
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -658,11 +519,9 @@ jobs:
       - name: Run network suites concurrently
         run: |
           set +e
-          sudo env PATH="$PATH" CEDEV="$CEDEV" AUTOTESTER_IMAGE="$AUTOTESTER_IMAGE" \
+          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" \
             python3 .github/scripts/run_nettests.py \
             tests/net \
-            --autotester "${{ steps.env.outputs.image-autotester }}" \
-            --usb "${{ steps.env.outputs.usb-step }}" \
             --truststore-signer "$RUNNER_TEMP/truststore-signer.pem" \
             --convbin "$CEDEV_BIN/convbin" \
             --external-info \
@@ -677,11 +536,10 @@ jobs:
             tests/net/metrics.json tests/net/endpoint-probes.json 2>/dev/null || true
           exit "$status"
 
-      - name: Remove CEmu Rom
+      - name: Remove ROM
         if: always()
         run: |
-          shred -u "$AUTOTESTER_ROM" 2>/dev/null || true
-          shred -u "$AUTOTESTER_IMAGE" 2>/dev/null || true
+          shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
           shred -u "$RUNNER_TEMP/truststore-signer.pem" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
@@ -704,7 +562,7 @@ jobs:
             --fallback "NETTEST|All network suites|${{ job.status }}"
 
   dast:
-    needs: [prepare_rom, prepare_patched_rom]
+    needs: prepare_rom
     name: DAST (live, emulated)
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -729,10 +587,18 @@ jobs:
       - name: Build LWDAST
         run: make -C tests/profiling/lwip_dast RELEASE_ROOT="${{ github.workspace }}/release"
 
-      - name: Run DAST probes
+      - name: Create the NATed cemu0 TAP interface
         run: |
-          sudo --preserve-env=AUTOTESTER_ROM python3 tests/profiling/lwip_dast/ci.py \
-            --autotester "${{ steps.env.outputs.autotester }}" --usb "${{ steps.env.outputs.usb-step }}"
+          sudo ip tuntap add dev cemu0 mode tap
+          sudo ip addr add 192.168.84.1/24 dev cemu0
+          sudo ip link set cemu0 up
+          sudo sysctl -qw net.ipv4.ip_forward=1
+          sudo iptables -t nat -A POSTROUTING -s 192.168.84.0/24 ! -o cemu0 -j MASQUERADE
+          sudo iptables -I FORWARD -i cemu0 -j ACCEPT
+          sudo iptables -I FORWARD -o cemu0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+
+      - name: Run DAST probes
+        run: sudo env PATH="$PATH" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" python3 tests/profiling/lwip_dast/ci.py
 
       - name: Render report and gate on failures
         run: python3 tools/dast/dast_report.py
@@ -751,11 +617,9 @@ jobs:
           path: test-rows-dast.json
           if-no-files-found: warn
 
-      - name: Remove CEmu Rom
+      - name: Remove ROM
         if: always()
-        run: |
-          shred -u "$AUTOTESTER_ROM" 2>/dev/null || true
-          shred -u "$AUTOTESTER_IMAGE" 2>/dev/null || true
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -763,7 +627,7 @@ jobs:
           name: dast-live
           path: |
             tests/dast.json
-            tests/profiling/lwip_dast/autotester.log
+            tests/profiling/lwip_dast/cebox.log
           if-no-files-found: ignore
 
       - name: Publish DAST summary
@@ -776,7 +640,7 @@ jobs:
 
   bench:
     name: Algorithm benchmark
-    needs: prepare_patched_rom
+    needs: prepare_rom
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
@@ -784,72 +648,16 @@ jobs:
         with:
           submodules: true
 
-      - name: Load pinned CI dependency versions
-        id: ci_versions
-        run: grep -E '^[A-Z_]+=' .github/ci-versions.env >> "$GITHUB_OUTPUT"
-
-      - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y make tar wget
-
-      - name: Cache CEdev Toolchain
-        id: cedev-cache
-        uses: actions/cache@v5
+      - id: env
+        uses: ./.github/actions/emulator-env
         with:
-          path: ${{ github.workspace }}/CEdev
-          key: ${{ runner.os }}-cedev-${{ steps.ci_versions.outputs.TOOLCHAIN_REF }}
-
-      - name: Download and extract CEdev
-        if: steps.cedev-cache.outputs.cache-hit != 'true'
-        run: |
-          curl -sL "github.com/CE-Programming/toolchain/releases/download/${{ steps.ci_versions.outputs.TOOLCHAIN_REF }}/CEdev-Linux.tar.gz" | tar xz
-
-      - name: Add CEdev to PATH
-        run: echo "${{ github.workspace }}/CEdev/bin" >> $GITHUB_PATH
-
-      - name: Download this run's lwip-latest artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: lwip-latest
-          path: ${{ github.workspace }}/release
-
-      - name: Install lwip.lib + headers into CEdev
-        run: |
-          mkdir -p "${{ env.CEDEV }}/lib/libload" "${{ env.CEDEV }}/include"
-          cp "${{ github.workspace }}/release/lwip.lib" "${{ env.CEDEV }}/lib/libload/lwip.lib"
-          cp "${{ github.workspace }}/release/lwip.h" "${{ env.CEDEV }}/include/lwip.h"
-          cp -r "${{ github.workspace }}/release/lwip" "${{ env.CEDEV }}/include/lwip"
-
-      - name: Download patched CEmu image artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: cemu-rom-patched
-          path: ${{ runner.temp }}
-
-      - name: Decrypt patched CEmu image
-        run: |
-          gpg --batch --yes \
-            --passphrase "${{ secrets.AES_ENCRYPT_KEY }}" \
-            --output "${{ runner.temp }}/ce-patched.ce" \
-            --decrypt "${{ runner.temp }}/ce-patched.ce.enc"
-          shred -u "${{ runner.temp }}/ce-patched.ce.enc"
-          test -f "${{ runner.temp }}/ce-patched.ce"
-          test -f "${{ runner.temp }}/cemu-autotester-image"
-          echo "AUTOTESTER_IMAGE=${{ runner.temp }}/ce-patched.ce" >> "$GITHUB_ENV"
-
-      - name: Install Autotester CLI
-        run: |
-          install -m755 "${{ runner.temp }}/cemu-autotester-image" "${{ env.CEDEV_BIN }}/cemu-autotester"
-          strings "${{ env.CEDEV_BIN }}/cemu-autotester" | grep -q "AUTOTESTER_IMAGE"
+          rom-key: ${{ secrets.AES_ENCRYPT_KEY }}
 
       - name: Build primitives benchmark
         run: make -C tests/profiling/primitives_bench
 
       - name: Run primitives benchmark
-        working-directory: tests/profiling/primitives_bench
-        run: |
-          timeout 900s cemu-autotester \
-            "${{ github.workspace }}/tests/profiling/primitives_bench/autotest.json" \
-            2>&1 | tee autotest.log
+        run: timeout 900s python3 tests/profiling/primitives_bench/run.py
 
       - name: Extract and print benchmark results
         working-directory: tests/profiling/primitives_bench
@@ -911,9 +719,9 @@ jobs:
                         f, indent=2)
           PY
 
-      - name: Remove patched CEmu image
+      - name: Remove ROM
         if: always()
-        run: shred -u "$AUTOTESTER_IMAGE" 2>/dev/null || true
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
 
       - name: Upload benchmark artifact
         if: always()
@@ -922,8 +730,7 @@ jobs:
           name: bench-primitives
           path: |
             tests/profiling/primitives_bench/TLSBENCH.8xv
-            tests/profiling/primitives_bench/autotest.log
-            tests/profiling/primitives_bench/autotest.json
+            tests/profiling/primitives_bench/cebox.log
             tests/profiling/primitives_bench/results-benchmark.json
           if-no-files-found: ignore
 
@@ -1046,8 +853,8 @@ jobs:
             --fallback "FUZZ|All targets|${{ steps.fuzz_batch.outcome }}"
 
   cleanup_rom:
-    name: Delete encrypted CEmu ROM artifacts
-    needs: [prepare_rom, prepare_patched_rom, dylib_unit_tests, acvp_self_test, nettest, dast, bench]
+    name: Delete encrypted ROM artifacts
+    needs: [prepare_rom, dylib_unit_tests, acvp_self_test, nettest, dast, bench]
     if: always()
     permissions:
       actions: write
@@ -1069,7 +876,7 @@ jobs:
             done
             return 1
           }
-          for artifact_name in cemu-rom-encrypted cemu-rom-patched; do
+          for artifact_name in ce-rom-encrypted; do
             # Filter by name server-side so pagination can't hide the artifact.
             ids=$(retry gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts?name=$artifact_name&per_page=100" \
               --jq '.artifacts[].id')
@@ -1085,7 +892,7 @@ jobs:
 
   gate_results:
     name: Collect test results
-    needs: [prepare_rom, prepare_patched_rom, dylib_unit_tests, rfc_compliance, acvp_self_test, semgrep_scan, analyze, nettest, dast, bench, host_tests, fuzz, cleanup_rom]
+    needs: [prepare_rom, dylib_unit_tests, rfc_compliance, acvp_self_test, semgrep_scan, analyze, nettest, dast, bench, host_tests, fuzz, cleanup_rom]
     if: always()
     permissions:
       actions: read

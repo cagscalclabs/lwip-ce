@@ -28,7 +28,7 @@ assert records[0]["skipped"] is True
 rendered, skipped, records = corroborate_external_https_failures(RESET_LOG, passing_probe)
 assert skipped == 0
 assert "FAIL https tls13.akamai.io" in rendered
-assert "CEmu failure remains authoritative" in rendered
+assert "CEbox failure remains authoritative" in rendered
 assert records[0]["skipped"] is False
 
 negative_test = "FAIL expired certificate rejected\nDONE pass 55 fail 1\n"

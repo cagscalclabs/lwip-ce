@@ -1,21 +1,21 @@
 #!/usr/bin/env python3 -I
-"""Local stub tests for run.py — no NIST, no CEmu, no calculator required.
+"""Local stub tests for run.py: no NIST, no CEbox, no calculator required.
 
 Architecture
 ------------
 In the real system:
-  - run_cemu() starts a TCP LISTENER (the host) on DEFAULT_PORT.
-  - The autotester launches ACVPRUN (the calc), which CONNECTS to that listener.
+  - run_cebox() starts a TCP LISTENER (the host) on DEFAULT_PORT.
+  - CEbox launches ACVPRUN (the calc), which CONNECTS to that listener.
   - ACVPRUN acts as a TCP client: it sends ACR1 responses to ACV1 requests.
 
 Stub approach:
   - We patch run_mod.DEFAULT_PORT to a free port per test.
-  - We patch run_mod.subprocess.run so the "autotester" subprocess is replaced
+  - We patch run_mod.run_calculator so the CEbox session is replaced
     by a Python script (stub_calc.py) that connects to the host listener and
     acts as a reference calculator: it reads ACV1 frames, dispatches through
     reference_backend(), and sends ACR1 responses.
-  - This exercises the full threading path in run_cemu() without any real
-    hardware, CEmu, or NIST traffic.
+  - This exercises the full threading path in run_cebox() without any real
+    hardware, CEbox, or NIST traffic.
   - Control() tries to bind UDP 7000 — we patch it to a no-op to avoid
     port conflicts across parallel test runs.
 
@@ -74,7 +74,7 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
     return bytes(buf)
 
 
-# ── Stub calculator (replaces ACVPRUN / autotester) ───────────────────────────
+# ── Stub calculator (replaces ACVPRUN in CEbox) ───────────────────────────────
 
 def _write_stub_calc(path: Path, port: int) -> None:
     """Write a stub calculator that connects to the host ACVP listener on `port`."""
@@ -155,33 +155,29 @@ def _patch_control():
 
 
 @contextlib.contextmanager
-def _patch_subprocess(stub_calc: Path):
-    """Replace subprocess.run so the autotester is our stub calculator."""
-    orig = run_mod.subprocess.run
+def _patch_calculator(stub_calc: Path):
+    """Replace the CEbox session with our stub calculator."""
+    orig = run_mod.run_calculator
 
-    def patched(cmd, **kwargs):
-        # Strip keys that CompletedProcess doesn't understand and run the stub
-        safe_kwargs = {k: v for k, v in kwargs.items()
-                       if k in ("cwd", "timeout", "env", "capture_output",
-                                "stdout", "stderr", "stdin", "check")}
-        result = orig([sys.executable, "-I", str(stub_calc)], **safe_kwargs)
+    def patched(args, log_path):
+        result = subprocess.run([sys.executable, "-I", str(stub_calc)])
         log = b"SUITE acvp\nPASS stub calculator\nDONE pass 1 fail 0\n"
         appvar = bytearray(0x4A)
         appvar[0x48:0x4A] = len(log).to_bytes(2, "little")
-        (Path(kwargs["cwd"]) / "NETLOG.8xv").write_bytes(appvar + log)
-        return result
+        log_path.write_bytes(appvar + log)
+        return result.returncode == 0
 
-    run_mod.subprocess.run = patched  # type: ignore[assignment]
+    run_mod.run_calculator = patched  # type: ignore[assignment]
     try:
         yield
     finally:
-        run_mod.subprocess.run = orig  # type: ignore[assignment]
+        run_mod.run_calculator = orig  # type: ignore[assignment]
 
 
 # ── Base test case ─────────────────────────────────────────────────────────────
 
-class RunCemuTestBase(unittest.TestCase):
-    """Base class: writes combined.json, patches run_cemu, verifies results."""
+class RunCeboxTestBase(unittest.TestCase):
+    """Base class: writes combined.json, patches run_cebox, verifies results."""
 
     def _run(self, vectors: list) -> tuple[int, Path]:
         port = _find_free_port()
@@ -204,16 +200,15 @@ class RunCemuTestBase(unittest.TestCase):
             vectors=vectors_dir,
             responses=responses_dir,
             timeout=30,
-            autotester_timeout_ms=60_000_000,
-            cemu=True,
-            autotester="/nonexistent/autotester",  # patched away
-            usb="usb|plug",
+            emulated_timeout_ms=60_000_000,
+            cebox=True,
+            iface="cemu0",
             binary=Path("/nonexistent/ACVPRUN.8xp"),
-            work_dir=tmp / "cemu_work",
+            work_dir=tmp / "cebox_work",
         )
 
-        with _patch_port(port), _patch_control(), _patch_subprocess(stub_calc):
-            rc = run_mod.run_cemu(args)
+        with _patch_port(port), _patch_control(), _patch_calculator(stub_calc):
+            rc = run_mod.run_cebox(args)
 
         return rc, responses_dir / "combined.json"
 
@@ -472,12 +467,12 @@ AES_CCM_VS = {
 }
 
 
-class TestRunCemuSingleAlgorithm(RunCemuTestBase):
-    """Each test exercises one algorithm vector set through the full run_cemu path."""
+class TestRunCeboxSingleAlgorithm(RunCeboxTestBase):
+    """Each test exercises one algorithm vector set through the full run_cebox path."""
 
     def test_sha256_aft(self):
         rc, rsp = self._run([SHA256_VS])
-        self.assertEqual(rc, 0, "run_cemu should return 0")
+        self.assertEqual(rc, 0, "run_cebox should return 0")
         self.assertTrue(rsp.exists(), "responses/combined.json must exist")
         data = json.loads(rsp.read_text())
         # data is [header, response_vs]
@@ -581,7 +576,7 @@ class TestRunCemuSingleAlgorithm(RunCemuTestBase):
         self.assertEqual(len(bytes.fromhex(test["dkm"])), 32)
 
 
-class TestRunCemuCombinedMultipleAlgorithms(RunCemuTestBase):
+class TestRunCeboxCombinedMultipleAlgorithms(RunCeboxTestBase):
     """Multiple vector sets in one combined.json — as NIST sends in practice."""
 
     def test_combined_sha_hmac_aes(self):
@@ -610,11 +605,11 @@ class TestRunCemuCombinedMultipleAlgorithms(RunCemuTestBase):
         self.assertEqual(len(data), len(all_vs) + 1)  # +1 for header
 
 
-class TestRunCemuThreadingAndBugRegression(RunCemuTestBase):
+class TestRunCeboxThreadingAndBugRegression(RunCeboxTestBase):
     """Regression tests for the threading/join timeout issue."""
 
     def test_thread_join_completes(self):
-        """Verify run_cemu does not report 'ACVP host did not complete'."""
+        """Verify run_cebox does not report 'ACVP host did not complete'."""
         import io
         from contextlib import redirect_stderr
 
@@ -626,8 +621,8 @@ class TestRunCemuThreadingAndBugRegression(RunCemuTestBase):
                          f"threading regression: {stderr_output}")
         self.assertEqual(rc, 0)
 
-    def test_response_file_written_before_autotester_exits(self):
-        """The response file must exist and be valid JSON when run_cemu returns 0."""
+    def test_response_file_written_before_cebox_exits(self):
+        """The response file must exist and be valid JSON when run_cebox returns 0."""
         rc, rsp = self._run([SHA256_VS, HMAC256_VS])
         self.assertEqual(rc, 0)
         self.assertTrue(rsp.exists(), "response file must be written")
@@ -642,7 +637,7 @@ class TestRunCemuThreadingAndBugRegression(RunCemuTestBase):
         self.assertTrue(rsp.exists())
 
     def test_missing_combined_json_returns_1(self):
-        """run_cemu should return 1 if vectors/combined.json does not exist."""
+        """run_cebox should return 1 if vectors/combined.json does not exist."""
         tmp = Path(tempfile.mkdtemp(prefix="acvp_stub_"))
         vectors_dir = tmp / "vectors"
         responses_dir = tmp / "responses"
@@ -652,15 +647,14 @@ class TestRunCemuThreadingAndBugRegression(RunCemuTestBase):
             vectors=vectors_dir,
             responses=responses_dir,
             timeout=30,
-            autotester_timeout_ms=60_000_000,
-            cemu=True,
-            autotester="/nonexistent/autotester",
-            usb="usb|plug",
+            emulated_timeout_ms=60_000_000,
+            cebox=True,
+            iface="cemu0",
             binary=Path("/nonexistent/ACVPRUN.8xp"),
-            work_dir=tmp / "cemu_work",
+            work_dir=tmp / "cebox_work",
         )
         with _patch_control():
-            rc = run_mod.run_cemu(args)
+            rc = run_mod.run_cebox(args)
         self.assertEqual(rc, 1)
 
     def test_calculator_never_connects_reports_root_cause(self):
@@ -680,28 +674,26 @@ class TestRunCemuThreadingAndBugRegression(RunCemuTestBase):
             vectors=vectors_dir,
             responses=tmp / "responses",
             timeout=2,
-            autotester_timeout_ms=60_000_000,
-            cemu=True,
-            autotester="/nonexistent/autotester",
-            usb="usb|plug",
+            emulated_timeout_ms=60_000_000,
+            cebox=True,
+            iface="cemu0",
             binary=Path("/nonexistent/ACVPRUN.8xp"),
-            work_dir=tmp / "cemu_work",
+            work_dir=tmp / "cebox_work",
         )
         stderr = io.StringIO()
-        completed = subprocess.CompletedProcess([], 0)
         with (_patch_port(port), _patch_control(),
-              mock.patch.object(run_mod.subprocess, "run", return_value=completed),
+              mock.patch.object(run_mod, "run_calculator", return_value=True),
               redirect_stderr(stderr)):
-            rc = run_mod.run_cemu(args)
+            rc = run_mod.run_cebox(args)
 
         self.assertEqual(rc, 1)
         self.assertIn("calculator never connected", stderr.getvalue())
         self.assertNotIn("Invalid argument", stderr.getvalue())
 
     def test_server_error_propagates(self):
-        """If the fake server rejects an op, run_cemu should return non-zero or raise."""
+        """If the fake server rejects an op, run_cebox should return non-zero or raise."""
         # Send a vector set with an unsupported algorithm — process_file will
-        # raise AcvpError before any socket ops, so run_cemu returns 1.
+        # raise AcvpError before any socket ops, so run_cebox returns 1.
         bad_vs = {
             "vsId": 9999,
             "algorithm": "SHA3-256",  # not implemented

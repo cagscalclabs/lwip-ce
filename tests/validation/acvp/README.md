@@ -1,7 +1,7 @@
 # ACVP validation harness
 
 This harness processes ACVP 1.0 vector-set JSON on the host and forwards only
-primitive operations over private CEmu networks to the programs under
+primitive operations over private CEbox networks to the programs under
 `tests/acvp/test_<algorithm>`, which call the cryptographic APIs exported by
 the shipping `lwip.lib`.
 
@@ -32,11 +32,11 @@ runs separately via the live ACVP workflow in `tests/acvp-live/`. It covers MCT,
 both cipher directions, valid and invalid authentication/signature cases,
 boundary lengths, and all generated-key operations. The CI orchestrator runs
 all 16 primitive/mode units concurrently. Each gets its own filtered vector
-document, RPC handler, CEmu instance, and isolated `cemu0`. The runner maps
+document, RPC handler, CEbox instance, and isolated `cemu0`. The runner maps
 each RPC connection to the algorithm selected for that worker, while the
 calculator binary independently rejects operations from other primitives.
 The active worker count is capped at `os.cpu_count()`; additional primitives
-remain queued until a CEmu worker releases a CPU slot.
+remain queued until a CEbox worker releases a CPU slot.
 `run.py` remains the single-unit transport and validation handler. `summary.py`
 merges the per-unit responses and writes per-primitive counts and results for
 the consolidated test table and validation artifact. The `acvp-validation`

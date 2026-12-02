@@ -2,15 +2,15 @@
 """Host side of the networked lwIP-CE suites in tests/net.
 
 Serves every endpoint the calc suites talk to on the TAP gateway, answers
-their control requests (UDP 7000), runs each suite's program in the CEmu
-autotester with the emulated USB Ethernet adapter plugged in, and grades the
+their control requests (UDP 7000), runs each suite's program in CEbox with its
+emulated USB Ethernet adapter bridged to the TAP interface, and grades the
 NETLOG appvar each suite saves.
 
-    sudo python3 tests/net/run.py --autotester PATH --usb 'usb|eth,cemu0,...' [--suite sockets ...]
+    sudo CEBOX_ROM=ce.rom python3 tests/net/run.py [--suite sockets ...]
 
-Root is needed for the IPv6 router advertisements, multicast and ARP
-sniffing (scapy) used by the raw suite. In CI the TAP interface and NAT are
-set up by alessiodam/cemu-net-action.
+Root is needed for the TAP bridge, the IPv6 router advertisements, multicast
+and ARP sniffing (scapy) used by the raw suite. The cemu0 TAP interface must
+exist with 192.168.84.1/24, as .github/scripts/run_nettests.py sets it up.
 """
 
 from __future__ import annotations
@@ -37,6 +37,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 COMMON = HERE.parent / "common"
+sys.path.insert(0, str(COMMON))
+
+from cebox import Calculator, TapBridge
+
 ARTIFACTS = Path(os.environ.get("NETTEST_OUTPUT_DIR", HERE)).resolve()
 SUITES = {"sockets": "NETTEST", "raw": "NETRAW", "tls": "NETTLS", "records": "NETREC",
           "server": "NETSRV", "perf": "NETPERF", "timeouts": "NETTMO"}
@@ -48,10 +52,6 @@ RAMP_PROTO = 253  # RFC 3692 experimental IP protocol used by the perf rate ramp
 IFACE = "cemu0"
 CONTROL = None
 BULK_BYTES = 262144
-# CRC-32C of a solid green / red 8bpp screen: the suites' pass and fail verdicts.
-VERDICT_CRCS = ["A511C030", "22D544B5"]
-# CRC-32C of the home screen after the calc reset itself (crash).
-CRASH_CRC = "93BFC41E"
 PSK = bytes(((i * 31) + (i >> 8)) & 0xFF for i in range(32))
 PSK_IDENTITY = "lwip-ce-nettest"
 CIPHERS = {"gcm": "TLS_AES_128_GCM_SHA256", "ccm": "TLS_AES_128_CCM_SHA256", "aes256": "TLS_AES_256_GCM_SHA384"}
@@ -993,7 +993,6 @@ class Control:
     def cmd_psk_client(self, port: str, cipher: str, group: str, key: bytes = PSK) -> str:
         peer = OpenSSL(["s_client", "-connect", f"{CALC}:{port}", *psk_args(cipher, group, key), "-quiet"],
                        self.tmp, None)
-        time.sleep(2)
         peer.send("lwip-ce psk server check\n")
         deadline = time.monotonic() + 60
         while (time.monotonic() < deadline and "lwip-ce psk server check" not in peer.output
@@ -1012,7 +1011,6 @@ class Control:
                         "-tls1_3", "-CAfile", str(ca_file),
                         "-verify_return_error", "-quiet"],
                        self.tmp, None)
-        time.sleep(2)
         peer.send("lwip-ce cert server check\n")
         deadline = time.monotonic() + 60
         while (time.monotonic() < deadline and "lwip-ce cert server check" not in peer.output
@@ -1126,13 +1124,10 @@ def serve(server, port: int, handler):
 # Suite runner
 # ---------------------------------------------------------------------------
 
-def write_autotest(path: Path, suite: str, usb: str, timeout_ms: int,
-                   truststore: Path | None = None,
-                   config: Path | None = None) -> None:
+def suite_files(suite: str, truststore: Path | None = None,
+                config: Path | None = None) -> list[Path]:
     program = SUITES[suite]
     suite_dir = HERE / suite
-    relative = lambda item: os.path.relpath(item, path.parent)
-    extra = sorted(relative(f) for f in suite_dir.glob("*.8xv"))
     preinstalled = re.compile(
         r"^(?:clibs\.8xg|fileioc\.8xv|libload\.8xv|usbdrvce\.8xv|"
         r"lwIPINST\.8xp|LWIP\.\d+\.8xv|lwip\.8xv)$",
@@ -1142,22 +1137,11 @@ def write_autotest(path: Path, suite: str, usb: str, timeout_ms: int,
               if not f.name.startswith(".") and not preinstalled.fullmatch(f.name)
               and (truststore is None or f.name != "lwIPCERT.8xv")
               and (config is None or f.name != "lwIPCFG.8xv")]
-    files = ([relative(suite_dir / "bin" / f"{program}.8xp")]
-             + sorted(relative(f) for f in common)
-             + ([relative(truststore)] if truststore else [])
-             + ([relative(config)] if config else [])
-             + extra)
-    path.write_text(json.dumps({
-        "description": f"lwIP-CE networked suite {program}",
-        "transfer_files": files,
-        "target": {"name": program, "isASM": True},
-        "sequence": ["delay|2000", usb, "action|launch", "hashWait|2", "delay|2000",
-                     "saveVar|NETLOG", "key|enter"],
-        "hashes": {
-            "2": {"description": f"{program} finished", "start": "vram_start", "size": "vram_8_size",
-                  "expected_CRCs": VERDICT_CRCS + [CRASH_CRC], "timeout": timeout_ms},
-        },
-    }, indent=2) + "\n")
+    return ([suite_dir / "bin" / f"{program}.8xp"]
+            + sorted(common)
+            + ([truststore] if truststore else [])
+            + ([config] if config else [])
+            + sorted(suite_dir.glob("*.8xv")))
 
 
 def read_log(path: Path) -> str:
@@ -1308,47 +1292,41 @@ def corroborate_external_https_failures(text: str, probe=host_https_probe) -> tu
             skipped += 1
             rendered.append(
                 f"SKIP {line[5:]} - endpoint issue/latency; host reproduced "
-                f"{host_issue} after CEmu reported {cemu_issue}"
+                f"{host_issue} after CEbox reported {cemu_issue}"
             )
             rendered.append(f"  host probe: {detail}")
         else:
             rendered.append(line)
             rendered.append(
-                f"  host probe: {'passed; CEmu failure remains authoritative' if host_ok else detail}"
+                f"  host probe: {'passed; CEbox failure remains authoritative' if host_ok else detail}"
             )
     return "\n".join(rendered) + ("\n" if text.endswith("\n") else ""), skipped, records
 
 
-def run_suite(suite: str, autotester: str, usb: str, timeout_ms: int,
+def run_suite(suite: str, bridge: TapBridge, timeout_ms: int,
               *, run_name: str | None = None,
               truststore: Path | None = None,
               config: Path | None = None) -> tuple[bool, str, dict, list[dict]]:
     run_name = run_name or suite
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    autotest = ARTIFACTS / f"autotest-{run_name}.json"
     log_path = ARTIFACTS / "NETLOG.8xv"
     log_path.unlink(missing_ok=True)
-    write_autotest(autotest, suite, usb, timeout_ms, truststore, config)
     started = time.monotonic()
-    crashed = False
-    proc = subprocess.Popen([autotester, str(autotest)], cwd=ARTIFACTS, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, errors="replace")
-    for out in proc.stdout:
-        if "transfer progress" not in out:
-            print(out, end="", flush=True)
-        if ("NMI reset" in out or CRASH_CRC in out) and not crashed:
-            # The calc rebooted; nothing more will come from this suite.
-            crashed = True
-            proc.kill()
-    status = proc.wait()
+    with Calculator(log=ARTIFACTS / f"cebox-{run_name}.log") as calc:
+        calc.install_lwip()
+        calc.send(suite_files(suite, truststore, config))
+        calc.call("launch", program=SUITES[suite])
+        calc.plug(bridge)
+        outcome = calc.run_until_archived("NETLOG", timeout_ms / 1000)
+        if outcome == "done":
+            calc.save_appvar("NETLOG", log_path)
+        else:
+            calc.call("screenshot", path=str(ARTIFACTS / f"screen-{run_name}.png"))
     wall = time.monotonic() - started
-    if crashed or not log_path.exists():
-        # Without NETLOG the calc never reached the end: it reset (NMI or the
-        # home-screen CRC) or hung until the hash timeout.
-        return False, (f"{SUITES[suite]}: calc crashed or hung after host request "
-                       f"{CONTROL.last_request!r} (autotester exit {status})"), {}, []
-    if False:
-        return False, f"{SUITES[suite]}: NETLOG.8xv was not saved (autotester exit {status})", {}, []
+    if not log_path.exists():
+        what = "reset" if outcome == "reset" else "hung"
+        return False, (f"{SUITES[suite]}: calc {what} after host request "
+                       f"{CONTROL.last_request!r}"), {}, []
     raw_text = read_log(log_path)
     log_path.replace(ARTIFACTS / f"NETLOG-{run_name}.8xv")
     metrics = {m.group(1): {"value": int(m.group(2)), "unit": m.group(3)}
@@ -1363,7 +1341,7 @@ def run_suite(suite: str, autotester: str, usb: str, timeout_ms: int,
     else:
         effective_failures = 1
     metrics["host_skipped_endpoint_failures"] = {"value": skipped, "unit": "tests"}
-    ok = status == 0 and bool(done) and effective_failures == 0 and int(done.group(1)) > 0
+    ok = bool(done) and effective_failures == 0 and int(done.group(1)) > 0
     return ok, text, metrics, probes
 
 
@@ -1441,8 +1419,6 @@ def build_test_rows(results: list[tuple[str, bool, str]]) -> list[dict[str, str]
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--autotester", required=True)
-    ap.add_argument("--usb", required=True)
     ap.add_argument("--suite", action="append", choices=list(SUITES))
     ap.add_argument("--timeout", type=int, default=1800000)
     ap.add_argument("--metrics", default=str(ARTIFACTS / "metrics.json"))
@@ -1469,6 +1445,7 @@ def main() -> int:
         ap.error("--external-info requires the production tests/common/lwIPCERT.8xv")
 
     setup_interface()
+    bridge = TapBridge(IFACE)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         fixtures, ocsp_responses = local_ca_fixtures(tmp)
@@ -1518,7 +1495,7 @@ def main() -> int:
             config = config_off if suite == "tls" else None
             control.test_mode = "local"
             ok, text, values, probes = run_suite(
-                suite, args.autotester, args.usb, args.timeout,
+                suite, bridge, args.timeout,
                 truststore=truststore, config=config,
             )
             metrics[suite] = values
@@ -1533,7 +1510,7 @@ def main() -> int:
                     control.test_mode = mode
                     log(f"running NETTLS {mode} with OCSP-enabled lwIPCFG")
                     mode_ok, mode_text, mode_values, mode_probes = run_suite(
-                        suite, args.autotester, args.usb, args.timeout,
+                        suite, bridge, args.timeout,
                         run_name=f"tls-{mode}", truststore=truststore,
                         config=config_on,
                     )
@@ -1556,7 +1533,7 @@ def main() -> int:
                 control.test_mode = "external"
                 log("running NETTLS external observations with production truststore")
                 info_ok, info_text, info_values, info_probes = run_suite(
-                    suite, args.autotester, args.usb, args.timeout,
+                    suite, bridge, args.timeout,
                     run_name="tls-external",
                 )
                 metrics["tls_external"] = info_values

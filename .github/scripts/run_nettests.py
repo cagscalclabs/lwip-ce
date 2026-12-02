@@ -2,10 +2,10 @@
 """Build and run every network suite concurrently in isolated namespaces.
 
 ``tests/net/run.py`` remains the per-suite engine.  Each invocation gets its
-own Linux network namespace and ``cemu0`` TAP, so Alessio's fixed addresses,
+own Linux network namespace and ``cemu0`` TAP bridged to CEbox, so the fixed addresses,
 ports, packet capture, host-control protocol, and grading code remain intact.
 
-The primary output uses the same nested schema as ``run_unit_tests.py``::
+The primary output uses the same nested schema as ``run_acvp_tests.py``::
 
     [{"module": "net", "status": "pass", "units": [
         {"unit": "sockets", "status": "pass", "tests": [...]}
@@ -198,16 +198,13 @@ def run_suite(args: argparse.Namespace, suite: str, ns: NetworkNamespace) -> tup
     run_py = (args.tests_dir / "run.py").resolve()
     child = [
         "ip", "netns", "exec", ns.name,
-        "env", f"AUTOTESTER_IMAGE={os.environ['AUTOTESTER_IMAGE']}",
-        f"NETTEST_OUTPUT_DIR={suite_dir.resolve()}",
+        "env", f"NETTEST_OUTPUT_DIR={suite_dir.resolve()}",
         sys.executable, str(run_py),
         "--suite", suite,
         "--pcap", str((suite_dir / f"{suite}.pcap").resolve()),
         "--rows", str(rows_path.resolve()),
         "--metrics", str(metrics_path.resolve()),
         "--endpoint-probes", str(probes_path.resolve()),
-        "--autotester", str(args.autotester.resolve()),
-        "--usb", args.usb,
         "--timeout", str(args.timeout),
     ]
     # perf takes the signer when available so its WSS rate ramp can trust the local CA.
@@ -245,8 +242,6 @@ def run_suite(args: argparse.Namespace, suite: str, ns: NetworkNamespace) -> tup
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tests_dir", type=Path)
-    parser.add_argument("--autotester", type=Path, required=True)
-    parser.add_argument("--usb", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rows", type=Path, required=True)
     parser.add_argument("--metrics", type=Path, required=True)
@@ -260,13 +255,13 @@ def main() -> int:
     parser.add_argument("--external-info", action="store_true")
     args = parser.parse_args()
 
-    image = os.environ.get("AUTOTESTER_IMAGE")
-    if not image or not Path(image).is_file():
-        parser.error("AUTOTESTER_IMAGE must point to the prepared CEmu state")
+    rom = os.environ.get("CEBOX_ROM")
+    if not rom or not Path(rom).is_file():
+        parser.error("CEBOX_ROM must point to the calculator ROM")
     if os.geteuid() != 0:
         parser.error("network namespace isolation requires root")
     suites = args.suite or list(SUITES)
-    required_paths = [(args.autotester, "autotester")]
+    required_paths = []
     if "tls" in suites:
         required_paths.extend(((args.truststore_signer, "truststore signer"),
                                (args.convbin, "convbin")))

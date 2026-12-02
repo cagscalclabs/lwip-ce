@@ -95,14 +95,13 @@ class TestConcurrentAssembly(unittest.TestCase):
     def test_main_dispatches_every_vector_and_writes_ordered_response(self):
         with tempfile.TemporaryDirectory(prefix="acvp_live_concurrent_") as directory:
             root = Path(directory)
-            image = root / "state.ce"
-            autotester = root / "autotester"
+            rom = root / "ce.rom"
             binary = root / "ACVPRUN.8xp"
             runner = root / "run.py"
             vectors = root / "vectors.json"
             response = root / "response.json"
             artifacts = root / "units"
-            for path in (image, autotester, binary, runner):
+            for path in (rom, binary, runner):
                 path.write_bytes(b"test")
             vectors.write_text(json.dumps([HEADER, *VECTORS]))
 
@@ -112,12 +111,11 @@ class TestConcurrentAssembly(unittest.TestCase):
 
             argv = [
                 str(SCRIPT), "--runner", str(runner),
-                "--autotester", str(autotester), "--usb", "usb|test",
                 "--binary", str(binary), "--vectors", str(vectors),
                 "--response", str(response), "--artifacts-dir", str(artifacts),
                 "--max-workers", "2",
             ]
-            with (mock.patch.dict(os.environ, {"AUTOTESTER_IMAGE": str(image)}),
+            with (mock.patch.dict(os.environ, {"CEBOX_ROM": str(rom)}),
                   mock.patch.object(sys, "argv", argv),
                   mock.patch.object(module.os, "geteuid", return_value=0),
                   mock.patch.object(module, "setup_namespace"),

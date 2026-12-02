@@ -226,4 +226,4 @@ Currently defined:
 - `tests/tls_hkdf/` - HKDF key derivation vectors
 - `tests/tls_x25519/` - X25519 key exchange vectors
 
-All tests use CEmu autotester with CRC validation of VRAM output.
+All tests run in CEbox through `tests/unit.test.lua`, which checks the screen at every key prompt.

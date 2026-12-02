@@ -3,18 +3,18 @@
 
 Two modes:
 
-  Direct TCP (default) — connects to a real calculator over USB-ECM or any
+  Direct TCP (default): connects to a real calculator over USB-ECM or any
   TCP host.  Processes each per-vsId file in vectors/ separately.
 
-  CEmu (--cemu) — launches the calculator binary inside CEmu via the
-  autotester, exactly like the acvp-fast workflow.  Processes the combined
-  vectors/combined.json in a single session and writes
-  responses/combined.json.
+  CEbox (--cebox): launches the calculator binary inside CEbox with its
+  Ethernet adapter bridged to a TAP interface, exactly like the acvp-fast
+  workflow.  Processes the combined vectors/combined.json in a single session
+  and writes responses/combined.json.
 
 Typical flow (see acvp_offline.py for fetch/submit):
 
   1. acvp_offline.py fetch          # download vectors from NIST
-  2. python3 run.py [--cemu ...]    # run against calc or CEmu
+  2. python3 run.py [--cebox ...]   # run against calc or CEbox
   3. acvp_offline.py submit         # upload responses to NIST
 """
 
@@ -22,9 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import socket
-import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -38,12 +36,15 @@ sys.path.insert(0, str(HERE.parent / "validation" / "acvp"))
 from acvp_client import (AcvpError, SocketBackend, process_document,
                          process_file)  # noqa: E402
 
+sys.path.insert(0, str(HERE.parent / "common"))
+from cebox import Calculator, TapBridge
+
 DEFAULT_HOST = "192.168.84.100"
 DEFAULT_PORT = 7200
 ACVP_PROGRAM = "ACVPRUN"
 
 
-# ── CEmu control socket (mirrors tests/validation/acvp/run.py) ────────────────
+# ── Control socket (mirrors tests/validation/acvp/run.py) ─────────────────────
 
 class Control:
     def __init__(self) -> None:
@@ -71,33 +72,24 @@ class Control:
         self.thread.join(timeout=2)
 
 
-# These come from tests/validation/acvp/run.py and the shared net_end() verdict
-# screen.  Accepting red/crash here lets us save NETLOG and report the actual
-# calculator failure instead of timing out with no diagnostic evidence.
-VERDICT_CRCS = ["A511C030", "22D544B5"]
-CRASH_CRC = "93BFC41E"
-
-
-def write_autotest(path: Path, usb: str, timeout_ms: int,
-                   binary: Path) -> None:
-    relative = lambda item: os.path.relpath(item, path.parent)
-    path.write_text(json.dumps({
-        "description": "lwIP-CE ACVP live validation",
-        "transfer_files": [relative(binary)],
-        "target": {"name": ACVP_PROGRAM, "isASM": True},
-        "sequence": ["delay|1000", usb, "action|launch", "hashWait|2",
-                     "delay|2000", "saveVar|NETLOG", "key|enter"],
-        "hashes": {
-            "2": {"description": "ACVP service complete",
-                  "start": "vram_start", "size": "vram_8_size",
-                  "expected_CRCs": VERDICT_CRCS + [CRASH_CRC],
-                  "timeout": timeout_ms},
-        },
-    }, indent=2) + "\n")
+def run_calculator(args: argparse.Namespace, log_path: Path) -> bool:
+    bridge = TapBridge(args.iface)
+    try:
+        with Calculator(log=args.work_dir / "cebox.log") as calc:
+            calc.install_lwip()
+            calc.send([args.binary])
+            calc.call("launch", program=ACVP_PROGRAM)
+            calc.plug(bridge)
+            if calc.run_until_archived("NETLOG", args.emulated_timeout_ms / 1000) != "done":
+                return False
+            calc.save_appvar("NETLOG", log_path)
+            return True
+    finally:
+        bridge.close()
 
 
 def read_log(path: Path) -> str:
-    """Read a TI appvar saved by the autotester."""
+    """Read a TI appvar received from the calculator."""
     data = path.read_bytes()
     if len(data) < 0x4A:
         raise AcvpError(f"calculator log is truncated: {path}")
@@ -116,7 +108,7 @@ def write_checkpoint(path: Path, header: dict | None,
     temporary.replace(path)
 
 
-def run_cemu(args: argparse.Namespace) -> int:
+def run_cebox(args: argparse.Namespace) -> int:
     combined = args.vectors / "combined.json"
     if not combined.exists():
         print(f"Combined vector file not found: {combined}", file=sys.stderr)
@@ -223,16 +215,11 @@ def run_cemu(args: argparse.Namespace) -> int:
 
     work_dir = args.work_dir
     work_dir.mkdir(parents=True, exist_ok=True)
-    autotest = work_dir / "autotest.json"
     log_path = work_dir / "NETLOG.8xv"
     log_path.unlink(missing_ok=True)
-    # CEmu's hashWait timeout is measured in emulated calculator milliseconds,
-    # not host wall time.  Keep it independent from the socket timeout: a busy
-    # calculator can advance hours of emulated time in a much shorter CI run.
-    write_autotest(autotest, args.usb, args.autotester_timeout_ms, args.binary)
 
     try:
-        proc = subprocess.run([args.autotester, str(autotest)], cwd=work_dir)
+        finished = run_calculator(args, log_path)
     finally:
         cancel.set()
         thread.join(timeout=30)
@@ -246,9 +233,9 @@ def run_cemu(args: argparse.Namespace) -> int:
               f"has_response={'response' in outcome})", file=sys.stderr)
         return 1
 
-    if proc.returncode:
-        print(f"CEmu autotester failed with status {proc.returncode}", file=sys.stderr)
-        return proc.returncode
+    if not finished:
+        print("calculator did not finish in CEbox", file=sys.stderr)
+        return 1
     if not connected.is_set():
         print("calculator did not connect to the ACVP host", file=sys.stderr)
         return 1
@@ -261,7 +248,7 @@ def run_cemu(args: argparse.Namespace) -> int:
         print("calculator NETLOG contains failures", file=sys.stderr)
         return 1
 
-    print(f"CEmu run complete. Response written to {rsp_path}", flush=True)
+    print(f"CEbox run complete. Response written to {rsp_path}", flush=True)
     print("Next step: python3 acvp_offline.py submit", flush=True)
     return 0
 
@@ -351,20 +338,19 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=21600,
                         help="Host socket timeout in seconds (default: 21600 / 6 hours)")
     parser.add_argument(
-        "--autotester-timeout-ms", type=int, default=600_000_000,
-        help=("CEmu hashWait timeout in emulated milliseconds "
-              "(default: 600000000)"),
+        "--emulated-timeout-ms", type=int, default=600_000_000,
+        help="CEbox run limit in emulated milliseconds (default: 600000000)",
     )
 
-    cemu = parser.add_argument_group("CEmu mode (--cemu)")
-    cemu.add_argument("--cemu", action="store_true",
-                      help="Run inside CEmu via autotester instead of direct TCP")
-    cemu.add_argument("--autotester", help="Path to autotester binary")
-    cemu.add_argument("--usb", help="Autotester USB plug sequence step")
-    cemu.add_argument("--binary", type=Path,
-                      help="Path to ACVPRUN.8xp calculator binary")
-    cemu.add_argument("--work-dir", type=Path, default=HERE / "cemu_work",
-                      help="Generated autotest and NETLOG directory")
+    cebox = parser.add_argument_group("CEbox mode (--cebox)")
+    cebox.add_argument("--cebox", action="store_true",
+                       help="Run inside CEbox instead of direct TCP")
+    cebox.add_argument("--iface", default="cemu0",
+                       help="TAP interface the calculator is bridged to")
+    cebox.add_argument("--binary", type=Path,
+                       help="Path to ACVPRUN.8xp calculator binary")
+    cebox.add_argument("--work-dir", type=Path, default=HERE / "cebox_work",
+                       help="CEbox log and NETLOG directory")
 
     tcp = parser.add_argument_group("Direct TCP mode (default)")
     tcp.add_argument("--host", default=DEFAULT_HOST)
@@ -374,13 +360,11 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    if args.cemu:
-        missing = [f"--{k}" for k in ("autotester", "usb", "binary")
-                   if not getattr(args, k)]
-        if missing:
-            print(f"CEmu mode requires: {', '.join(missing)}", file=sys.stderr)
+    if args.cebox:
+        if not args.binary:
+            print("CEbox mode requires: --binary", file=sys.stderr)
             return 1
-        return run_cemu(args)
+        return run_cebox(args)
     return run_direct(args)
 
 
