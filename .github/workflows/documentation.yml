@@ -19,6 +19,11 @@ on:
   release:
     types: [published, edited]
   workflow_dispatch:
+    inputs:
+      whitepaper:
+        description: Also rebuild the whitepaper
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -28,8 +33,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A release event runs at the tag's ref, and the github-pages environment
+  # only accepts deployments from branches. Start a master run instead; it
+  # mirrors the newest release through fetch_release.py.
+  release:
+    name: Rebuild Pages from master
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch documentation workflow on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run documentation.yml --repo "$GITHUB_REPOSITORY" --ref master -f whitepaper=false
+
   changes:
     name: Classify documentation changes
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -53,13 +74,7 @@ jobs:
 
           if [ "${{ github.event_name }}" = workflow_dispatch ]; then
             echo "pages=true" >> "$GITHUB_OUTPUT"
-            echo "whitepaper=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [ "${{ github.event_name }}" = release ]; then
-            echo "pages=true" >> "$GITHUB_OUTPUT"
-            echo "whitepaper=false" >> "$GITHUB_OUTPUT"
+            echo "whitepaper=${{ inputs.whitepaper }}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -93,7 +108,6 @@ jobs:
     needs: changes
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'release' ||
       (needs.changes.outputs.pages == 'true' &&
        (github.event_name == 'pull_request' || github.ref == 'refs/heads/master'))
     runs-on: ubuntu-latest
@@ -103,10 +117,6 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          # Release events run at a tag ref. Build the current documentation
-          # while fetch_release.py mirrors the newest published release.
-          ref: ${{ github.event_name == 'release' && 'master' || github.ref }}
 
       - name: Check out WebTILP tilibs build
         uses: actions/checkout@v4
@@ -202,9 +212,7 @@ jobs:
   whitepaper:
     name: Build Whitepaper
     needs: changes
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      needs.changes.outputs.whitepaper == 'true'
+    if: needs.changes.outputs.whitepaper == 'true'
     permissions:
       contents: write
     # Pinned: ubuntu-26.04's TeX Live ships minted v3, whose bundled
