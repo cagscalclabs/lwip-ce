@@ -103,6 +103,10 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          # Release events run at a tag ref. Build the current documentation
+          # while fetch_release.py mirrors the newest published release.
+          ref: ${{ github.event_name == 'release' && 'master' || github.ref }}
 
       - name: Check out WebTILP tilibs build
         uses: actions/checkout@v4
