@@ -30,7 +30,12 @@ std::string app_info_json;
 uint32_t installed_app_type = TI83p_APPL;
 std::string installed_app_name = "LWIP";
 
+// Offset of the version string inside the linked image (__lwip_version_off in
+// tools/build/meta/linker_script_lwip.ld).
 constexpr size_t LWIP_VERSION_OFFSET = 0x1000;
+// Where the linked image starts: see lw_installed_app_info_json().
+constexpr size_t LWIP_IMAGE_PTR = 0x112;
+constexpr size_t LWIP_IMAGE_BIAS = 0x100;
 constexpr size_t LWIP_VERSION_MAX = 32;
 
 void noop_update(void) {}
@@ -174,8 +179,8 @@ const char* lw_info_json(void)
 }
 
 // Finds the installed lwIP Flash Application and reads the version string
-// embedded by the linker at offset 0x1000. A null version means the app is an
-// older build that predates the fixed version-string slot.
+// embedded by the linker at offset 0x1000 of the linked image. A null version
+// means the app is an older build that predates the fixed version-string slot.
 EMSCRIPTEN_KEEPALIVE
 const char* lw_installed_app_info_json(void)
 {
@@ -220,13 +225,22 @@ const char* lw_installed_app_info_json(void)
         return app_info_json.c_str();
     }
 
+    // The app starts with its CE application container (header, eZ8 block,
+    // relocation table), so the linked image does not begin at offset 0.
+    // Locate it the way ce-libify's bootstrap does:
+    //   image = app_start + 0x100 + u24(app_start + 0x112)
     const char* version = nullptr;
-    if (content->data_part && content->data_length > LWIP_VERSION_OFFSET) {
-        const size_t available = content->data_length - LWIP_VERSION_OFFSET;
-        const size_t limit = std::min(available, LWIP_VERSION_MAX);
-        const char* candidate = reinterpret_cast<const char*>(content->data_part + LWIP_VERSION_OFFSET);
-        const void* terminator = std::memchr(candidate, '\0', limit);
-        if (terminator && valid_version(candidate)) version = candidate;
+    const uint8_t* app = content->data_part;
+    const size_t length = content->data_length;
+    if (app && length > LWIP_IMAGE_PTR + 3) {
+        const size_t image = LWIP_IMAGE_BIAS + (app[LWIP_IMAGE_PTR] | (app[LWIP_IMAGE_PTR + 1] << 8) |
+                                                ((size_t)app[LWIP_IMAGE_PTR + 2] << 16));
+        const size_t offset = image + LWIP_VERSION_OFFSET;
+        if (offset < length) {
+            const size_t limit = std::min(length - offset, LWIP_VERSION_MAX);
+            const char* candidate = reinterpret_cast<const char*>(app + offset);
+            if (std::memchr(candidate, '\0', limit) && valid_version(candidate)) version = candidate;
+        }
     }
 
     app_info_json = "{\"installed\":true,\"version\":";
