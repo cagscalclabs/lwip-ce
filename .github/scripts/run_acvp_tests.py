@@ -42,6 +42,10 @@ UNITS = (
     AcvpUnit("test_detecdsa_siggen", "DetECDSA", "sigGen", "AVDECD"),
     AcvpUnit("test_x25519_ssc", "XECDH", "SSC", "AVX255"),
     AcvpUnit("test_kas_ecc_cdh", "KAS-ECC", "CDH-Component", "AVKECDH"),
+    AcvpUnit("test_sha3_256", "SHA3-256", None, "AVS3256"),
+    AcvpUnit("test_sha3_512", "SHA3-512", None, "AVS3512"),
+    AcvpUnit("test_shake_128", "SHAKE-128", None, "AVSHK128"),
+    AcvpUnit("test_shake_256", "SHAKE-256", None, "AVSHK256"),
 )
 
 

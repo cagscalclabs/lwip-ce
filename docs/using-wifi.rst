@@ -1,5 +1,5 @@
-Using Wi-Fi
-===========
+Usage Guide: Wi-Fi
+===================
 
 lwIP-CE can reach a Wi-Fi network through the **lwIP-CE Wi-Fi bridge**, an
 ESP32-S3 or ESP32-P4 board running the firmware from

@@ -510,3 +510,20 @@
 	export	lzss_decoder_finish
 	export	lzss_decoder_free
 	export	lwip_socket_set_proxy
+	export	tls_keccak_f1600
+	export	tls_keccak_init
+	export	tls_keccak_absorb
+	export	tls_keccak_squeeze
+	export	tls_sha3_256_init
+	export	tls_sha3_256_update
+	export	tls_sha3_256_digest
+	export	tls_sha3_512_init
+	export	tls_sha3_512_update
+	export	tls_sha3_512_digest
+	export	tls_shake128_init
+	export	tls_shake128_update
+	export	tls_shake128_squeeze
+	export	tls_shake256_init
+	export	tls_shake256_update
+	export	tls_shake256_squeeze
+	export	tls_sha3_clear

@@ -12,6 +12,10 @@ general-purpose JSON parser is placed on the calculator.
 Implemented ACVP adapters:
 
 - `SHA2-256`, `SHA2-384`, and `SHA2-512` revision 1.0 AFT and standard MCT groups
+- `SHA3-256` and `SHA3-512` revision 2.0 AFT and standard MCT groups (the
+  fast self-test corpus carries AFT only; one MCT seed costs ~36 minutes)
+- `SHAKE-128` and `SHAKE-256` revision 1.0 AFT and VOT groups (byte-oriented,
+  outputs up to 8180 bytes per request; SHAKE MCT is not implemented)
 - `HMAC-SHA2-256`, `HMAC-SHA2-384`, and `HMAC-SHA2-512` revision 1.0 and 2.0 AFT groups
 - `ACVP-AES-CBC` AFT and MCT, plus `ACVP-AES-GCM` and `ACVP-AES-CCM` AFT
 - PBKDF2-HMAC-SHA-256 and SP 800-56C rev. 1 KDA/HKDF-SHA-256
@@ -26,7 +30,7 @@ advertised: the production RNG intentionally has no API for injecting ACVP's
 deterministic entropy, nonce, and reseed strings.
 
 `fixtures/prompt.json` remains a small parser smoke test. The workflow uses
-`generate_vectors.py` to build a 256-vector self-test corpus (16 vectors per
+`generate_vectors.py` to build a 320-vector self-test corpus (16 vectors per
 primitive by default; pass `--samples N` to change). Formal NIST validation
 runs separately via the live ACVP workflow in `tests/acvp-live/`. It covers MCT,
 both cipher directions, valid and invalid authentication/signature cases,

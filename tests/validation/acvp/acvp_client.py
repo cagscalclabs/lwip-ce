@@ -61,6 +61,19 @@ OP_P384_SIGVER = 31
 OP_P384_CDH = 32
 OP_P384_SIGGEN_BEGIN = 33
 OP_P384_SIGGEN_ACTIVE = 34
+OP_SHA3_256 = 35
+OP_SHA3_512 = 36
+OP_SHAKE128 = 37
+OP_SHAKE256 = 38
+OP_SHA3_256_MCT = 39
+OP_SHA3_512_MCT = 40
+
+# algorithm -> (digest op, MCT op, digest bytes)
+SHA3_PARAMS = {"SHA3-256": (OP_SHA3_256, OP_SHA3_256_MCT, 32),
+               "SHA3-512": (OP_SHA3_512, OP_SHA3_512_MCT, 64)}
+# algorithm -> (op, default AFT output bits)
+SHAKE_PARAMS = {"SHAKE-128": (OP_SHAKE128, 128), "SHAKE-256": (OP_SHAKE256, 256)}
+SHAKE_MAX_OUT_BYTES = 8180  # calculator response buffer minus frame header
 
 
 class AcvpError(RuntimeError):
@@ -161,6 +174,65 @@ def _sha384_vector_set(vector: dict, backend: Backend) -> dict:
                 tests.append({"tcId": test["tcId"], "resultsArray": iterations})
         else:
             raise AcvpError(f"unsupported SHA2-384 test group {test_type!r}")
+        groups.append({"tgId": group["tgId"], "tests": tests})
+    return {"vsId": vector["vsId"], "testGroups": groups}
+
+
+def _sha3_vector_set(vector: dict, backend: Backend) -> dict:
+    """SHA3-256/512 AFT and standard MCT (MD[i] = SHA3(MD[i-1]), 1000 per output)."""
+    algorithm = vector["algorithm"]
+    op, mct_op, size = SHA3_PARAMS[algorithm]
+    groups = []
+    for group in vector.get("testGroups", []):
+        test_type = group.get("testType")
+        tests = []
+        if test_type == "AFT":
+            for test in group.get("tests", []):
+                digest = backend(op, _byte_message(test))
+                if len(digest) != size:
+                    raise AcvpError(f"calculator returned a wrongly sized {algorithm} digest")
+                tests.append({"tcId": test["tcId"], "md": digest.hex().upper()})
+        elif test_type == "MCT" and group.get("mctVersion", "standard") == "standard":
+            for test in group.get("tests", []):
+                seed = _byte_message(test)
+                if len(seed) != size:
+                    raise AcvpError(f"{algorithm} MCT seed must be {size * 8} bits")
+                iterations = []
+                for _ in range(100):
+                    seed = backend(mct_op, seed)
+                    if len(seed) != size:
+                        raise AcvpError(f"calculator returned a wrongly sized {algorithm} MCT digest")
+                    iterations.append({"md": seed.hex().upper()})
+                tests.append({"tcId": test["tcId"], "resultsArray": iterations})
+        else:
+            raise AcvpError(f"unsupported {algorithm} test group {test_type!r}")
+        groups.append({"tgId": group["tgId"], "tests": tests})
+    return {"vsId": vector["vsId"], "testGroups": groups}
+
+
+def _shake_vector_set(vector: dict, backend: Backend) -> dict:
+    """SHAKE-128/256 AFT (default output length) and VOT (per-test outLen)."""
+    algorithm = vector["algorithm"]
+    op, default_bits = SHAKE_PARAMS[algorithm]
+    groups = []
+    for group in vector.get("testGroups", []):
+        test_type = group.get("testType")
+        if test_type not in ("AFT", "VOT"):
+            raise AcvpError(f"unsupported {algorithm} test group {test_type!r}")
+        tests = []
+        for test in group.get("tests", []):
+            out_bits = test.get("outLen", default_bits) if test_type == "VOT" else default_bits
+            if not isinstance(out_bits, int) or out_bits <= 0 or out_bits % 8:
+                raise AcvpError(f"tcId {test.get('tcId')}: only byte-aligned SHAKE output is supported")
+            if out_bits // 8 > SHAKE_MAX_OUT_BYTES:
+                raise AcvpError(f"tcId {test.get('tcId')}: SHAKE output exceeds {SHAKE_MAX_OUT_BYTES} bytes")
+            output = backend(op, struct.pack("!H", out_bits // 8) + _byte_message(test))
+            if len(output) != out_bits // 8:
+                raise AcvpError(f"calculator returned a wrongly sized {algorithm} output")
+            response = {"tcId": test["tcId"], "md": output.hex().upper()}
+            if test_type == "VOT":
+                response["outLen"] = out_bits
+            tests.append(response)
         groups.append({"tgId": group["tgId"], "tests": tests})
     return {"vsId": vector["vsId"], "testGroups": groups}
 
@@ -585,6 +657,10 @@ def process_document(document: object, backend: Backend) -> object:
             responses.append(_sha384_vector_set(vector, backend))
         elif algorithm == "SHA2-512" and revision == "1.0":
             responses.append(_sha512_vector_set(vector, backend))
+        elif algorithm in SHA3_PARAMS and revision == "2.0":
+            responses.append(_sha3_vector_set(vector, backend))
+        elif algorithm in SHAKE_PARAMS and revision == "1.0":
+            responses.append(_shake_vector_set(vector, backend))
         elif algorithm == "HMAC-SHA2-256" and revision in ("1.0", "2.0"):
             responses.append(_hmac_vector_set(vector, backend))
         elif algorithm == "HMAC-SHA2-384" and revision in ("1.0", "2.0"):
@@ -652,6 +728,19 @@ def reference_backend(operation: int, payload: bytes) -> bytes:
         return sha256(payload).digest()
     if operation == OP_SHA2_384:
         return hashlib.sha384(payload).digest()
+    if operation in (OP_SHA3_256, OP_SHA3_512):
+        return (hashlib.sha3_256 if operation == OP_SHA3_256 else hashlib.sha3_512)(payload).digest()
+    if operation in (OP_SHA3_256_MCT, OP_SHA3_512_MCT):
+        fn = hashlib.sha3_256 if operation == OP_SHA3_256_MCT else hashlib.sha3_512
+        for _ in range(1000):
+            payload = fn(payload).digest()
+        return payload
+    if operation in (OP_SHAKE128, OP_SHAKE256):
+        if len(payload) < 2:
+            raise AcvpError("short SHAKE payload")
+        (out_len,) = struct.unpack("!H", payload[:2])
+        fn = hashlib.shake_128 if operation == OP_SHAKE128 else hashlib.shake_256
+        return fn(payload[2:]).digest(out_len)
     if operation == OP_SHA2_384_MCT:
         a = b = c = payload
         for _ in range(1000):

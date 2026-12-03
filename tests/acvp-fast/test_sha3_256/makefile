@@ -1,0 +1,4 @@
+NAME = AVS3256
+ACVP_ALGORITHM = SHA3-256
+ACVP_PRIMITIVE = 17
+include ../suite.mk

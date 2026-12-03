@@ -1,0 +1,4 @@
+NAME = AVS3512
+ACVP_ALGORITHM = SHA3-512
+ACVP_PRIMITIVE = 18
+include ../suite.mk

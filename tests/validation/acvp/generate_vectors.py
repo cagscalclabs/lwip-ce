@@ -259,6 +259,27 @@ def build_corpus(num: int = 16) -> tuple[list[dict], list[dict], dict]:
         c.group(p384_tests, testType="AFT", curve="P-384"),
     ], mode="CDH-Component")
 
+    # SHA3-256/512: AFT only; lengths straddle both rates (72, 136 bytes) so
+    # every pad10*1 case is hit, including the shared 0x86 pad byte at r-1.
+    # Standard MCT is supported by the adapter but omitted from this fast
+    # corpus: one seed is 100,000 permutations (~36 min on the calculator).
+    sha3_fixed = [0, 1, 71, 72, 73, 135, 136, 137, 143, 144, 167, 168, 169, 271, 272, 1024]
+    for alg in ("SHA3-256", "SHA3-512"):
+        lens = sha3_fixed[:num] + [c.rng.randrange(0, 1025) for _ in range(max(0, num - len(sha3_fixed)))]
+        tests = [c.test(len=n * 8, msg=(c.bytes(n).hex() if n else "00")) for n in lens]
+        c.vector(alg, "2.0", [c.group(tests, testType="AFT")])
+
+    # SHAKE-128/256: half AFT (default output length), half VOT across rate
+    # boundaries; VOT outputs stay within one calculator response frame.
+    shake_aft_lens = [0, 1, 135, 136, 167, 168, 169, 337]
+    shake_vot_bits = [8, 16, 1088, 1344, 1352, 2696, 8192, 16384]
+    for alg in ("SHAKE-128", "SHAKE-256"):
+        aft = [c.test(len=n * 8, msg=(c.bytes(n).hex() if n else "00"))
+               for n in (shake_aft_lens * num)[:half]]
+        vot = [c.test(len=128, msg=c.bytes(16).hex(), outLen=bits)
+               for bits in (shake_vot_bits * num)[:num - half]]
+        c.vector(alg, "1.0", [c.group(aft, testType="AFT"), c.group(vot, testType="VOT")])
+
     prompt = [{"acvVersion": "1.0"}, *c.vectors]
     deterministic = [{"acvVersion": "1.0"}, *[v for v in c.vectors if v["algorithm"] not in GENERATED_ALGORITHMS]]
     expected = process_document(deterministic, reference_backend)
@@ -269,6 +290,7 @@ def build_corpus(num: int = 16) -> tuple[list[dict], list[dict], dict]:
         "ACVP-AES-CBC": num, "ACVP-AES-GCM": num, "ACVP-AES-CCM": num,
         "PBKDF": num, "KDA": num, "RSA": num,
         "ECDSA": num, "DetECDSA": num, "XECDH": num, "KAS-ECC": num,
+        "SHA3-256": num, "SHA3-512": num, "SHAKE-128": num, "SHAKE-256": num,
     }
     assert counts == expected_counts, f"vector counts mismatch: {counts} != {expected_counts}"
     c.oracle["counts"] = counts

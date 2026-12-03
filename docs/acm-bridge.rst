@@ -1,5 +1,9 @@
-Using the ACM Bridge (macOS and Linux)
-======================================
+Usage Guide: ACM Bridge
+=========================
+
+.. note::
+
+  The bridge supports only Mac OS X and Linux at this time. Anyone wishing to add Windows support may pull request an addendum to the tool.
 
 The ACM bridge gives the calculator internet access through a macOS or Linux
 computer over the calculator's stock USB cable. It needs no adapter and no

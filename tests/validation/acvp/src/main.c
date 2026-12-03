@@ -18,6 +18,7 @@
 #include <lwip/cryptography/p384.h>
 #include <lwip/cryptography/passwords.h>
 #include <lwip/cryptography/rsa.h>
+#include <lwip/cryptography/sha3.h>
 #include <lwip/cryptography/random.h>
 #include <lwip/cryptography/x25519.h>
 
@@ -63,6 +64,12 @@ enum acvp_operation {
     ACVP_OP_P384_CDH = 32,
     ACVP_OP_P384_SIGGEN_BEGIN = 33,
     ACVP_OP_P384_SIGGEN_ACTIVE = 34,
+    ACVP_OP_SHA3_256 = 35,
+    ACVP_OP_SHA3_512 = 36,
+    ACVP_OP_SHAKE128 = 37,
+    ACVP_OP_SHAKE256 = 38,
+    ACVP_OP_SHA3_256_MCT = 39,
+    ACVP_OP_SHA3_512_MCT = 40,
 };
 
 enum acvp_status {
@@ -90,6 +97,10 @@ enum acvp_primitive {
     ACVP_PRIMITIVE_DETECDSA_SIGGEN,
     ACVP_PRIMITIVE_X25519_SSC,
     ACVP_PRIMITIVE_KAS_ECC_CDH,
+    ACVP_PRIMITIVE_SHA3_256,
+    ACVP_PRIMITIVE_SHA3_512,
+    ACVP_PRIMITIVE_SHAKE128,
+    ACVP_PRIMITIVE_SHAKE256,
 };
 
 #ifndef ACVP_PRIMITIVE
@@ -133,6 +144,12 @@ static bool operation_allowed(uint8_t operation)
     case ACVP_PRIMITIVE_X25519_SSC: return operation == ACVP_OP_X25519_SSC;
     case ACVP_PRIMITIVE_KAS_ECC_CDH:
         return operation == ACVP_OP_P256_CDH || operation == ACVP_OP_P384_CDH;
+    case ACVP_PRIMITIVE_SHA3_256:
+        return operation == ACVP_OP_SHA3_256 || operation == ACVP_OP_SHA3_256_MCT;
+    case ACVP_PRIMITIVE_SHA3_512:
+        return operation == ACVP_OP_SHA3_512 || operation == ACVP_OP_SHA3_512_MCT;
+    case ACVP_PRIMITIVE_SHAKE128: return operation == ACVP_OP_SHAKE128;
+    case ACVP_PRIMITIVE_SHAKE256: return operation == ACVP_OP_SHAKE256;
     default: return false;
     }
 }
@@ -460,6 +477,53 @@ static uint8_t run_rsa_verify(bool pss, const uint8_t *in, size_t in_len,
     return ACVP_STATUS_OK;
 }
 
+/* FIPS 202 fixed-length digest.  bits selects SHA3-256 or SHA3-512. */
+static void sha3(uint16_t bits, const uint8_t *message, size_t message_len,
+                 uint8_t *digest)
+{
+    struct tls_sha3_context ctx;
+    if (bits == 256) {
+        tls_sha3_256_init(&ctx);
+        tls_sha3_256_update(&ctx, message, message_len);
+        tls_sha3_256_digest(&ctx, digest);
+    } else {
+        tls_sha3_512_init(&ctx);
+        tls_sha3_512_update(&ctx, message, message_len);
+        tls_sha3_512_digest(&ctx, digest);
+    }
+}
+
+/* ACVP SHA-3 standard MCT inner loop: MD[i] = SHA3(MD[i-1]), i = 1..1000. */
+static void sha3_mct(uint16_t bits, const uint8_t *seed, uint8_t *digest)
+{
+    size_t len = bits / 8;
+    memcpy(digest, seed, len);
+    for (unsigned i = 0; i < 1000; i++)
+        sha3(bits, digest, len, digest);
+}
+
+/* SHAKE request: be16 output length in bytes, then the message. */
+static uint8_t run_shake(bool is128, const uint8_t *in, size_t in_len,
+                         size_t *out_len)
+{
+    struct tls_sha3_context ctx;
+    if (in_len < 2) return ACVP_STATUS_MALFORMED;
+    size_t n = read_be16(in);
+    if (n == 0 || n > MAX_REQUEST - HEADER_LEN) return ACVP_STATUS_MALFORMED;
+    if (is128) {
+        tls_shake128_init(&ctx);
+        tls_shake128_update(&ctx, in + 2, in_len - 2);
+        tls_shake128_squeeze(&ctx, result, n);
+    } else {
+        tls_shake256_init(&ctx);
+        tls_shake256_update(&ctx, in + 2, in_len - 2);
+        tls_shake256_squeeze(&ctx, result, n);
+    }
+    tls_sha3_clear(&ctx);
+    *out_len = n;
+    return ACVP_STATUS_OK;
+}
+
 static uint8_t dispatch(uint8_t operation, const uint8_t *payload,
                         size_t payload_len, size_t *result_len)
 {
@@ -672,6 +736,29 @@ static uint8_t dispatch(uint8_t operation, const uint8_t *payload,
         if (!sha512(payload, payload_len, result)) return ACVP_STATUS_INTERNAL;
         *result_len = 64;
         return ACVP_STATUS_OK;
+
+    case ACVP_OP_SHA3_256:
+        sha3(256, payload, payload_len, result);
+        *result_len = 32;
+        return ACVP_STATUS_OK;
+    case ACVP_OP_SHA3_512:
+        sha3(512, payload, payload_len, result);
+        *result_len = 64;
+        return ACVP_STATUS_OK;
+    case ACVP_OP_SHA3_256_MCT:
+        if (payload_len != 32) return ACVP_STATUS_MALFORMED;
+        sha3_mct(256, payload, result);
+        *result_len = 32;
+        return ACVP_STATUS_OK;
+    case ACVP_OP_SHA3_512_MCT:
+        if (payload_len != 64) return ACVP_STATUS_MALFORMED;
+        sha3_mct(512, payload, result);
+        *result_len = 64;
+        return ACVP_STATUS_OK;
+    case ACVP_OP_SHAKE128:
+        return run_shake(true, payload, payload_len, result_len);
+    case ACVP_OP_SHAKE256:
+        return run_shake(false, payload, payload_len, result_len);
 
     case ACVP_OP_SHA2_512_MCT:
         if (payload_len != 64) return ACVP_STATUS_MALFORMED;

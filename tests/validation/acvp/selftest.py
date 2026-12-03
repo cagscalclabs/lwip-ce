@@ -29,6 +29,7 @@ assert {(item["algorithm"], item.get("mode")) for item in capabilities} == {
     ("PBKDF", None), ("KDA", "HKDF"), ("RSA", "sigVer"),
     ("ECDSA", "sigVer"), ("DetECDSA", "sigGen"),
     ("XECDH", "SSC"), ("KAS-ECC", "CDH-Component"),
+    ("SHA3-256", None), ("SHA3-512", None), ("SHAKE-128", None), ("SHAKE-256", None),
 }
 gcm_capability = next(item for item in capabilities
                       if item["algorithm"] == "ACVP-AES-GCM")
@@ -45,7 +46,7 @@ _, failed_report, passed = render(fixture_deterministic, expected, None, {}, "fa
 assert not passed and failed_report["failedTests"] == 544
 
 corpus, corpus_expected, corpus_oracle = build_corpus()
-assert sum(corpus_oracle["counts"].values()) == 256
+assert sum(corpus_oracle["counts"].values()) == 320
 assert all(count >= 16 for count in corpus_oracle["counts"].values())
 deterministic = [corpus[0], *[vector for vector in corpus[1:]
                               if vector["algorithm"] not in GENERATED_ALGORITHMS]]
@@ -109,11 +110,11 @@ class SemanticBackend:
 
 corpus_response = process_document(corpus, SemanticBackend())
 corpus_report = validate_document(corpus, corpus_expected, corpus_response, corpus_oracle)
-assert corpus_report["passed"] and corpus_report["passedTests"] == 256
+assert corpus_report["passed"] and corpus_report["passedTests"] == 320
 corpus_markdown, corpus_summary, passed = render(
     corpus, corpus_expected, corpus_response, corpus_oracle, "success")
-assert passed and corpus_summary["passedTests"] == 256
-assert "256/256 test cases matched" in corpus_markdown and "| SHA2-256 |" in corpus_markdown
+assert passed and corpus_summary["passedTests"] == 320
+assert "320/320 test cases matched" in corpus_markdown and "| SHA2-256 |" in corpus_markdown
 assert "Actual vector inputs" not in corpus_markdown
 with tempfile.TemporaryDirectory() as artifact_tmp:
     artifact_dir = Path(artifact_tmp)
@@ -125,7 +126,7 @@ with tempfile.TemporaryDirectory() as artifact_tmp:
     assert bundle["knownAnswerVectors"] == corpus
     assert bundle["expectedResults"]["exactResults"] == corpus_expected
     assert bundle["calculatorResults"] == corpus_response
-    assert bundle["validationResults"]["passedTests"] == 256
+    assert bundle["validationResults"]["passedTests"] == 320
     assert len(bundle["expectedResults"]["semanticExpectations"]["XECDH"]["serverPrivateByTcId"]) == 16
 
 # Revision 1.0 carries HMAC lengths on the group instead of each test case.

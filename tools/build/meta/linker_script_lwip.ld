@@ -303,6 +303,16 @@ SECTIONS
             KEEP(*(.sha384.reloc.*))
             _sha384_reloc_run_end = .;
         }
+        .keccak.reloc
+        {
+            /* Keccak-f[1600] round code (copied per permutation) followed by
+             * its scratch tail, which the copy does not cover. */
+            _keccak_reloc_run_start = .;
+            _keccak_reloc_load_start = . + (LOADADDR(.keccak.reloc) - ADDR(.keccak.reloc));
+            KEEP(*(.keccak.reloc))
+            KEEP(*(.keccak.reloc.*))
+            _keccak_reloc_run_end = .;
+        }
         .saferam.rng
         {
             /* Reserve the first 384 bytes for the SHA-256 compression loop.
@@ -329,6 +339,7 @@ SECTIONS
      * above (not here) so it is a relocatable/patched symbol, not an absolute
      * LOADADDR. See the comment there. */
     _x25519_reloc_len        = SIZEOF(.x25519.reloc);
+    ASSERT(SIZEOF(.keccak.reloc) <= 0x400, "Error: Keccak overlay exceeds the 1 KiB cursorImage window")
 
     /* Back-compat aliases for the P-256 MAC-block copy loop in p256.s. */
     _p256_mul_reloc_len      = SIZEOF(.p256.mul.reloc);
