@@ -203,3 +203,8 @@ Users can now disable TLS completely through the app config wizard, for any unco
 
 - Port `altcp_proxyconnect` to platform
 - Extend OCSP responder to use the same proxy as the connection that spawned it.
+
+## v3.3.2
+
+- (Fix) Security: Wipe proxy credentials off heap.
+- (Fix) Cleanup: A failed `lwip_socket_set_proxy()` now fails without leaving a dangling state.
