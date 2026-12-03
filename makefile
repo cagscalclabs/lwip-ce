@@ -3,7 +3,7 @@ CEDEV_TOOLCHAIN ?= $(if $(CEDEV),$(CEDEV),$(shell cedev-config --prefix))
 X25519_DIR := src/tls/contrib/x25519
 X25519_PATCH := tools/build/patches/x25519-scratch-overlay.patch
 
-.PHONY: all build prepare-x25519 run-tests
+.PHONY: all build prepare-x25519 check-app-version run-tests
 all: dylib
 
 # Reproduce the locally runnable CI workflow. A calculator ROM must be
@@ -43,8 +43,11 @@ prepare-x25519:
 		exit 1; \
 	fi
 
-build: prepare-x25519
+build: prepare-x25519 check-app-version
 	$(CE_LIBIFY) build
+
+check-app-version:
+	python3 tools/build/scripts/check_ce_version.py
 
 .PHONY: dylib
 dylib: build

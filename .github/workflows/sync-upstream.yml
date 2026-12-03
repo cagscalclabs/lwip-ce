@@ -140,7 +140,10 @@ jobs:
           grep -Fx "#define LWIP_CE_VERSION_PATCH ${PATCH}" src/lwIP.h
           grep -Fx "#define LWIP_CE_VERSION_STRING \"${VERSION}\"" src/lwIP.h
 
-          git add -A -- src/core src/netif src/include src/api src/apps src/lwIP.h tools/build/UPSTREAM_LWIP_REF
+          sed -i -E "s/^version = \"[0-9]+\.[0-9]+\.[0-9]+\"$/version = \"${VERSION}\"/" ce-libify.toml
+          grep -Fx "version = \"${VERSION}\"" ce-libify.toml
+
+          git add -A -- src/core src/netif src/include src/api src/apps src/lwIP.h ce-libify.toml tools/build/UPSTREAM_LWIP_REF
           git commit -m "Sync vendored lwIP paths to ${{ steps.upstream_ref.outputs.ref }} ($(date +%Y-%m-%d))" --allow-empty
 
       - name: Push sync branch

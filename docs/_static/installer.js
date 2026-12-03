@@ -142,6 +142,9 @@ async function install() {
       throw new Error(error ? `Could not check the installed lwIP-CE version: ${error}` :
         `Could not check the installed lwIP-CE version (error ${installed.error}).`);
     }
+    if (installed.installed && !installed.version) {
+      throw new Error("Could not read the installed lwIP-CE version; no changes were made.");
+    }
     if (installed.installed && installed.version && compareVersions(manifest.tag, installed.version) <= 0) {
       const message = "installed lwip-ce up to date, aborting";
       say(message, "ok");
@@ -150,11 +153,7 @@ async function install() {
     }
 
     if (installed.installed) {
-      if (installed.version) {
-        note(`Installed lwIP-CE ${installed.version}; release ${manifest.tag} is newer.`);
-      } else {
-        note("The installed application has no readable version string; replacing it with this release.");
-      }
+      note(`Installed lwIP-CE ${installed.version}; release ${manifest.tag} is newer.`);
       say("Deleting the older lwIP-CE Application…");
       await check("lw_delete_installed_app");
       note("Deleted the old lwIP-CE Application.");

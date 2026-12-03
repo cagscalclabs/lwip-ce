@@ -160,7 +160,8 @@ Before you start:
   again until its driver is restored.
 - If an older lwIP-CE version is installed, the tool removes it and runs
   GarbageCollect before installing the update. If the installed version is
-  current or newer, the tool stops without changing it.
+  current or newer, or its version cannot be read, the tool stops without
+  changing it.
 
 Press **Install** and pick the calculator. The page may reload once on your
 first visit; this is expected.
