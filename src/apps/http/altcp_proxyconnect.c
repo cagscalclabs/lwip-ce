@@ -40,6 +40,8 @@
 
 #include "lwip/apps/altcp_proxyconnect.h"
 
+#include <string.h>
+
 #if LWIP_ALTCP /* don't build if not configured for use in lwipopts.h */
 
 #include "lwip/altcp.h"
@@ -67,6 +69,10 @@ typedef struct altcp_proxyconnect_state_s
   u16_t outer_port;
   struct altcp_proxyconnect_config *conf;
   u8_t flags;
+  /* lwIP-CE: the proxy's reply, read across any number of pbufs */
+  u8_t hdr_match;   /* bytes of "\r\n\r\n" matched */
+  u8_t status_len;
+  char status[12];  /* "HTTP/1.1 200" */
 } altcp_proxyconnect_state_t;
 
 /* Variable prototype, the actual declaration is at the end of this file
@@ -91,18 +97,25 @@ altcp_proxyconnect_state_free(altcp_proxyconnect_state_t *state)
 
 /* helper functions */
 
+/* lwIP-CE: the target by name when one is given (so the proxy resolves
+ * it), a Host header, and optional Basic credentials. */
 #define PROXY_CONNECT "CONNECT %s:%d HTTP/1.1\r\n" /* HOST, PORT */ \
+  "Host: %s:%d\r\n" /* HOST, PORT */ \
+  "%s%s%s" /* Proxy-Authorization */ \
   "User-Agent: %s\r\n" /* User-Agent */\
   "Proxy-Connection: keep-alive\r\n" \
   "Connection: keep-alive\r\n" \
   "\r\n"
-#define PROXY_CONNECT_FORMAT(host, port) PROXY_CONNECT, host, port, ALTCP_PROXYCONNECT_CLIENT_AGENT
 
 /* Format the http proxy connect request via snprintf */
 static int
-altcp_proxyconnect_format_request(char *buffer, size_t bufsize, const char *host, int port)
+altcp_proxyconnect_format_request(char *buffer, size_t bufsize, const char *host, int port,
+                                  const char *auth_b64)
 {
-  return snprintf(buffer, bufsize, PROXY_CONNECT_FORMAT(host, port));
+  return snprintf(buffer, bufsize, PROXY_CONNECT, host, port, host, port,
+                  auth_b64 ? "Proxy-Authorization: Basic " : "",
+                  auth_b64 ? auth_b64 : "", auth_b64 ? "\r\n" : "",
+                  ALTCP_PROXYCONNECT_CLIENT_AGENT);
 }
 
 /* Create and send the http proxy connect request */
@@ -111,25 +124,24 @@ altcp_proxyconnect_send_request(struct altcp_pcb *conn)
 {
   int len, len2;
   mem_size_t alloc_len;
-  char *buffer, *host;
+  char *buffer;
+  const char *host;
   altcp_proxyconnect_state_t *state = (altcp_proxyconnect_state_t *)conn->state;
 
   if (!state) {
     return ERR_VAL;
   }
+  host = state->conf->target_host ? state->conf->target_host
+                                  : ipaddr_ntoa(&state->outer_addr);
   /* Use printf with zero length to get the required allocation size */
-  len = altcp_proxyconnect_format_request(NULL, 0, "", state->outer_port);
+  len = altcp_proxyconnect_format_request(NULL, 0, host, state->outer_port,
+                                          state->conf->auth_b64);
   if (len < 0) {
     return ERR_VAL;
   }
-  /* add allocation size for IP address strings */
-#if LWIP_IPV6
-  len += 40; /* worst-case IPv6 address length */
-#else
-  len += 16; /* worst-case IPv4 address length */
-#endif
+  len++; /* NUL */
   alloc_len = (mem_size_t)len;
-  if ((len < 0) || (int)alloc_len != len) {
+  if ((int)alloc_len != len) {
     /* overflow */
     return ERR_MEM;
   }
@@ -138,9 +150,9 @@ altcp_proxyconnect_send_request(struct altcp_pcb *conn)
   if (buffer == NULL) {
     return ERR_MEM;
   }
-  host = ipaddr_ntoa(&state->outer_addr);
-  len2 = altcp_proxyconnect_format_request(buffer, alloc_len, host, state->outer_port);
-  if ((len2 > 0) && (len2 <= len) && (len2 <= 0xFFFF)) {
+  len2 = altcp_proxyconnect_format_request(buffer, alloc_len, host, state->outer_port,
+                                           state->conf->auth_b64);
+  if ((len2 > 0) && (len2 < len) && (len2 <= 0xFFFF)) {
     err_t err = altcp_write(conn->inner_conn, buffer, (u16_t)len2, TCP_WRITE_FLAG_COPY);
     if (err != ERR_OK) {
       /* @todo: abort? */
@@ -227,12 +239,34 @@ altcp_proxyconnect_lower_recv(void *arg, struct altcp_pcb *inner_conn, struct pb
       }
       return ERR_OK;
     } else {
-      /* @todo: parse setup phase rx data
-         for now, we just wait for the end of the header... */
-      u16_t idx = pbuf_memfind(p, "\r\n\r\n", 4, 0);
+      /* lwIP-CE: keep the start of the status line and look for the end of
+       * the headers across pbufs (upstream searched each pbuf alone and
+       * took any reply as success). */
+      u16_t i;
+      u16_t n = p->tot_len;
+
+      for (i = 0; i < n && state->hdr_match < 4; i++) {
+        char c = (char)pbuf_get_at(p, i);
+
+        if (state->status_len < sizeof(state->status)) {
+          state->status[state->status_len++] = c;
+        }
+        if (c == "\r\n\r\n"[state->hdr_match]) {
+          state->hdr_match++;
+        } else {
+          state->hdr_match = (u8_t)(c == '\r' ? 1 : 0);
+        }
+      }
       altcp_recved(inner_conn, p->tot_len);
       pbuf_free(p);
-      if (idx != 0xFFFF) {
+      if (state->hdr_match == 4) {
+        /* Only "HTTP/1.x 2xx" opens the tunnel; a refusal (403, 407, ...)
+         * fails the connection instead of feeding its page to TLS. */
+        if (state->status_len < 10 || memcmp(state->status, "HTTP/1.", 7) != 0 ||
+            state->status[9] != '2') {
+          altcp_abort(inner_conn);  /* lower_err reports it upward */
+          return ERR_ABRT;
+        }
         state->flags |= ALTCP_PROXYCONNECT_FLAGS_HANDSHAKE_DONE;
         if (conn->connected) {
           return conn->connected(conn->arg, conn, ERR_OK);

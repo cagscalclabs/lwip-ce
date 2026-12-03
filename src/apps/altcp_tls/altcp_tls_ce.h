@@ -14,6 +14,7 @@
 #if LWIP_ALTCP /* don't build if not configured for use in lwipopts.h */
 
 #include "lwip/altcp.h"
+#include "lwip/apps/altcp_proxyconnect.h"
 #include "../../tls/includes/handshake.h"
 #include "../../drivers/mem.h"
 
@@ -110,6 +111,11 @@ struct altcp_tls_ce_config {
     struct tls_x509_object **client_chain;
     size_t                   client_chain_len;
     struct tls_key          *client_key;
+
+    /* lwIP-CE: the HTTP proxy this connection tunnels through, if any
+     * (borrowed from the socket; set by lwip_socket_set_proxy's connect).
+     * OCSP lookups for this connection then go through it too. */
+    const struct altcp_proxyconnect_config *proxy;
 };
 
 /**

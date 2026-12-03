@@ -1861,8 +1861,12 @@ static void altcp_tls_ce_cert_job_dispatch(void)
 
         if (query)
         {
+            const struct altcp_tls_ce_config *cfg =
+                (const struct altcp_tls_ce_config *)state->conf;
+
             if (!altcp_tls_ocsp_start(query, state,
-                                      altcp_tls_ce_ocsp_done, state))
+                                      altcp_tls_ce_ocsp_done, state,
+                                      cfg ? cfg->proxy : NULL))
             {
                 tls_ocsp_query_free(query);
                 (void)tls_ocsp_job_done(&state->tls_ctx, OCSP_PARSE_ERROR);

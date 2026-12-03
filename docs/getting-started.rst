@@ -137,6 +137,158 @@ networking is active (again, not needed for cryptography or parser-only code). I
 Installing & Using lwIP-CE Application (as End User)
 -----------------------------------------------------
 
+Simple Method - Flashing
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Installing lwIP-CE from the Browser
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+This installs the newest lwIP-CE release straight from this page. It needs
+WebUSB, which Chrome, Edge and Opera have on desktop. The page sends every
+calculator file in the release, the root certificate store included, then
+starts ``prgmINSTALL`` on the calculator.
+
+Before you start:
+
+- Plug the calculator into this computer with its stock USB cable and leave it
+  on the home screen.
+- Quit TI Connect CE and anything else that talks to the calculator. Only one
+  program can hold the USB link.
+- On Windows, the browser can only open the calculator through the WinUSB
+  driver. If the calculator does not show up in the list, switch its driver to
+  WinUSB with `Zadig <https://zadig.akeo.ie/>`_. TI Connect CE does not work
+  again until its driver is restored.
+- If lwIP-CE is already installed, delete the old Application first (see the
+  note below).
+
+Press **Install** and pick the calculator. The page may reload once on your
+first visit; this is expected.
+
+.. raw:: html
+
+   <link rel="stylesheet" href="_static/tools.css">
+   <div id="installer" class="tool">
+     <p id="inst-release" class="tool-status"></p>
+     <div class="tool-row">
+       <button id="inst-start" class="btn" disabled>Install</button>
+       <progress id="inst-progress" max="1" value="0" hidden></progress>
+     </div>
+     <p id="inst-status" class="tool-status"></p>
+     <details id="inst-details">
+       <summary>Log</summary>
+       <pre id="inst-log"></pre>
+     </details>
+   </div>
+   <script type="module" src="_static/installer.js"></script>
+
+On OS 5.5 and newer, TI blocks assembly programs, so the page sends the files
+but cannot start ``prgmINSTALL``. Jailbreak the calculator with
+`arTIfiCE <https://yvantt.github.io/arTIfiCE/>`_ and run ``prgmINSTALL`` from
+there.
+
+The transfers use `tilibs <https://github.com/debrouxl/tilibs>`_, the
+libraries behind TiLP, built for the browser as in Adrien Bertrand's
+`WebTILP <https://github.com/adriweb/tilibs>`_. tilibs is licensed under the
+GNU GPL v2; the build used here comes from that repository and from
+``tools/web-installer/`` in this one.
+
+.. _flash-bridge:
+
+Flashing the Wi-Fi Bridge
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Flash a release of the Wi-Fi bridge firmware from the browser. This needs
+Web Serial, which Chrome, Edge and Opera have on desktop. The list shows every
+`lwIP-CE Wi-Fi bridge release <https://github.com/alessiodam/lwIP-CE-WiFi-bridge/releases>`_,
+newest version first, and selects the newest stable one.
+
+Plug the bridge board into this computer through its USB-C port. Choose a
+release and the board, then press **Flash** and pick the board's serial port.
+Flashing replaces everything on the board, saved networks included.
+
+.. raw:: html
+
+   <link rel="stylesheet" href="_static/tools.css">
+   <div id="flasher" class="tool">
+     <div class="tool-fields">
+       <label>Release<select id="fw-release"></select></label>
+       <label>Board<select id="fw-board"></select></label>
+       <label>Baud rate<select id="fw-baud">
+         <option>115200</option>
+         <option>460800</option>
+         <option selected>921600</option>
+       </select></label>
+     </div>
+     <div class="tool-row">
+       <button id="fw-flash" class="btn" disabled>Flash</button>
+       <progress id="fw-progress" max="1" value="0" hidden></progress>
+     </div>
+     <p id="fw-status" class="tool-status"></p>
+     <details id="fw-details">
+       <summary>Log</summary>
+       <pre id="fw-log"></pre>
+     </details>
+   </div>
+
+If flashing fails at 921600 baud, try a lower rate. To flash from the command
+line instead, see :doc:`using-wifi`.
+
+Setting Up Wi-Fi from the Browser
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The bridge can also be given its networks from here, so they do not have to be
+typed on the calculator. This needs bridge firmware 1.0.0 or newer. Plug the
+bridge in and press **Connect**; right after flashing, the page connects on its
+own. A network saved here is joined right away, and the page reports whether
+the bridge got on.
+
+.. raw:: html
+
+   <div id="wifi" class="tool">
+     <div class="tool-row">
+       <p id="wifi-status" class="tool-status">Not connected to the bridge.</p>
+       <button id="wifi-connect" class="btn btn-neutral" disabled>Connect</button>
+     </div>
+     <fieldset id="wifi-panel" disabled>
+       <h4>Saved networks</h4>
+       <table class="tool-table"><tbody id="wifi-saved"></tbody></table>
+       <h4>Add a network</h4>
+       <form id="wifi-form">
+         <div class="tool-fields">
+           <label>Networks in range<span class="tool-row">
+             <select id="wifi-nearby"><option value="">Scan to list networks</option></select>
+             <button type="button" id="wifi-scan" class="btn btn-neutral">Scan</button>
+           </span></label>
+           <label>Network name<input id="wifi-ssid" required autocomplete="off"></label>
+           <label>Security<select id="wifi-security">
+             <option value="0">Open</option>
+             <option value="1">WEP</option>
+             <option value="2">WPA</option>
+             <option value="3" selected>WPA2</option>
+             <option value="4">WPA3</option>
+             <option value="5">WPA2/WPA3</option>
+             <option value="6">Enterprise</option>
+           </select></label>
+           <label id="wifi-username-row" hidden>Username<input id="wifi-username" autocomplete="off"></label>
+           <label id="wifi-password-row">Password<input id="wifi-password" type="password" autocomplete="off"></label>
+         </div>
+         <div class="tool-checks">
+           <label><input id="wifi-show" type="checkbox"> Show password</label>
+           <label><input id="wifi-hidden" type="checkbox"> Hidden network</label>
+           <label id="wifi-check-row" hidden><input id="wifi-check" type="checkbox" checked> Check the server certificate</label>
+         </div>
+         <div class="tool-row">
+           <button id="wifi-save" class="btn">Save and join</button>
+         </div>
+         <p id="wifi-result" class="tool-status"></p>
+       </form>
+     </fieldset>
+   </div>
+   <script type="module" src="_static/flasher.js"></script>
+
+Manual Installation
+~~~~~~~~~~~~~~~~~~~
+
 ``appinst/`` contains the lwIP-CE installer: a set of AppVars and the installer program. Send the entire contents of that directory and ``lwip.8xv`` to your TI-84+ CE, then run ``prgmINSTALL`` (the file ``lwIPINST.8xp``). This installs lwIP-CE as a TI Flash Application.
 
 For TLS (HTTPS and other secure connections), also send ``lwIPCERT.8xv``, the root certificate store bundled with the release. Without it, TLS connections fail certificate validation. ``TRUSTSTORE.txt`` in the release records when the bundled store was created. Newer root sets are published at the `truststore-latest <https://github.com/cagscalclabs/lwip-ce/releases/tag/truststore-latest>`_ release; send a newer ``lwIPCERT.8xv`` to replace the bundled one. If a newer store uses a format your lwIP-CE version doesn't support, TLS reports a truststore version mismatch; update lwIP-CE as well.

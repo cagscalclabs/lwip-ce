@@ -7,7 +7,6 @@
    using-the-network
    using-wifi
    acm-bridge
-   flasher
    parsing
    compression
    using-cryptography

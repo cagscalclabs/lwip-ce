@@ -54,6 +54,11 @@ extern "C" {
 struct altcp_proxyconnect_config {
   ip_addr_t proxy_addr;
   u16_t proxy_port;
+  /* lwIP-CE: the CONNECT target by name (NULL: the address passed to
+   * altcp_connect), and optional Basic credentials, already base64-encoded
+   * ("user:pass"; NULL: none). */
+  const char *target_host;
+  const char *auth_b64;
 };
 
 

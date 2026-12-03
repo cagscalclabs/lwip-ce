@@ -507,3 +507,4 @@ lzss_decoder_new
 lzss_decoder_write
 lzss_decoder_finish
 lzss_decoder_free
+lwip_socket_set_proxy

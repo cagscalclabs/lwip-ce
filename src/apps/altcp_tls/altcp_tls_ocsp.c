@@ -27,6 +27,7 @@
 #define OCSP_HTTP_HEADER_MAX 1024u
 #define OCSP_HTTP_HOST_MAX 128u
 #define OCSP_HTTP_PATH_MAX 256u
+#define OCSP_PROXY_AUTH_MAX 92u     /* base64 of up to 64 bytes, + NUL */
 #define OCSP_HTTP_PORT 80u
 
 enum ocsp_http_state {
@@ -52,6 +53,12 @@ struct ocsp_http_job {
     char host[OCSP_HTTP_HOST_MAX];
     char path[OCSP_HTTP_PATH_MAX];
     uint16_t port;
+    /* Through the connection's HTTP proxy (copied at start): connect to it
+     * instead of the responder, and ask for the absolute URL. */
+    bool via_proxy;
+    ip_addr_t proxy_addr;
+    uint16_t proxy_port;
+    char proxy_auth[OCSP_PROXY_AUTH_MAX];   /* "" for none */
     uint8_t *request;
     size_t request_len;
     size_t request_sent;
@@ -188,37 +195,39 @@ static bool ocsp_parse_url(struct ocsp_http_job *job, const char *url)
     return true;
 }
 
-static size_t ocsp_decimal_digits(unsigned value)
+/* The request header (into buf, or just its length with buf NULL). Through
+ * a proxy the target is the absolute URL, with the proxy's credentials. */
+static int ocsp_format_header(const struct ocsp_http_job *job, char *buf,
+                              size_t cap, size_t body_len)
 {
-    size_t digits = 1;
-    while (value >= 10u)
-    {
-        value /= 10u;
-        digits++;
-    }
-    return digits;
+    char port[8] = "";
+
+    if (job->port != OCSP_HTTP_PORT)
+        snprintf(port, sizeof(port), ":%u", (unsigned)job->port);
+    return snprintf(buf, cap,
+                    "POST %s%s%s%s HTTP/1.1\r\n"
+                    "Host: %s%s\r\n"
+                    "%s%s%s"
+                    "Content-Type: application/ocsp-request\r\n"
+                    "Accept: application/ocsp-response\r\n"
+                    "Content-Length: %u\r\n"
+                    "Connection: close\r\n\r\n",
+                    job->via_proxy ? "http://" : "",
+                    job->via_proxy ? job->host : "",
+                    job->via_proxy ? port : "",
+                    job->path, job->host, port,
+                    job->proxy_auth[0] ? "Proxy-Authorization: Basic " : "",
+                    job->proxy_auth,
+                    job->proxy_auth[0] ? "\r\n" : "",
+                    (unsigned)body_len);
 }
 
 static bool ocsp_build_request(struct ocsp_http_job *job)
 {
-    static const char fmt[] =
-        "POST %s HTTP/1.1\r\n"
-        "Host: %s\r\n"
-        "Content-Type: application/ocsp-request\r\n"
-        "Accept: application/ocsp-response\r\n"
-        "Content-Length: %u\r\n"
-        "Connection: close\r\n\r\n";
-    static const char fmt_port[] =
-        "POST %s HTTP/1.1\r\n"
-        "Host: %s:%u\r\n"
-        "Content-Type: application/ocsp-request\r\n"
-        "Accept: application/ocsp-response\r\n"
-        "Content-Length: %u\r\n"
-        "Connection: close\r\n\r\n";
     uint8_t *body = NULL;
     size_t body_len = 0;
     size_t header_len;
-    int written;
+    int n;
 
     if (!tls_ocsp_build_request(job->query->serial,
                                 job->query->serial_len,
@@ -226,34 +235,24 @@ static bool ocsp_build_request(struct ocsp_http_job *job)
                                 job->query->issuer_key_hash,
                                 &body, &body_len))
         return false;
-    if (job->port == OCSP_HTTP_PORT)
-        header_len = (sizeof(fmt) - 1u - 6u) + strlen(job->path) +
-                     strlen(job->host) + ocsp_decimal_digits((unsigned)body_len);
-    else
-        header_len = (sizeof(fmt_port) - 1u - 8u) + strlen(job->path) +
-                     strlen(job->host) + ocsp_decimal_digits((unsigned)job->port) +
-                     ocsp_decimal_digits((unsigned)body_len);
+    n = ocsp_format_header(job, NULL, 0, body_len);
+    header_len = n < 0 ? 0 : (size_t)n;
     if (header_len == 0 || header_len > OCSP_HTTP_HEADER_MAX ||
-        body_len > SIZE_MAX - header_len)
+        body_len > SIZE_MAX - header_len - 1u)
     {
         tls_ocsp_free(body);
         return false;
     }
     job->request_len = header_len + body_len;
-    job->request = (uint8_t *)mem_malloc(job->request_len);
+    /* +1: snprintf writes its NUL before the body is copied over it */
+    job->request = (uint8_t *)mem_malloc(job->request_len + 1u);
     if (!job->request)
     {
         tls_ocsp_free(body);
         return false;
     }
-    if (job->port == OCSP_HTTP_PORT)
-        written = snprintf((char *)job->request, header_len + 1u, fmt,
-                           job->path, job->host, (unsigned)body_len);
-    else
-        written = snprintf((char *)job->request, header_len + 1u,
-                           fmt_port, job->path, job->host,
-                           (unsigned)job->port, (unsigned)body_len);
-    if (written < 0 || (size_t)written != header_len)
+    n = ocsp_format_header(job, (char *)job->request, header_len + 1u, body_len);
+    if (n < 0 || (size_t)n != header_len)
     {
         tls_ocsp_free(body);
         mem_free(job->request);
@@ -562,6 +561,8 @@ static void ocsp_tcp_err(void *arg, err_t err)
     job->state = OCSP_HTTP_FAILED;
 }
 
+static void ocsp_connect(struct ocsp_http_job *job, const ip_addr_t *addr, uint16_t port);
+
 static void ocsp_dns_found(const char *name, const ip_addr_t *addr, void *arg)
 {
     struct ocsp_http_job *job = (struct ocsp_http_job *)arg;
@@ -580,6 +581,12 @@ static void ocsp_dns_found(const char *name, const ip_addr_t *addr, void *arg)
         ocsp_job_finish(job, OCSP_PARSE_ERROR);
         return;
     }
+    ocsp_connect(job, addr, job->port);
+}
+
+/* Open the TCP connection: to the responder, or to the proxy. */
+static void ocsp_connect(struct ocsp_http_job *job, const ip_addr_t *addr, uint16_t port)
+{
     job->tcp = altcp_tcp_new_ip_type(IP_GET_TYPE(addr));
     if (!job->tcp)
     {
@@ -591,7 +598,7 @@ static void ocsp_dns_found(const char *name, const ip_addr_t *addr, void *arg)
     altcp_sent(job->tcp, ocsp_sent);
     altcp_err(job->tcp, ocsp_tcp_err);
     job->state = OCSP_HTTP_CONNECTING;
-    if (altcp_connect(job->tcp, addr, job->port, ocsp_connected) != ERR_OK)
+    if (altcp_connect(job->tcp, addr, port, ocsp_connected) != ERR_OK)
         ocsp_job_finish(job, OCSP_PARSE_ERROR);
 }
 
@@ -664,7 +671,8 @@ static void ocsp_arm(void)
 }
 
 bool altcp_tls_ocsp_start(struct tls_ocsp_query *query, void *owner,
-                          altcp_tls_ocsp_done_fn done, void *arg)
+                          altcp_tls_ocsp_done_fn done, void *arg,
+                          const struct altcp_proxyconnect_config *proxy)
 {
     struct ocsp_http_job *job;
     ip_addr_t addr;
@@ -681,16 +689,45 @@ bool altcp_tls_ocsp_start(struct tls_ocsp_query *query, void *owner,
     job->done = done;
     job->done_arg = arg;
     job->port = OCSP_HTTP_PORT;
+    if (proxy)
+    {
+        /* The TLS connection is proxied, so is its revocation check: the
+         * responder may well be unreachable directly, and going around the
+         * proxy would reveal the site being visited. */
+        job->via_proxy = true;
+        ip_addr_copy(job->proxy_addr, proxy->proxy_addr);
+        job->proxy_port = proxy->proxy_port;
+        if (proxy->auth_b64)
+        {
+            size_t alen = strlen(proxy->auth_b64);
+
+            if (alen >= sizeof(job->proxy_auth))
+            {
+                job->query = NULL;
+                ocsp_job_free(job);
+                return false;
+            }
+            memcpy(job->proxy_auth, proxy->auth_b64, alen + 1u);
+        }
+    }
     if (!ocsp_parse_url(job, query->url) || !ocsp_build_request(job))
     {
         job->query = NULL;
         ocsp_job_free(job);
         return false;
     }
-    job->state = OCSP_HTTP_DNS;
     job->deadline_ms = sys_now() + OCSP_HTTP_TIMEOUT_MS;
     job->next = ocsp_jobs;
     ocsp_jobs = job;
+    if (job->via_proxy)
+    {
+        /* The proxy's address is known; the proxy resolves the responder. */
+        job->state = OCSP_HTTP_DNS;     /* ocsp_connect() moves it on */
+        ocsp_connect(job, &job->proxy_addr, job->proxy_port);
+        ocsp_arm();
+        return true;
+    }
+    job->state = OCSP_HTTP_DNS;
     err = dns_gethostbyname(job->host, &addr, ocsp_dns_found, job);
     if (err == ERR_OK)
         ocsp_dns_found(job->host, &addr, job);

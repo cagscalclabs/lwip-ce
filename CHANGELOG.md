@@ -198,3 +198,8 @@ Users can now disable TLS completely through the app config wizard, for any unco
 
 - Added LZSS compression under parsers (`lwip/parsers/lzss.h`): one-shot `lzss_compress()` / `lzss_decompress()` and streaming `lzss_encoder_*` / `lzss_decoder_*` objects that emit through a callback. Byte-aligned format with a 4 KiB window and matches of 3–18 bytes. The per-token loops are eZ80 assembly that runs from the 0xE30800 fast-RAM window, so they must not be called from inside a crypto operation. The compressor disables interrupts while its core runs. `tools/lzss/lzss.py` is the bit-exact host reference and can compress or decompress files for the calculator.
 - Archived logs are now compressed. When the active log (`lwIPLog`, 16 KiB) fills, it is compressed into a new archive slot instead of being renamed. Log text typically shrinks to 15–35%. The *Archive slots* setting is replaced by *Log archive size*: a budget of 16–240 KiB (16 KiB steps, default 32). The oldest slots are deleted while the archive exceeds it, so the same flash now holds several times more history. A saved slot count carries over as slots × 16 KiB. Slots written before this version still display. `lzss.py log` extracts the text of a slot pulled off the calculator.
+
+## v3.4.1
+
+- Port `altcp_proxyconnect` to platform
+- Extend OCSP responder to use the same proxy as the connection that spawned it.

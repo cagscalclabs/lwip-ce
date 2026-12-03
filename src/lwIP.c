@@ -51,6 +51,8 @@
 #include "lwip-imports.h"
 #include "apps/altcp_tls/altcp_tls_ce.h"
 #include "apps/altcp_ws/altcp_ws.h"
+#include "lwip/apps/altcp_proxyconnect.h"
+#include "tls/includes/base64.h"
 #include "tls/includes/tls.h"
 #include "wireless/wifi_hook.h"
 #include "tls/includes/random.h"
@@ -155,6 +157,21 @@ struct lwip_socket
      * Both set by lwip_socket_set_tls_chain_info(); NUL = not configured. */
     char tls_key_appvar[9];   /**< appvar name for EC private key (≤8 chars) */
     char tls_cert_appvar[9];  /**< appvar name for cert/chain (≤8 chars) */
+
+    /* HTTP proxy (CONNECT tunnel) set by lwip_socket_set_proxy(); NULL =
+     * direct. Allocated there, freed by destroy. */
+    struct lwip_socket_proxy *proxy;
+};
+
+#define LWIP_PROXY_HOST_MAX   128   /* proxy and target host names */
+#define LWIP_PROXY_CRED_MAX   64    /* "user:pass" */
+
+struct lwip_socket_proxy
+{
+    struct altcp_proxyconnect_config conf;
+    char host[LWIP_PROXY_HOST_MAX];     /* the proxy, resolved at connect */
+    char target[LWIP_PROXY_HOST_MAX];   /* the connect() host, sent in CONNECT */
+    char auth[((LWIP_PROXY_CRED_MAX + 2) / 3) * 4 + 1];   /* base64 */
 };
 
 /* ============================================================
@@ -2741,6 +2758,51 @@ lwip_error_t lwip_socket_set_tls_psk(struct lwip_socket *socket,
     return LWIP_OK;
 }
 
+lwip_error_t lwip_socket_set_proxy(struct lwip_socket *socket, const char *host,
+                                   uint16_t port, const char *user, const char *pass)
+{
+    struct lwip_socket_proxy *px;
+    size_t hlen;
+
+    if (!socket || socket->protocol != (uint8_t)LWIP_SOCKET_ALTCP_TLS)
+        return LWIP_ERR_ARG;
+    if (!host || !port || (hlen = strlen(host)) == 0 || hlen >= LWIP_PROXY_HOST_MAX)
+        return LWIP_ERR_ARG;
+    if (socket->status != LWIP_STATUS_INIT)
+        return LWIP_ERR_STATE;
+    px = socket->proxy;
+    if (!px)
+    {
+        px = (struct lwip_socket_proxy *)mem_malloc(sizeof(*px));
+        if (!px)
+            return LWIP_ERR_MEM;
+        socket->proxy = px;
+    }
+    memset(px, 0, sizeof(*px));
+    memcpy(px->host, host, hlen + 1);
+    px->conf.proxy_port = port;
+    px->conf.target_host = px->target;
+    if (user && user[0])
+    {
+        char cred[LWIP_PROXY_CRED_MAX + 1];
+        size_t ulen = strlen(user);
+        size_t plen = pass ? strlen(pass) : 0;
+
+        if (ulen + 1 + plen > LWIP_PROXY_CRED_MAX)
+            return LWIP_ERR_ARG;
+        memcpy(cred, user, ulen);
+        cred[ulen] = ':';
+        if (plen)
+            memcpy(cred + ulen + 1, pass, plen);
+        if (tls_base64_encode((const uint8_t *)cred, ulen + 1 + plen,
+                              (uint8_t *)px->auth, sizeof(px->auth) - 1) == 0)
+            return LWIP_ERR_ARG;
+        px->conf.auth_b64 = px->auth;
+        memset(cred, 0, sizeof(cred));
+    }
+    return LWIP_OK;
+}
+
 /* Detach the conn shim from every callback slot on the underlying
  * pcb. After this the pcb may still emit events (a deferred recv after
  * tcp_close, the err cb after abort, etc.) but they'll go to NULL and
@@ -2878,6 +2940,11 @@ lwip_error_t lwip_socket_destroy(struct lwip_socket *conn)
             altcp_ws_free_config(conn->ws_conf);
             conn->ws_conf = NULL;
         }
+        if (conn->proxy)
+        {
+            mem_free(conn->proxy);
+            conn->proxy = NULL;
+        }
         break;
     default:
         break;
@@ -2929,6 +2996,11 @@ static err_t start_transport_connect(struct lwip_socket *c)
         if (leaf && leaf->state && c->netif)
         {
             tcp_bind_netif((struct tcp_pcb *)leaf->state, c->netif);
+        }
+        if (c->proxy)
+        {
+            /* remote_ip is the proxy's address (see connect_now). */
+            ip_addr_copy(c->proxy->conf.proxy_addr, c->remote_ip);
         }
         return altcp_connect(c->pcb.altcp, &c->remote_ip, c->remote_port,
                              conn_altcp_connected_cb);
@@ -3040,7 +3112,29 @@ static lwip_error_t lwip_socket_connect_now(struct lwip_socket *conn,
                                LWIP_ERR_MEM);
             return LWIP_ERR_MEM;
         }
-        conn->pcb.altcp = altcp_tls_ce_new(conn->tls_conf, IPADDR_TYPE_V4);
+        if (conn->proxy)
+        {
+            /* TLS inside a CONNECT tunnel: tls -> proxyconnect -> tcp. TLS
+             * (SNI, certificate) still checks the connect() host. */
+            struct altcp_pcb *tunnel;
+            size_t tlen = strlen(host);
+
+            if (tlen >= sizeof(conn->proxy->target))
+                tlen = sizeof(conn->proxy->target) - 1;
+            memcpy(conn->proxy->target, host, tlen);
+            conn->proxy->target[tlen] = '\0';
+            /* Revocation (OCSP) lookups for this connection use the proxy
+             * too (altcp_tls_ocsp.c). */
+            conn->tls_conf->proxy = &conn->proxy->conf;
+            tunnel = altcp_proxyconnect_new_tcp(&conn->proxy->conf, IPADDR_TYPE_V4);
+            conn->pcb.altcp = tunnel ? altcp_tls_ce_wrap(conn->tls_conf, tunnel) : NULL;
+            if (!conn->pcb.altcp && tunnel)
+                altcp_close(tunnel);
+        }
+        else
+        {
+            conn->pcb.altcp = altcp_tls_ce_new(conn->tls_conf, IPADDR_TYPE_V4);
+        }
         if (!conn->pcb.altcp)
         {
             altcp_tls_ce_free_config(conn->tls_conf);
@@ -3135,6 +3229,11 @@ static lwip_error_t lwip_socket_connect_now(struct lwip_socket *conn,
     if (conn->protocol == LWIP_SOCKET_ALTCP_TLS ||
         conn->protocol == LWIP_SOCKET_ALTCP_WSS)
         sys_restart_timeouts();
+
+    /* Through a proxy, the name to resolve and connect to is the proxy's;
+     * the target goes in the CONNECT request (remote_port stays its port). */
+    if (conn->proxy && conn->protocol == LWIP_SOCKET_ALTCP_TLS)
+        host = conn->proxy->host;
 
     /* IPv4 / IPv6 literal short-circuits DNS. Try v4 first because it
      * fails fast on anything containing ':'; v6 succeeds on either

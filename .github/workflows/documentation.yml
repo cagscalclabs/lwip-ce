@@ -6,6 +6,7 @@ on:
       - master
     paths:
       - docs/**
+      - tools/web-installer/**
       - exports.txt
       - tools/build/scripts/generate_lwip_headers.py
       - tools/build/scripts/header_dump.py
@@ -65,7 +66,7 @@ jobs:
 
           while IFS= read -r -d '' path; do
             case "$path" in
-              docs/*|src/*|exports.txt|tools/build/scripts/generate_lwip_headers.py|tools/build/scripts/header_dump.py|tools/build/meta/public_api_manifest.csv|.github/workflows/documentation.yml)
+              docs/*|tools/web-installer/*|src/*|exports.txt|tools/build/scripts/generate_lwip_headers.py|tools/build/scripts/header_dump.py|tools/build/meta/public_api_manifest.csv|.github/workflows/documentation.yml)
                 pages=true
                 ;;
             esac
@@ -87,11 +88,60 @@ jobs:
       (needs.changes.outputs.pages == 'true' &&
        (github.event_name == 'pull_request' || github.ref == 'refs/heads/master'))
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Check out WebTILP tilibs build
+        uses: actions/checkout@v4
+        with:
+          repository: adriweb/tilibs
+          # exp2-full-emscripten, pinned to keep the browser transport and
+          # dependency build recipe reproducible.
+          ref: 1911d108fb9ac167739c7b430a505e7383c79b82
+          path: build-wasm-deps/tilibs
+          persist-credentials: false
+
+      - name: Check out Emscripten SDK
+        uses: actions/checkout@v4
+        with:
+          repository: emscripten-core/emsdk
+          ref: 35659964bc2762fffec0d257997fb61475f765b7
+          path: build-wasm-deps/emsdk
+          persist-credentials: false
+
+      - name: Install browser installer build tools
+        env:
+          EMSDK: ${{ github.workspace }}/build-wasm-deps/emsdk
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config python3-venv curl patch xz-utils bzip2
+          python3 -m venv "$RUNNER_TEMP/webtilp-python"
+          "$RUNNER_TEMP/webtilp-python/bin/pip" install "meson==1.12.1"
+          echo "$RUNNER_TEMP/webtilp-python/bin" >> "$GITHUB_PATH"
+          "$EMSDK/emsdk" install 6.0.13
+          "$EMSDK/emsdk" activate 6.0.13
+
+      - name: Build installer WebAssembly module and latest release bundle
+        env:
+          EMSDK: ${{ github.workspace }}/build-wasm-deps/emsdk
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          source "$EMSDK/emsdk_env.sh"
+          PATH="$(dirname "$EMSDK_NODE"):$PATH"
+          export PATH
+          tilibs="$GITHUB_WORKSPACE/build-wasm-deps/tilibs"
+          installer="$GITHUB_WORKSPACE/docs/_static/installer"
+          mkdir -p "$installer"
+          cd "$tilibs"
+          ./build_wasm_deps.sh
+          ./build_wasm.sh
+          cd "$GITHUB_WORKSPACE"
+          bash tools/web-installer/build.sh "$tilibs" "$installer"
+          python3 tools/web-installer/fetch_release.py "$installer/release" "$GITHUB_REPOSITORY"
 
       - name: Set up Python
         uses: actions/setup-python@v6

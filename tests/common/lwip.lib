@@ -509,3 +509,4 @@
 	export	lzss_decoder_write
 	export	lzss_decoder_finish
 	export	lzss_decoder_free
+	export	lwip_socket_set_proxy

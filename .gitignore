@@ -27,6 +27,8 @@ release/
 # which silently excluded the whole build-tooling tree (linker script, public
 # API manifest, patches, generate_lwip_headers.py) after it moved there.
 /build/
+/build-wasm-deps/
+docs/_static/installer/
 tests/profiling/tls_cavp/vectors/expected.json
 submodules/toolchain/
 

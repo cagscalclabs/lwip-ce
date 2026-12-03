@@ -77,7 +77,7 @@ Semantic Versioning version. Its
     esptool.py --chip esp32s3 write_flash 0x0 lwip_wifi_bridge-esp32s3-<version>-merged.bin
 
 The bridge board can also be flashed from the browser with a released
-firmware: see :doc:`flasher`.
+firmware: see :ref:`flash-bridge`.
 
 The bridge starts with no saved networks. Open the lwIP-CE app on the
 calculator, choose **Wi-Fi**, then **Scan for networks** or **Add a network**.

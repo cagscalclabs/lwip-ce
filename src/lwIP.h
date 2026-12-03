@@ -52,9 +52,9 @@ extern "C" {
 
 /** lwIP-CE release version (distinct from the vendored upstream lwIP version). */
 #define LWIP_CE_VERSION_MAJOR 3
-#define LWIP_CE_VERSION_MINOR 3
+#define LWIP_CE_VERSION_MINOR 4
 #define LWIP_CE_VERSION_PATCH 0
-#define LWIP_CE_VERSION_STRING "3.3.0"
+#define LWIP_CE_VERSION_STRING "3.4.0"
 
     struct netif;
     struct tcp_pcb;
@@ -478,6 +478,31 @@ lwip_error_t lwip_socket_set_tls_psk(struct lwip_socket *socket,
                                      const uint8_t psk[32],
                                      const uint8_t *identity,
                                      size_t identity_len);
+
+/** Reach the connect() target through an HTTP proxy (a CONNECT tunnel).
+ *
+ *  Call before lwip_socket_connect(). The socket then resolves and connects
+ *  to the proxy, asks it to CONNECT to the connect() host and port (by
+ *  name, so the proxy resolves it), and runs TLS end to end inside the
+ *  tunnel: SNI and certificate checks are against the connect() host, and
+ *  the proxy sees only ciphertext. A reply other than 2xx (403, 407, ...)
+ *  fails the connection. Certificate revocation (OCSP) lookups made for
+ *  the connection go through the same proxy, as plain-HTTP requests for
+ *  the responder's URL, rather than straight to the responder.
+ *
+ *  Only for LWIP_SOCKET_ALTCP_TLS sockets. (For plain HTTP, send the request
+ *  to the proxy yourself with the full URL; no tunnel is needed.)
+ *
+ *  @param socket ALTCP_TLS socket handle in LWIP_STATUS_INIT state.
+ *  @param host   proxy host name or IP literal (under 128 characters).
+ *  @param port   proxy port.
+ *  @param user   optional username (NULL or "": no Proxy-Authorization).
+ *  @param pass   optional password, sent with user as Basic credentials
+ *                (user:pass at most 64 characters).
+ *  @returns LWIP_OK, LWIP_ERR_ARG, LWIP_ERR_STATE (already connecting) or
+ *           LWIP_ERR_MEM. */
+lwip_error_t lwip_socket_set_proxy(struct lwip_socket *socket, const char *host,
+                                   uint16_t port, const char *user, const char *pass);
 
 #ifdef __cplusplus
 }
