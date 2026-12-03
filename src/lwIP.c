@@ -53,6 +53,7 @@
 #include "apps/altcp_ws/altcp_ws.h"
 #include "lwip/apps/altcp_proxyconnect.h"
 #include "tls/includes/base64.h"
+#include "tls/includes/bytes.h"
 #include "tls/includes/tls.h"
 #include "wireless/wifi_hook.h"
 #include "tls/includes/random.h"
@@ -2763,11 +2764,23 @@ lwip_error_t lwip_socket_set_proxy(struct lwip_socket *socket, const char *host,
 {
     struct lwip_socket_proxy *px;
     size_t hlen;
+    size_t ulen = 0;
+    size_t plen = 0;
+    bool auth = user && user[0];
 
+    /* Validate everything before touching the socket, so a failed call
+     * leaves any earlier proxy setting exactly as it was. */
     if (!socket || socket->protocol != (uint8_t)LWIP_SOCKET_ALTCP_TLS)
         return LWIP_ERR_ARG;
     if (!host || !port || (hlen = strlen(host)) == 0 || hlen >= LWIP_PROXY_HOST_MAX)
         return LWIP_ERR_ARG;
+    if (auth)
+    {
+        ulen = strlen(user);
+        plen = pass ? strlen(pass) : 0;
+        if (ulen + 1 + plen > LWIP_PROXY_CRED_MAX)
+            return LWIP_ERR_ARG;
+    }
     if (socket->status != LWIP_STATUS_INIT)
         return LWIP_ERR_STATE;
     px = socket->proxy;
@@ -2778,27 +2791,33 @@ lwip_error_t lwip_socket_set_proxy(struct lwip_socket *socket, const char *host,
             return LWIP_ERR_MEM;
         socket->proxy = px;
     }
-    memset(px, 0, sizeof(*px));
+    tls_secure_memzero(px, sizeof(*px));
     memcpy(px->host, host, hlen + 1);
     px->conf.proxy_port = port;
     px->conf.target_host = px->target;
-    if (user && user[0])
+    if (auth)
     {
         char cred[LWIP_PROXY_CRED_MAX + 1];
-        size_t ulen = strlen(user);
-        size_t plen = pass ? strlen(pass) : 0;
+        size_t encoded;
 
-        if (ulen + 1 + plen > LWIP_PROXY_CRED_MAX)
-            return LWIP_ERR_ARG;
         memcpy(cred, user, ulen);
         cred[ulen] = ':';
         if (plen)
             memcpy(cred + ulen + 1, pass, plen);
-        if (tls_base64_encode((const uint8_t *)cred, ulen + 1 + plen,
-                              (uint8_t *)px->auth, sizeof(px->auth) - 1) == 0)
+        encoded = tls_base64_encode((const uint8_t *)cred, ulen + 1 + plen,
+                                    (uint8_t *)px->auth, sizeof(px->auth) - 1);
+        tls_secure_memzero(cred, sizeof(cred));
+        if (encoded == 0)
+        {
+            /* Cannot happen with auth[] sized for LWIP_PROXY_CRED_MAX, but
+             * never leave a proxy configured without the credentials the
+             * caller asked for. */
+            tls_secure_memzero(px, sizeof(*px));
+            mem_free(px);
+            socket->proxy = NULL;
             return LWIP_ERR_ARG;
+        }
         px->conf.auth_b64 = px->auth;
-        memset(cred, 0, sizeof(cred));
     }
     return LWIP_OK;
 }
@@ -2942,6 +2961,8 @@ lwip_error_t lwip_socket_destroy(struct lwip_socket *conn)
         }
         if (conn->proxy)
         {
+            /* auth holds the base64 proxy credentials. */
+            tls_secure_memzero(conn->proxy, sizeof(*conn->proxy));
             mem_free(conn->proxy);
             conn->proxy = NULL;
         }

@@ -1,5 +1,5 @@
-Parsing Responses
-=================
+API Guide: Parsing Responses
+=============================
 
 ``parsers.h`` is an umbrella over ``lwip/parsers/*.h``. The parsers work on
 any contiguous buffer; you do not need the network stack running to use them.

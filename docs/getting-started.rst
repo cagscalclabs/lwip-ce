@@ -1,157 +1,19 @@
 Getting Started
 ===============
 
-lwIP-CE Release Format
+.. _quick-install:
+
+Quick-Install lwIP-CE
 -----------------------
 
-lwIP-CE comes packaged with a number of files and directories:
+For end users who don't want to concern themselves with internals, this section will provide a tool to easily install the latest release of lwIP-CE to your calculator.
 
-.. code-block:: text
+.. raw:: html
 
-   release/
-   ├── lwip.h                    # app-facing socket API and batch-include for lwip/core/*
-   ├── cryptography.h            # crypto/TLS primitives batch-include
-   ├── lwip.asm                  # libload library stub source code
-   ├── lwip.lib                  # libload symbols for lwIP
-   ├── lwip.8xv                  # lwIP LibLoad stub
-   ├── parsers.h                 # parsers batch-include
-   ├── wireless.h                # Wi-Fi control batch-include
-   ├── lwip/
-   │   ├── core/                 # lower-level lwIP core, netif, socket, PCB headers
-   │   │   ├── altcp.h
-   │   │   ├── altcp_tls.h
-   │   │   ├── dns.h
-   │   │   ├── ip4.h
-   │   │   ├── netif.h
-   │   │   ├── pbuf.h
-   │   │   └── ...
-   │   ├── cryptography/         # lower-level crypto/TLS helper headers
-   │   │   ├── aes.h
-   │   │   ├── hash.h
-   │   │   ├── hkdf.h
-   │   │   ├── rsa.h
-   │   │   ├── truststore.h
-   │   │   ├── x509.h
-   │   │   └── ...
-   │   ├── parsers/              # zero-copy response parsers
-   │   │   ├── json.h
-   │   │   ├── xml.h
-   │   │   └── url.h
-   │   └── wireless/             # Wi-Fi bridge control
-   │       └── wifi.h
-   └── appinst/
-       ├── lwIPINST.8xp          # installer program (run once on-calc)
-       └── LWIP.0.8xv ... LWIP.N.8xv  # split dynamic-library AppVars
+  <details>
+    <summary>Pre-Install Instructions (click to reveal)</summary>
 
-Developing with lwIP-CE
-------------------------
-
-This section will help you get set up to develop applications that use the lwIP-CE API.
-
-Set the BSSHEAP Constraint
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. danger::
-
-    **Before doing anything else:** add the following line to your makefile for any project that links against lwIP-CE:
-
-    .. code-block:: text
-
-        BSSHEAP_LOW = 0xD072C6
-
-    lwIP-CE reserves an 8 KiB window at the bottom of the default ``BSSHEAP_LOW``. Without this line, your program's BSS and lwIP-CE's reserved memory will overlap and cause unpredictable failures. See :doc:`technical-details` for why this window exists.
-
-Install lwIP-CE Headers and .lib File
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-In order to use lwIP-CE in your applications you will need to make sure the lwIP-CE headers and .lib file are installed into the correct locations.
-
-- Copy ``lwip.h``, ``parsers.h``, ``wireless.h`` and ``cryptography.h`` into ``$CEDEV/include``.
-- Copy the entire ``lwip`` folder into ``$CEDEV/include``.
-- Copy ``lwip.lib`` into ``$CEDEV/lib/libload``.
-
-Once that is done, you can reference the lwIP-CE headers in code as you would any other LibLoad or C standard header. Some examples:
-
-.. code-block:: c
-
-    #include <lwip.h>                   // for lwip main API
-    #include <cryptography.h>           // for cryptography batch-include
-    #include <parsers.h>                // for parsers batch-include
-    #include <lwip/core/altcp.h>        // for ALTCP lwIP core
-    #include <lwip/parsers/json.h>      // for JSON parser
-    #include <lwip/wireless/wifi.h>     // for Wi-Fi bridge control
-    #include <lwip/cryptography/hash.h> // for hash API
-
-Initialize the Dylib
-~~~~~~~~~~~~~~~~~~~~~
-
-``lwip_start()`` must be the first lwIP-CE call in your program. It first patches the lwIP-CE
-LibLoad function table to call into the lwIP application and then initializes the stack's
-memory subsystem and timers. The RNG starts on its first use. It does not bring up the USB Ethernet interface; use ``lwip_network_up()`` for that.
-
-.. code-block:: c
-
-   #include <lwip.h>
-
-   int main(void)
-   {
-       if (!lwip_start()) {
-           /* lwip_get_start_errstring() returns a human-readable reason */
-           return 1;
-       }
-
-       /* crypto and parser APIs are available here */
-
-       /* if you also need networking: */
-       if (!lwip_network_up()) {
-           return 1;
-       }
-
-       while (1) {
-           lwip_service_events();
-           /* app work */
-       }
-   }
-
-``lwip_start()`` returns ``true`` on success and ``false`` on failure.
-``lwip_get_start_errstring()`` returns a human-readable string describing the
-failure. ``lwip_get_start_errno()`` returns a numeric code.
-
-If ``lwip_start()`` is skipped, all exports resolve to no-ops that clear all
-registers. The same happens on a version mismatch between the LibLoad stub
-and the resident app. See :doc:`technical-details` for details on the
-LibLoad bootstrap.
-
-For cryptography or parser-only programs (no networking), ``lwip_start()`` is sufficient —
-``lwip_network_up()`` is not needed. See :doc:`using-cryptography` for
-the cryptography API and :doc:`parsing` for the parser API.
-
-Call ``lwip_stop()`` before your program exits. It closes open connections and
-takes the calculator out of USB network mode. A program that exits without it
-leaves the calculator in that mode, and a connected PC cannot reach the
-calculator over the TI link until the cable is unplugged and plugged back in.
-
-``lwip_service_events()`` must be called regularly from your main loop while
-networking is active (again, not needed for cryptography or parser-only code). Incoming packets, TCP timers, and connection state changes are all processed when this function runs. If it is not called often enough or too often, connections will stall or time out, or timing race conditions may occur. Once per tick is reasonable for most use cases.
-
-Installing & Using lwIP-CE Application (as End User)
------------------------------------------------------
-
-Simple Method - Flashing
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-Installing lwIP-CE from the Browser
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-This installs the newest lwIP-CE release straight from this page. It needs
-WebUSB, which Chrome, Edge and Opera have on desktop. The page sends every
-calculator file in the release, the root certificate store included, then
-starts ``prgmINSTALL`` on the calculator.
-
-Before you start:
-
-- Plug the calculator into this computer with its stock USB cable and leave it
-  on the home screen.
+- Plug the calculator into this computer with its USB cable and leave it on the home screen.
 - Quit TI Connect CE and anything else that talks to the calculator. Only one
   program can hold the USB link.
 - On Windows, the browser can only open the calculator through the WinUSB
@@ -162,6 +24,10 @@ Before you start:
   GarbageCollect before installing the update. If the installed version is
   current or newer, or its version cannot be read, the tool stops without
   changing it.
+
+.. raw:: html
+
+  </details>
 
 Press **Install** and pick the calculator. The page may reload once on your
 first visit; this is expected.
@@ -194,10 +60,11 @@ libraries behind TiLP, built for the browser as in Adrien Bertrand's
 GNU GPL v2; the build used here comes from that repository and from
 ``tools/web-installer/`` in this one.
 
+
 .. _flash-bridge:
 
 Flashing the Wi-Fi Bridge
-^^^^^^^^^^^^^^^^^^^^^^^^^
+--------------------------
 
 Flash a release of the Wi-Fi bridge firmware from the browser. This needs
 Web Serial, which Chrome, Edge and Opera have on desktop. The list shows every
@@ -210,7 +77,6 @@ Flashing replaces everything on the board, saved networks included.
 
 .. raw:: html
 
-   <link rel="stylesheet" href="_static/tools.css">
    <div id="flasher" class="tool">
      <div class="tool-fields">
        <label>Release<select id="fw-release"></select></label>
@@ -236,7 +102,7 @@ If flashing fails at 921600 baud, try a lower rate. To flash from the command
 line instead, see :doc:`using-wifi`.
 
 Setting Up Wi-Fi from the Browser
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The bridge can also be given its networks from here, so they do not have to be
 typed on the calculator. This needs bridge firmware 1.0.0 or newer. Plug the
@@ -288,8 +154,26 @@ the bridge got on.
    </div>
    <script type="module" src="_static/flasher.js"></script>
 
+
 Manual Installation
-~~~~~~~~~~~~~~~~~~~
+-------------------
+
+Download ``lwip.zip`` from the `latest release
+<https://github.com/cagscalclabs/lwip-ce/releases/latest>`_ and unpack it.
+These are the files that go on the calculator; the rest of the release is for
+developers (see :doc:`developing`):
+
+.. code-block:: text
+
+   lwip/
+   ├── lwip.8xv                  # LibLoad stub that programs load lwIP-CE through
+   ├── lwIPCERT.8xv              # root certificate store, needed for TLS
+   ├── TRUSTSTORE.txt            # when the bundled certificate store was made
+   ├── appinst/
+   │   ├── lwIPINST.8xp          # installer program (prgmINSTALL, run once)
+   │   └── LWIP.0.8xv ... LWIP.N.8xv  # the Application, split into AppVars
+   ├── tools/                    # host tools, e.g. the ACM bridge (see below)
+   └── lwip.h, lwip/, ...        # developer files: headers, lwip.lib, examples
 
 ``appinst/`` contains the lwIP-CE installer: a set of AppVars and the installer program. Send the entire contents of that directory and ``lwip.8xv`` to your TI-84+ CE, then run ``prgmINSTALL`` (the file ``lwIPINST.8xp``). This installs lwIP-CE as a TI Flash Application.
 
@@ -298,6 +182,10 @@ For TLS (HTTPS and other secure connections), also send ``lwIPCERT.8xv``, the ro
 .. note::
 
     The installer cannot overwrite an Application that already exists. To update, delete the old Application first, then run ``GarbageCollect`` if the calculator asks for it, before installing the new version.
+
+
+Using lwIP-CE Application (as End User)
+----------------------------------------
 
 Programs that only use the cryptography or parser APIs need nothing else. Programs that use the network need one of these connections:
 

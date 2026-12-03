@@ -20,7 +20,7 @@ Most callers should use the :doc:`key API <../using-cryptography>` in
      - RSA-1024/2048 with OAEP encryption and PSS signature verification.
    * - :doc:`x25519.h <crypto/ecc>`
      - X25519 Diffie-Hellman key exchange over Curve25519.
-   * - :doc:`x509.h / truststore.h / keyobject.h / pkcs8.h <crypto/pki>`
+   * - :doc:`x509.h / truststore.h / keyobject.h / pkcs8.h <../using-cryptography>`
      - X.509 certificate parsing, CA trust store, and PEM key import.
    * - :doc:`asn1.h <crypto/asn1>`
      - Forward-only DER cursor and TLV parser.
@@ -33,6 +33,5 @@ Most callers should use the :doc:`key API <../using-cryptography>` in
    crypto/aes
    crypto/rsa
    crypto/ecc
-   crypto/pki
    crypto/asn1
    crypto/encoding

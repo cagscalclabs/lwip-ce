@@ -1,5 +1,5 @@
-Compression
-===========
+API Guide: Compression
+======================
 
 ``lwip/parsers/lzss.h`` provides LZSS compression for data your program wants
 to store or send in less space. Typical uses are caching downloaded pages or

@@ -1,5 +1,5 @@
-Using Cryptography
-==================
+API Guide: Cryptography
+========================
 
 lwIP-CE exposes a set of cryptographic primitives independently of the network
 stack. This section will go over the modules of the cryptography API, and end with some use-case examples.

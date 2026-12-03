@@ -21,16 +21,14 @@ under ``lwip/core/`` and ``lwip/cryptography/``.
      - Root-level stack globbing header file and socket API for
        applications that want a simpler
        path than working directly at PCB level.
-   * - :doc:`cryptography.h <cryptography>`
+   * - :doc:`cryptography.h <crypto>`
      - Root-level cryptography globbing header file.
    * - :doc:`lwip/core/ <core>`
      - Lower-level ``lwip/core/*.h`` includes, curated and modified to match
        what is actually available in this implementation.
-   * - :doc:`lwip/cryptography/ <cryptography>`
-     - Lower-level primitives that can be used
-       outside the network stack.
-   * - :doc:`lwip/cryptography/ (detailed) <crypto>`
-     - Per-header API reference for the cryptography primitives.
+   * - :doc:`lwip/cryptography/ <crypto>`
+     - Lower-level primitives that can be used outside the network stack,
+       with a per-header reference.
    * - :doc:`parsers.h <parsers>`
      - Root-level parsers umbrella header.
    * - :doc:`lwip/parsers/ <parsers>`
@@ -42,14 +40,13 @@ under ``lwip/core/`` and ``lwip/cryptography/``.
      - Control of the lwIP-CE Wi-Fi bridge: state, scanning, saved networks,
        change events.
 
-For stack usage and a full socket example, start with :doc:`../getting-started`.
+For stack usage and a full socket example, start with :doc:`../developing`.
 
 .. toctree::
    :hidden:
 
    lwip
    core
-   cryptography
    crypto
    parsers
    wireless

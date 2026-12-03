@@ -1,5 +1,5 @@
-Using the Network
-=================
+API Guide: Networking
+======================
 
 This page covers everything you need after ``lwip_start()`` to open
 connections, serve requests, and diagnose network problems.
@@ -12,7 +12,7 @@ is up:
    if (!lwip_start())   return 1;
    if (!lwip_network_up()) return 1;
 
-See :doc:`getting-started` for the full setup sequence including the
+See :doc:`developing` for the full setup sequence including the
 required ``BSSHEAP_LOW`` makefile setting.
 
 .. note::
@@ -233,6 +233,67 @@ AEAD choices. Run ``tools/helpers/lwip-cert-converter --help`` for dependency de
    :param identity_len: Length of ``identity`` in bytes, 1 to ``TLS_PSK_IDENTITY_MAX_LEN`` (256).
    :returns: ``LWIP_OK`` on success, ``LWIP_ERR_STATE`` if socket status not INIT, ``LWIP_ERR_ARG`` if ``socket`` or ``psk`` are NULL, ``identity`` is NULL or ``identity_len`` is out of range.
    :note: If an identity and a certificate are both configured, Certificate mode takes precedence. The first ``lwip_socket_connect`` or ``lwip_socket_listen`` locks the configuration. PSK identity must be non-empty and <= TLS_PSK_IDENTITY_MAX_LEN. If multiple identities set, Certificate modes take precedence.
+
+Connecting Through an HTTP Proxy
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+*Since v3.3.1.* A TLS client socket can reach its server through an HTTP proxy,
+for networks that only allow outbound connections that way. The socket
+connects to the proxy and asks it to open a tunnel to the server with an HTTP
+``CONNECT`` request; TLS then runs end to end inside the tunnel. This is built
+on lwIP's ``altcp_proxyconnect`` layer, which lwIP-CE extends to send the
+target by host name and to authenticate with Basic credentials.
+
+.. c:function:: lwip_error_t lwip_socket_set_proxy(struct lwip_socket *socket, const char *host, uint16_t port, const char *user, const char *pass)
+
+   Route the next ``lwip_socket_connect()`` through an HTTP proxy. Call it
+   after ``lwip_socket_create()`` and before ``lwip_socket_connect()``.
+
+   :param socket: An ``LWIP_SOCKET_ALTCP_TLS`` socket in the INIT state.
+   :param host: Proxy host name or IP address literal, under 128 characters.
+   :param port: Proxy port, non-zero.
+   :param user: Optional user name. ``NULL`` or ``""`` sends no
+      ``Proxy-Authorization`` header.
+   :param pass: Optional password, sent with ``user`` as Basic credentials.
+      ``user:pass`` may be at most 64 characters.
+   :returns: ``LWIP_OK`` on success; ``LWIP_ERR_ARG`` if the socket is not
+      ``ALTCP_TLS``, ``host`` is missing or too long, ``port`` is 0, or the
+      credentials are too long; ``LWIP_ERR_STATE`` if the socket is no longer
+      in INIT; ``LWIP_ERR_MEM`` if the proxy settings cannot be allocated.
+   :note: All strings are copied, so the buffers need not outlive the call.
+
+How a proxied connection behaves:
+
+- **Name resolution.** The calculator resolves only the proxy's host name. The
+  server's name from ``lwip_socket_connect()`` goes to the proxy in the
+  ``CONNECT`` request, and the proxy resolves it.
+- **TLS.** SNI and certificate validation use the server's name, not the
+  proxy's. The proxy forwards ciphertext and cannot read or change the
+  session.
+- **Proxy refusal.** Any reply other than ``2xx`` (for example ``403`` or
+  ``407 Proxy Authentication Required``) fails the connection.
+- **Revocation checks.** When *Revocation checking* is on, the OCSP lookups
+  made for this connection go through the same proxy, as plain-HTTP requests
+  for the responder's URL, instead of straight to the responder.
+- **Credentials.** The ``CONNECT`` request is sent before TLS starts, so the
+  proxy credentials cross the network in Basic form (base64, not encrypted).
+  Use them only on networks you trust.
+
+Only ``LWIP_SOCKET_ALTCP_TLS`` sockets can use a proxy. For plain HTTP through
+a proxy, open an ordinary TCP socket to the proxy and send the request with the
+full URL (``GET http://host/path HTTP/1.1``); no tunnel is needed.
+
+.. code-block:: c
+
+   struct lwip_socket *s = lwip_socket_create(
+       LWIP_SOCKET_ALTCP_TLS, LWIP_NETIF_EXT, NULL, 30000);
+   if (!s)
+       return 1;
+   if (lwip_socket_set_proxy(s, "proxy.example.net", 3128, "alice", "secret") != LWIP_OK ||
+       lwip_socket_connect(s, "example.com", 443) != LWIP_OK) {
+       lwip_socket_destroy(s);
+       return 1;
+   }
 
 Using Websockets
 ------------------
