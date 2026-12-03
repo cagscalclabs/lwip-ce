@@ -2,7 +2,10 @@
  * OpenSSL ignores record_size_limit (RFC 8449), so s_server -WWW sends
  * full-size records, which every TLS 1.3 client has to accept. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#include <lwip/sntp_time.h>
 
 #include "net.h"
 
@@ -63,6 +66,14 @@ int main(void)
     for (uint8_t i = 0; i < 32; i++) psk[i] = pattern(i);
     if (net_begin("records"))
     {
+        char runner_time[16] = {0};
+        bool time_ok = host_call("time", runner_time, sizeof(runner_time), 5000) &&
+                       strtoul(runner_time, NULL, 10) != 0;
+        if (time_ok)
+            lwip_sntp_set_time(strtoul(runner_time, NULL, 10));
+        if (!check("runner time installed", time_ok && lwip_sntp_time_was_set()))
+            return net_end();
+
         test_psk_bulk("psk-server gcm x25519 www", "128 KiB over TLS in 16 KiB records (GCM)");
         test_psk_bulk("psk-server ccm x25519 www", "128 KiB over TLS in 16 KiB records (CCM)");
     }
