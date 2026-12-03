@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <lwip/sntp_time.h>
+#include <lwip/core/sntp_time.h>
 
 #include "net.h"
 
