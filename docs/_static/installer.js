@@ -98,7 +98,9 @@ async function loadModule() {
 }
 
 async function send(file, sent, total) {
-  const response = await fetch(new URL(`release/${file.file}`, base));
+  const url = new URL(`release/${file.file}`, base);
+  url.searchParams.set("v", manifest.digest ?? manifest.tag);
+  const response = await fetch(url);
   if (!response.ok) throw new Error(`Could not download ${file.file} (HTTP ${response.status}).`);
   const path = `/${file.file.split("/").pop()}`;
   module.FS.writeFile(path, new Uint8Array(await response.arrayBuffer()));
@@ -200,7 +202,7 @@ async function start() {
     say("This browser has no WebUSB. Use Chrome, Edge or Opera on desktop.", "error");
     return;
   }
-  manifest = await fetch(new URL("release/manifest.json", base))
+  manifest = await fetch(new URL("release/manifest.json", base), { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null);
   if (!manifest) {

@@ -19,6 +19,7 @@ Programs are listed last so every AppVar is on the calculator before the
 installer runs. Set GITHUB_TOKEN to avoid the anonymous API rate limit.
 """
 import io
+import hashlib
 import json
 import os
 import re
@@ -79,7 +80,8 @@ def main():
     repo = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("GITHUB_REPOSITORY", "cagscalclabs/lwip-ce")
     release = newest_release(repo)
     asset = next(a for a in release["assets"] if a["name"] == ASSET)
-    archive = zipfile.ZipFile(io.BytesIO(get(asset["url"], "application/octet-stream")))
+    archive_data = get(asset["url"], "application/octet-stream")
+    archive = zipfile.ZipFile(io.BytesIO(archive_data))
 
     shutil.rmtree(out, ignore_errors=True)
     (out / "files").mkdir(parents=True)
@@ -101,7 +103,13 @@ def main():
         sys.exit(f"{ASSET} in {release['tag_name']} holds no installer program")
 
     files.sort(key=lambda f: (f["type"] in PROGRAM_TYPES, f["name"]))
-    manifest = {"tag": release["tag_name"], "url": release["html_url"], "files": files, "run": run}
+    manifest = {
+        "tag": release["tag_name"],
+        "url": release["html_url"],
+        "digest": hashlib.sha256(archive_data).hexdigest(),
+        "files": files,
+        "run": run,
+    }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     print(f"{release['tag_name']}: {len(files)} files, runs prgm{run['name']}")
 
