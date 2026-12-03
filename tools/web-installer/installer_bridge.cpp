@@ -263,11 +263,27 @@ int lw_delete_installed_app(void)
     return err;
 }
 
+// Runs GarbageCollect from the home screen and waits for it to finish.
+// The token key only pastes the command, so press Enter to run it and 2 to
+// answer Yes at the "Garbage Collect?" prompt. The calculator does not answer
+// the link while collecting, so poll until it is ready again.
 EMSCRIPTEN_KEEPALIVE
 int lw_garbage_collect(void)
 {
+    static const uint16_t keys[] = { KEY83P_Clear, KEY83P_GarbageC, KEY83P_Enter };
     int err = wait_ready();
-    if (!err) err = ticalcs_calc_send_key(calc, KEY83P_GarbageC);
+    for (size_t i = 0; !err && i < sizeof(keys) / sizeof(keys[0]); i++)
+        err = ticalcs_calc_send_key(calc, keys[i]);
+    if (err) return err;
+    emscripten_sleep(1000);          // let the prompt appear
+    err = ticalcs_calc_send_key(calc, KEY83P_2);
+    if (err) return err;
+    emscripten_sleep(1500);          // collection has started
+    for (int waited = 0; waited < 120000; waited += 500) {
+        err = ticalcs_calc_isready(calc);
+        if (!err || !retryable(err)) return err;
+        emscripten_sleep(500);
+    }
     return err;
 }
 
