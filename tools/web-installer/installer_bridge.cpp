@@ -10,6 +10,7 @@
 // and may be called while another call is suspended.
 #include <emscripten.h>
 #include <glib.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -17,6 +18,7 @@
 #include <ticalcs.h>
 #include <tifiles.h>
 #include <ticonv.h>
+#include "keys83p.h"
 
 namespace {
 CableHandle* cable = nullptr;
@@ -24,6 +26,12 @@ CalcHandle* calc = nullptr;
 CalcModel model = CALC_NONE;
 CalcUpdate update{};
 std::string info_json;
+std::string app_info_json;
+uint32_t installed_app_type = TI83p_APPL;
+std::string installed_app_name = "LWIP";
+
+constexpr size_t LWIP_VERSION_OFFSET = 0x1000;
+constexpr size_t LWIP_VERSION_MAX = 32;
 
 void noop_update(void) {}
 
@@ -66,6 +74,36 @@ void json_string(std::string& out, const char* s)
         if ((unsigned char)*s >= 0x20) out += *s;
     }
     out += '"';
+}
+
+VarEntry* find_lwip_app(GNode* node)
+{
+    for (GNode* current = node; current; current = current->next) {
+        auto* entry = static_cast<VarEntry*>(current->data);
+        if (entry && entry->type == TI83p_APPL && g_ascii_strcasecmp(entry->name, "LWIP") == 0) {
+            return entry;
+        }
+        if (VarEntry* found = find_lwip_app(current->children)) return found;
+    }
+    return nullptr;
+}
+
+bool valid_version(const char* version)
+{
+    if (!version || !*version) return false;
+    unsigned components = 0;
+    bool digit = false;
+    for (const char* p = version; *p; ++p) {
+        if (*p >= '0' && *p <= '9') {
+            digit = true;
+        } else if (*p == '.' && digit && components < 2) {
+            ++components;
+            digit = false;
+        } else {
+            return false;
+        }
+    }
+    return components == 2 && digit;
 }
 } // namespace
 
@@ -133,6 +171,90 @@ const char* lw_info_json(void)
     info_json += (infos.mask & INFOS_FLASH_FREE) ? std::to_string(infos.flash_free) : "null";
     info_json += '}';
     return info_json.c_str();
+}
+
+// Finds the installed lwIP Flash Application and reads the version string
+// embedded by the linker at offset 0x1000. A null version means the app is an
+// older build that predates the fixed version-string slot.
+EMSCRIPTEN_KEEPALIVE
+const char* lw_installed_app_info_json(void)
+{
+    GNode* vars = nullptr;
+    GNode* apps = nullptr;
+    int err = wait_ready();
+    if (!err) err = ticalcs_calc_get_dirlist(calc, &vars, &apps);
+    if (err) {
+        ticalcs_dirlist_destroy(&vars);
+        ticalcs_dirlist_destroy(&apps);
+        app_info_json = "{\"error\":" + std::to_string(err) + "}";
+        return app_info_json.c_str();
+    }
+
+    VarEntry* entry = find_lwip_app(vars);
+    if (!entry) entry = find_lwip_app(apps);
+    if (!entry) {
+        ticalcs_dirlist_destroy(&vars);
+        ticalcs_dirlist_destroy(&apps);
+        app_info_json = "{\"installed\":false,\"version\":null}";
+        return app_info_json.c_str();
+    }
+
+    VarRequest request{};
+    std::strncpy(request.name, entry->name, sizeof(request.name) - 1);
+    request.type = entry->type;
+    installed_app_type = entry->type;
+    installed_app_name = entry->name;
+    ticalcs_dirlist_destroy(&vars);
+    ticalcs_dirlist_destroy(&apps);
+
+    FlashContent* content = tifiles_content_create_flash(model);
+    if (!content) {
+        app_info_json = "{\"error\":-1}";
+        return app_info_json.c_str();
+    }
+    err = wait_ready();
+    if (!err) err = ticalcs_calc_recv_app(calc, content, &request);
+    if (err) {
+        tifiles_content_delete_flash(content);
+        app_info_json = "{\"error\":" + std::to_string(err) + "}";
+        return app_info_json.c_str();
+    }
+
+    const char* version = nullptr;
+    if (content->data_part && content->data_length > LWIP_VERSION_OFFSET) {
+        const size_t available = content->data_length - LWIP_VERSION_OFFSET;
+        const size_t limit = std::min(available, LWIP_VERSION_MAX);
+        const char* candidate = reinterpret_cast<const char*>(content->data_part + LWIP_VERSION_OFFSET);
+        const void* terminator = std::memchr(candidate, '\0', limit);
+        if (terminator && valid_version(candidate)) version = candidate;
+    }
+
+    app_info_json = "{\"installed\":true,\"version\":";
+    if (version) json_string(app_info_json, version);
+    else app_info_json += "null";
+    app_info_json += '}';
+    tifiles_content_delete_flash(content);
+    return app_info_json.c_str();
+}
+
+// Remove the old Flash Application before compacting flash storage.
+EMSCRIPTEN_KEEPALIVE
+int lw_delete_installed_app(void)
+{
+    VarRequest request{};
+    std::strncpy(request.name, installed_app_name.c_str(), sizeof(request.name) - 1);
+    request.type = installed_app_type;
+    int err = wait_ready();
+    if (!err) err = ticalcs_calc_del_var(calc, &request);
+    return err;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int lw_garbage_collect(void)
+{
+    int err = wait_ready();
+    if (!err) err = ticalcs_calc_send_key(calc, KEY83P_GarbageC);
+    return err;
 }
 
 // Sends one variable file from the module's filesystem. archive: 1 stores it

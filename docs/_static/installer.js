@@ -44,6 +44,20 @@ function osAtLeast(version, minimum) {
   return parts[0] !== minimum[0] ? parts[0] > minimum[0] : parts[1] >= minimum[1];
 }
 
+function compareVersions(left, right) {
+  const parse = (value) => {
+    const match = value.match(/^v?(\d+)\.(\d+)\.(\d+)$/);
+    if (!match) throw new Error(`Unrecognized lwIP-CE version: ${value}`);
+    return match.slice(1).map(Number);
+  };
+  const a = parse(left);
+  const b = parse(right);
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  }
+  return 0;
+}
+
 // The module's threads need SharedArrayBuffer, so the page must be cross-origin
 // isolated. coi-sw.js adds the headers for this page only; on the first visit
 // the page has to load once more under the worker.
@@ -118,8 +132,40 @@ async function install() {
   say("Connecting to the calculator…");
   await check("lw_open");
   try {
-    const info = JSON.parse((await call("lw_info_json", "string")) ?? "{}");
+    let info = JSON.parse((await call("lw_info_json", "string")) ?? "{}");
     note(`Connected: ${info.model ?? "TI-84 Plus CE"}, OS ${info.os || "unknown"}.`);
+
+    say("Checking the installed lwIP-CE version…");
+    const installed = JSON.parse((await call("lw_installed_app_info_json", "string")) ?? "{}");
+    if (installed.error) {
+      const error = module.ccall("lw_error", "string", ["number"], [installed.error]);
+      throw new Error(error ? `Could not check the installed lwIP-CE version: ${error}` :
+        `Could not check the installed lwIP-CE version (error ${installed.error}).`);
+    }
+    if (installed.installed && installed.version && compareVersions(manifest.tag, installed.version) <= 0) {
+      const message = "installed lwip-ce up to date, aborting";
+      say(message, "ok");
+      note(message);
+      return;
+    }
+
+    if (installed.installed) {
+      if (installed.version) {
+        note(`Installed lwIP-CE ${installed.version}; release ${manifest.tag} is newer.`);
+      } else {
+        note("The installed application has no readable version string; replacing it with this release.");
+      }
+      say("Deleting the older lwIP-CE Application…");
+      await check("lw_delete_installed_app");
+      note("Deleted the old lwIP-CE Application.");
+      say("Garbage collecting calculator flash…");
+      await check("lw_garbage_collect");
+      note("Garbage collection completed.");
+      info = JSON.parse((await call("lw_info_json", "string")) ?? "{}");
+    } else {
+      note("No lwIP-CE Application is installed.");
+    }
+
     const archive = manifest.files.filter((f) => f.archived).reduce((n, f) => n + f.size, 0);
     if (info.flash_free != null && info.flash_free < archive) {
       note(`Archive has ${kib(info.flash_free)} free and the files need about ${kib(archive)}. ` +

@@ -158,8 +158,9 @@ Before you start:
   driver. If the calculator does not show up in the list, switch its driver to
   WinUSB with `Zadig <https://zadig.akeo.ie/>`_. TI Connect CE does not work
   again until its driver is restored.
-- If lwIP-CE is already installed, delete the old Application first (see the
-  note below).
+- If an older lwIP-CE version is installed, the tool removes it and runs
+  GarbageCollect before installing the update. If the installed version is
+  current or newer, the tool stops without changing it.
 
 Press **Install** and pick the calculator. The page may reload once on your
 first visit; this is expected.
