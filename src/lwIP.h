@@ -53,8 +53,8 @@ extern "C" {
 /** lwIP-CE release version (distinct from the vendored upstream lwIP version). */
 #define LWIP_CE_VERSION_MAJOR 3
 #define LWIP_CE_VERSION_MINOR 3
-#define LWIP_CE_VERSION_PATCH 1
-#define LWIP_CE_VERSION_STRING "3.3.1"
+#define LWIP_CE_VERSION_PATCH 2
+#define LWIP_CE_VERSION_STRING "3.3.2"
 
     struct netif;
     struct tcp_pcb;
