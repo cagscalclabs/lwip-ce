@@ -41,6 +41,7 @@ html_theme_options = {
 }
 html_static_path = ["_static"]
 html_extra_path = [
+    "coi-sw.js",
     "tls-specifications.xml",
 ]
 html_css_files = [
