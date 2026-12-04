@@ -148,7 +148,7 @@ Algorithm support
 - **Key exchange:** X25519 (preferred, sent in ClientHello1) and
   secp256r1/P-256 (selected through HelloRetryRequest). P-384 ECDHE
   primitives are available, but the secp384r1 group (``0x0018``) is not
-  offered.
+  offered. As of v3.4.0 X25519MLKEM768 and SecP256r1MLKEM768 are also supported and offered if enabled.
 - **Server authentication:** RSA-PKCS#1 v1.5 and RSA-PSS-SHA256, ECDSA
   P-256/SHA-256, and ECDSA P-384/SHA-384 (``0x0503``). P-384 is advertised
   last, so it is the least-preferred signature scheme.
