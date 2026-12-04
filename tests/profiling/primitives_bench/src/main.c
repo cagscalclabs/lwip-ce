@@ -27,7 +27,7 @@
 #include <lwip/cryptography/x25519.h>
 #include <lwip/cryptography/sha3.h>
 #include <lwip/cryptography/mlkem.h>
-#include <lwip/cryptography/hybrid.h>
+#include "../../../../src/tls/includes/hybrid.h" /* not in the public headers */
 #include <lwip/cryptography/random.h>
 #include <lwip.h>
 

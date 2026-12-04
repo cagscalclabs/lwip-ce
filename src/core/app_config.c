@@ -36,6 +36,8 @@ enum lwip_cfg_setting_id {
     LWIP_CFG_ID_USERMEM_MAX_KB,
     LWIP_CFG_ID_LOG_ARCHIVE_KB,
     LWIP_CFG_ID_PQ_ENABLED,
+    LWIP_CFG_ID_MLKEM512_ENABLED,
+    LWIP_CFG_ID_MLKEM768_ENABLED,
 };
 
 static const uint8_t lwip_cfg_magic[4] = {'L', 'W', 'C', 'F'};
@@ -110,7 +112,7 @@ static void lwip_app_config_normalize(lwip_app_config_t *cfg)
                             LWIP_CFG_LOG_TLS);
 
     cfg->lwip_mem_cap = LWIP_CFG_MEM_CAP_DEF;
-    cfg->log_enabled = LWIP_CFG_LOG_ENABLED_DEF;
+    cfg->mlkem_groups &= (uint8_t)(LWIP_CFG_MLKEM512 | LWIP_CFG_MLKEM768);
     if (cfg->log_verbosity > LWIP_CFG_LOG_VERBOSITY_MAX)
         cfg->log_verbosity = LWIP_CFG_LOG_VERBOSITY_DEFAULT;
     cfg->dst_enabled = cfg->dst_enabled ? 1u : 0u;
@@ -152,7 +154,6 @@ void lwip_app_config_defaults(lwip_app_config_t *cfg)
     memset(cfg, 0, sizeof(*cfg));
     cfg->lwip_mem_cap = LWIP_CFG_MEM_CAP_DEF;
     cfg->flags = 0;
-    cfg->log_enabled = LWIP_CFG_LOG_ENABLED_DEF;
     cfg->tz_offset_minutes = 0;
     cfg->dst_enabled = 0;
     cfg->log_verbosity = LWIP_CFG_LOG_VERBOSITY_DEFAULT;
@@ -169,6 +170,7 @@ void lwip_app_config_defaults(lwip_app_config_t *cfg)
     cfg->usermem_enabled = 0;
     cfg->usermem_max_kb = LWIP_CFG_USERMEM_KB_DEFAULT;
     cfg->pq_enabled = 0;
+    cfg->mlkem_groups = 0;
 }
 
 static bool parse_serialized_config(lwip_app_config_t *cfg,
@@ -278,6 +280,18 @@ static bool parse_serialized_config(lwip_app_config_t *cfg,
         case LWIP_CFG_ID_PQ_ENABLED:
             if (length != 1u) return false;
             cfg->pq_enabled = data[pos];
+            break;
+        case LWIP_CFG_ID_MLKEM512_ENABLED:
+            if (length != 1u) return false;
+            cfg->mlkem_groups = data[pos]
+                ? (uint8_t)(cfg->mlkem_groups | LWIP_CFG_MLKEM512)
+                : (uint8_t)(cfg->mlkem_groups & ~LWIP_CFG_MLKEM512);
+            break;
+        case LWIP_CFG_ID_MLKEM768_ENABLED:
+            if (length != 1u) return false;
+            cfg->mlkem_groups = data[pos]
+                ? (uint8_t)(cfg->mlkem_groups | LWIP_CFG_MLKEM768)
+                : (uint8_t)(cfg->mlkem_groups & ~LWIP_CFG_MLKEM768);
             break;
         default:
             /* Forward-compatible setting: retain framing, ignore value. */
@@ -399,6 +413,7 @@ bool lwip_app_config_save(const lwip_app_config_t *cfg)
     lwip_app_config_t *normalized = &g_cfg_io.normalized;
     uint8_t scalar[2];
     uint8_t legacy_slots;
+    uint8_t mlkem512, mlkem768;
     uint8_t h;
     size_t hostname_len = 0;
     size_t used = LWIP_CFG_HEADER_SIZE;
@@ -411,6 +426,8 @@ bool lwip_app_config_save(const lwip_app_config_t *cfg)
     memset(serialized, 0, serialized_cap);
     *normalized = *cfg;
     lwip_app_config_normalize(normalized);
+    mlkem512 = (normalized->mlkem_groups & LWIP_CFG_MLKEM512) ? 1u : 0u;
+    mlkem768 = (normalized->mlkem_groups & LWIP_CFG_MLKEM768) ? 1u : 0u;
     while (hostname_len < LWIP_CFG_HOSTNAME_MAX - 1u &&
            normalized->hostname[hostname_len] != '\0')
     {
@@ -466,7 +483,11 @@ bool lwip_app_config_save(const lwip_app_config_t *cfg)
         !append_setting(serialized, serialized_cap, &used,
                         LWIP_CFG_ID_LOG_ARCHIVE_KB, &normalized->log_archive_kb, 1u) ||
         !append_setting(serialized, serialized_cap, &used,
-                        LWIP_CFG_ID_PQ_ENABLED, &normalized->pq_enabled, 1u))
+                        LWIP_CFG_ID_PQ_ENABLED, &normalized->pq_enabled, 1u) ||
+        !append_setting(serialized, serialized_cap, &used,
+                        LWIP_CFG_ID_MLKEM512_ENABLED, &mlkem512, 1u) ||
+        !append_setting(serialized, serialized_cap, &used,
+                        LWIP_CFG_ID_MLKEM768_ENABLED, &mlkem768, 1u))
         return false;
 
     write_u16_le(serialized + 6, (uint16_t)(used - LWIP_CFG_HEADER_SIZE));

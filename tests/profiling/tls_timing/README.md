@@ -37,9 +37,14 @@ Current primitives, in run order (the name is the capture label):
 - `HYB-FIN`: `tls_x25519mlkem768_client_finish` (decaps + X25519 + combine),
   with the same ciphertext classes and a fixed X25519 half
 - `SHA3-256`: SHA3-256 over 272 bytes (two rate blocks)
+- `MLKEM512-D`: ML-KEM-512 decapsulation, with the same four ciphertext
+  classes as `MLKEM768-D`. It is also the cost of the standalone MLKEM512 TLS
+  group's client finish (a length check, then this decapsulation); the
+  standalone MLKEM768 group's finish is `MLKEM768-D`.
 
-The post-quantum rows are appended after `P384-SG`, so reports captured
-before they existed (14 primitives) are a prefix of current ones (17).
+The post-quantum rows are appended after `P384-SG`, and `MLKEM512-D` after
+`SHA3-256`, so reports captured before they existed (14 or 17 primitives) are
+a prefix of current ones (18).
 `tools/summarize_timing_stats.py` accepts both and summarizes each primitive
 over the profiles that measured it.
 

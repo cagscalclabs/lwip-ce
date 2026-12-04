@@ -159,7 +159,11 @@ int altcp_tls_configure_alpn_protocols(struct altcp_tls_config *conf, const char
  * able to weaken the key exchange the user chose. When on, the client sends
  * an X25519MLKEM768 share first (ML-KEM-768 keygen, ~1.6 s, about 2.4 KB of
  * heap per handshake, needs a 192-bit-strength RNG) and falls back to a
- * classical group if the server asks; a server prefers a hybrid share. */
+ * classical group if the server asks; a server prefers a hybrid share.
+ * The standalone (non-hybrid) MLKEM768 / MLKEM512 groups (draft-ietf-tls-
+ * mlkem) are likewise controlled only by the user's per-group settings, off
+ * by default: when on, a client advertises the group and a server accepts
+ * it; hybrid groups are always preferred over them. */
 
 /** @ingroup altcp_tls
  * Free an ALTCP_TLS configuration handle

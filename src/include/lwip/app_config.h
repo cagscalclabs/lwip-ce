@@ -51,6 +51,10 @@
 #define LWIP_CFG_FULL_CHAIN_VERIFY    (1u << 5)
 #define LWIP_CFG_LOG_TLS              (1u << 7) /* legacy config bit */
 
+/* lwip_app_config_t.mlkem_groups bits. */
+#define LWIP_CFG_MLKEM512             (1u << 0)
+#define LWIP_CFG_MLKEM768             (1u << 1)
+
 /* Legacy runtime fields retained for source compatibility. They are no longer
  * serialized into the settings AppVar. */
 #define LWIP_TLS_FLOOR_BYTES        (24u * 1024u)
@@ -79,7 +83,15 @@
 typedef struct lwip_app_config {
     uint16_t lwip_mem_cap;
     uint8_t flags;
-    uint8_t log_enabled;     /* vestigial; do not use */
+    /* Standalone (non-hybrid) ML-KEM TLS groups, draft-ietf-tls-mlkem:
+     * LWIP_CFG_MLKEM512 | LWIP_CFG_MLKEM768, off (0) by default. They have
+     * no classical component, so each is opt-in. Shares the RAM byte of the
+     * vestigial log_enabled field, which nothing reads, so the struct (and
+     * every RAM copy of it) keeps its size; persisted as two settings. */
+    union {
+        uint8_t log_enabled;     /* vestigial alias; do not use */
+        uint8_t mlkem_groups;
+    };
     int16_t tz_offset_minutes;
     uint8_t dst_enabled;
     uint8_t log_verbosity;   /* lwip_log_verbosity_t: ERROR|WARNING|INFO|DEBUG */

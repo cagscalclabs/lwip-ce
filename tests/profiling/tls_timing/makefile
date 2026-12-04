@@ -17,10 +17,14 @@ COMPRESSED = NO
 # no way to send a keypress) -- without it, the test hangs forever on
 # os_GetKey() after the first primitive (BYTES) and CI sees only that one
 # result. Omit this define for interactive/manual runs on real hardware.
-CFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN
-CXXFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN
+CFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN -DTLS_HYBRID_GROUP_API
+CXXFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN -DTLS_HYBRID_GROUP_API
 
 SOURCES = src/main.c
+
+# The per-group hybrid key-share functions are not exported by the dylib:
+# build hybrid.c in (its ML-KEM, X25519 and P-256 calls resolve to lwip.lib).
+EXTRA_C_SOURCES = ../../../src/tls/core/hybrid.c
 
 # ----------------------------
 
