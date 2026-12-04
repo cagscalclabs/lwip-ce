@@ -18,11 +18,9 @@
 
 #define TLS_HKDF_LABEL_SCRATCH_SIZE 520u
 
-/* Shared RSA/HKDF member of the linker-enforced BSS crypto overlay. This is
- * not persistent and must not be used concurrently with powmod. HKDF key
- * derivation and RSA modexp are not live at the same time in the TLS flow, so
- * using it here keeps the 512-byte HkdfLabel builder off the eZ80 stack. */
-extern uint8_t __tls_scratch[TLS_HKDF_LABEL_SCRATCH_SIZE];
+/* The HkdfLabel builder (at most 2 + 1 + 255 + 1 + 255 = 514 bytes) is a
+ * per-call heap buffer sized to the label being built, which keeps it off
+ * the eZ80 stack and out of BSS. */
 
 /**
  * @brief Get hash output length for algorithm
@@ -243,7 +241,7 @@ bool tls_hkdf_expand_label(
     uint8_t *out,
     size_t out_len
 ) {
-    uint8_t *hkdf_label = __tls_scratch;  /* shared HkdfLabel builder */
+    uint8_t *hkdf_label;
     size_t offset = 0;
     const char *tls13_prefix = "tls13 ";
     size_t prefix_len = 6;
@@ -272,6 +270,12 @@ bool tls_hkdf_expand_label(
     needed = 2u + 1u + full_label_len + 1u + context_len;
     if (needed > TLS_HKDF_LABEL_SCRATCH_SIZE) {
         ERROR_CODE(LWIP_E027E, needed > 0xFFFF ? 0xFFFF : needed);
+        return false;
+    }
+
+    hkdf_label = tls_scratch_alloc(needed);
+    if (!hkdf_label) {
+        ERROR(LWIP_E031C);
         return false;
     }
 
@@ -311,7 +315,7 @@ bool tls_hkdf_expand_label(
         out,
         out_len
     );
-    tls_secure_memzero(hkdf_label, offset);
+    tls_scratch_free(hkdf_label, needed);
     return ok;
 }
 

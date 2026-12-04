@@ -87,32 +87,38 @@
 ; This buffer is one member of the linker-enforced crypto scratch overlay.
 ; P-256, RSA/HKDF, and X25519 are mutually exclusive at runtime.
 ; ===========================================================================
-.include "scratch.inc"
+; Base of the heap workspace for the call in progress (ecc_ws.c).
+extern _tls_ecc_ws
 globl __p256_scratch_start
 globl __p256_scratch_end
+; Heap workspace layout (offsets from (_tls_ecc_ws), see ecc_ws.c).
+.equ __p256_f               , 0    ; f[0..13] field temporaries
+.equ __p256_r0              , __p256_f + 448    ; ECDH: table 3Q; verify: wNAF codes
+.equ __p256_r1              , __p256_r0 + 96    ; ECDH: table 5Q; verify: wNAF work
+.equ __p256_saved0          , __p256_r1 + 96    ; point-op input P (fixed)
+.equ __p256_saved1          , __p256_saved0 + 96    ; point-op input Q (fixed)
+.equ __p256_rt              , __p256_saved1 + 96    ; point-op result temp
+.equ __p256_add_result      , __p256_rt + 96    ; verify: 3Q   (add_result, double_result,
+.equ __p256_double_result   , __p256_add_result + 96    ; verify: 5Q    pa must stay contiguous)
+.equ __p256_pa              , __p256_double_result + 96    ; verify: 7Q
+.equ __p256_batch_z         , __p256_pa + 96    ; ECDH: original Z of 3Q..15Q
+.equ __p256_pq              , __p256_batch_z + 7*32    ; imported peer / public point
+.equ __p256_k               , __p256_pq + 96    ; sign: nonce k (BE); verify: u1 (LE)
+.equ __p256_x               , __p256_k + 32    ; sign: x(R) (BE);   verify: u2 (LE)
+.equ WC_ZERO                 , __p256_x + 32    ; copy of zero (never written)
+.equ WC_ONE                  , WC_ZERO + 32    ; copy of __p256_ONE
+.equ WC_P_R                  , WC_ONE + 32    ; copy of __p256_P_R
+.equ WC_P_R2                 , WC_P_R + 32    ; copy of __p256_P_R2
+.equ WC_N_R2                 , WC_P_R2 + 32    ; copy of __p256_N_R2
+.equ WC_P_B_R                , WC_N_R2 + 32    ; copy of __p256_P_B_R
+.equ __p256_WS_LEN          , WC_P_B_R + 32
+
     .section .crypto_scratch.p256,"aw",@nobits
 __p256_scratch_start:
-; --- p256_mul_p / p256_sq_p working set.  The index displacements are
-; computed by the assembler from these labels (it rejects any that leave
-; -128..127), but they only fit for this order: u | acopy | bcopy | acc. ---
-mm_u:                   .space 64       ; column low bytes: q[0..31] || t[0..31]
-mm_acopy:               .space 32       ; copy of a
-mm_bcopy:               .space 32       ; copy of b
+mm_u:                   .space 64        ; column low bytes: q[0..31] || t[0..31]
+mm_acopy:               .space 32        ; copy of a
+mm_bcopy:               .space 32        ; copy of b
 mm_acc2:                .space 4        ; shift cell: bytes 0-2 written, byte 3 always 0
-__p256_f:               .space 448      ; f[0..13] field temporaries
-__p256_r0:              .space 96       ; ECDH: table 3Q; verify: wNAF codes
-__p256_r1:              .space 96       ; ECDH: table 5Q; verify: wNAF work
-__p256_saved0:          .space 96       ; point-op input P (fixed)
-__p256_saved1:          .space 96       ; point-op input Q (fixed)
-__p256_rt:              .space 96       ; point-op result temp
-__p256_add_result:      .space 96       ; verify: 3Q   (add_result, double_result,
-__p256_double_result:   .space 96       ; verify: 5Q    pa must stay contiguous)
-__p256_pa:              .space 96       ; verify: 7Q
-__p256_batch_z:         .space 7*32     ; ECDH: original Z of 3Q..15Q
-__p256_pq:              .space 96       ; imported peer / public point
-__p256_k:               .space 32       ; sign: nonce k (BE); verify: u1 (LE)
-__p256_x:               .space 32       ; sign: x(R) (BE);   verify: u2 (LE)
-; --- routine state (24-bit pointers unless noted) ---
 mm_mod:                 .space 3        ; modulus pointer (field context)
 mm_n0:                  .space 1        ; -m^-1 mod 256  (field context)
 mm_out:                 .space 3
@@ -140,7 +146,7 @@ sm_bit:                 .space 1
 sm_prev:                .space 1
 sm_cnt:                 .space 1
 sm_pt:                  .space 3        ; co-Z ladder: input point
-sm_kp:                  .space 32       ; ECDH: k' = k or n - k (LE), recoded
+sm_kp:                  .space 32        ; ECDH: k' = k or n - k (LE), recoded
 sm_e0:                  .space 1        ; masks: k == 0, 1, n-1, n-2
 sm_e1:                  .space 1
 sm_em1:                 .space 1
@@ -157,8 +163,7 @@ hm_key:                 .space 3
 hm_msg:                 .space 3
 hm_len:                 .space 1
 dk_hash:                .space 3
-dk_priv:                .space 3
-; --- variable-time verify engine (public data only) ---
+dk_priv:                .space 3        ; --- variable-time verify engine (public data only) ---
 vs_i:                   .space 3        ; bit position 256..0 / wNAF index 0..256
 vs_inf:                 .space 1        ; 1 = accumulator (saved0) is O
 vs_gpend:               .space 1        ; 1 = a u1 window is pending
@@ -197,7 +202,7 @@ __p256_scratch_end:
 .equ PQX,  __p256_pq + 0
 .equ PQY,  __p256_pq + 32
 .equ PQZ,  __p256_pq + 64
-.equ PZERO, __p256_INF                  ; 32 zero bytes
+.equ PZERO, WC_ZERO                    ; 32 zero bytes (workspace, never written)
 ; RFC 6979 working state.
 ; DK_CTX/DK_PAD/DK_INNER/DK_RFC/DK_H1 are only live inside p256_det_k and
 ; p256_det_k_continue, both of which complete before the ladder runs, so they
@@ -220,35 +225,41 @@ __p256_scratch_end:
     ld      bc, \o
     ld      hl, \a
     ld      de, \b
+    call    p256_ws3                 ; workspace offsets -> addresses
     call    p256_mul_p
 .endm
 .macro FSQ o, a
     ld      bc, \o
     ld      hl, \a
+    call    p256_ws3                 ; workspace offsets -> addresses
     call    p256_sq_p
 .endm
 .macro FADD o, a, b
     ld      bc, \o
     ld      hl, \a
     ld      de, \b
+    call    p256_ws3                 ; workspace offsets -> addresses
     call    p256_fe_add
 .endm
 .macro FSUB o, a, b
     ld      bc, \o
     ld      hl, \a
     ld      de, \b
+    call    p256_ws3                 ; workspace offsets -> addresses
     call    p256_fe_sub
 .endm
 .macro OMUL o, a, b
     ld      bc, \o
     ld      hl, \a
     ld      de, \b
+    call    p256_ws3                 ; workspace offsets -> addresses
     call    p256_ord_mul
 .endm
 .macro OADD o, a, b
     ld      bc, \o
     ld      hl, \a
     ld      de, \b
+    call    p256_ws3                 ; workspace offsets -> addresses
     call    p256_ord_add
 .endm
 
@@ -1944,14 +1955,18 @@ p256_fe_sub:
 .equ IT,   __p256_f + 11*32
 .macro INV_STEP dst, src, n, m
     ld      hl, \src
+    call    p256_wsh
     ld      bc, \dst
+    call    p256_wsb
     ld      a, \n
     ld      de, \m
+    call    p256_wsd
     call    .Linv_sqn_mul
 .endm
 p256_fe_inv:
     ld      (inv_out), bc
     ld      de, IX1
+    call    p256_wsd
     ld      bc, 32
     ldir                                ; x1 = a
     INV_STEP IX2,  IX1,  1,  IX1
@@ -1966,11 +1981,15 @@ p256_fe_inv:
     INV_STEP IT,   IT,   32, IX32
     INV_STEP IT,   IT,   30, IX30
     ld      hl, IT
+    call    p256_wsh
     ld      bc, IT
+    call    p256_wsb
     ld      a, 2
     call    .Linv_sqn
     ld      hl, IT
+    call    p256_wsh
     ld      de, IX1
+    call    p256_wsd
     ld      bc, (inv_out)
     jp      p256_mul_p                  ; out = t^(2^2) * x1
 ; dst = src^(2^A) * (DE).  A >= 1.
@@ -2013,22 +2032,29 @@ p256_fe_inv:
 .equ OIS, __p256_r0                     ; slot i at OIS + 32 i
 .macro ORI_STEP dst, src, n, m
     ld      hl, \src
+    call    p256_wsh
     ld      bc, \dst
+    call    p256_wsb
     ld      a, \n
     ld      de, \m
+    call    p256_wsd
     call    .Loi_sqn_mul
 .endm
 p256_ord_inv:
     ld      (inv_out), bc
     ld      de, OIS
+    call    p256_wsd
     ld      bc, 32
     ldir                                ; o_1 = a
     call    p256_ctx_n
     ld      hl, OIS
+    call    p256_wsh
     ld      bc, OIS + 32*11
+    call    p256_wsb
     ld      a, 1
     call    .Loi_sqn                    ; t = a^2
     ld      hl, OIS
+    call    p256_wsh
     ld      b, 7
 .Loi_odd:                               ; o_(v+2) = o_v a^2
     push    bc
@@ -2037,6 +2063,7 @@ p256_ord_inv:
     pop     iy
     lea     bc, iy + 32
     ld      de, OIS + 32*11
+    call    p256_wsd
     call    p256_mont_core
     pop     hl
     ld      de, 32
@@ -2067,16 +2094,20 @@ p256_ord_inv:
     add     hl, hl
     add     hl, hl
     ld      de, OIS
+    call    p256_wsd
     add     hl, de
     ex      de, hl                      ; DE = o_v
     pop     af
     ld      hl, OIS + 32*11
+    call    p256_wsh
     ld      bc, OIS + 32*11
+    call    p256_wsb
     call    .Loi_sqn_mul
     pop     hl
     jr      .Loi_tab
 .Loi_done:
     ld      hl, OIS + 32*11
+    call    p256_wsh
     ld      de, (inv_out)
     ld      bc, 32
     ldir
@@ -2143,7 +2174,9 @@ p256_ord_inv:
 
 .macro P256_WS_ZSAVE pt, j
     ld      hl, \pt + 64
+    call    p256_wsh
     ld      de, __p256_batch_z + 32*\j
+    call    p256_wsd
     ld      bc, 32
     ldir
 .endm
@@ -2173,7 +2206,9 @@ p256_ws_normalize:
     P256_WS_PREFIX __p256_rt, __p256_pa + 64, 5
     P256_WS_PREFIX PS1, __p256_rt + 64, 6
     ld      hl, PS1Z
+    call    p256_wsh
     ld      bc, PF3
+    call    p256_wsb
     call    p256_fe_inv
     P256_WS_NORMALIZE PS1, __p256_rt + 64, 6
     P256_WS_NORMALIZE __p256_rt, __p256_pa + 64, 5
@@ -2181,13 +2216,17 @@ p256_ws_normalize:
     P256_WS_NORMALIZE __p256_double_result, __p256_add_result + 64, 3
     P256_WS_NORMALIZE __p256_add_result, __p256_r1 + 64, 2
     P256_WS_NORMALIZE __p256_r1, __p256_r0 + 64, 1
-    P256_WS_NORMALIZE __p256_r0, __p256_P_R, 0
+    P256_WS_NORMALIZE __p256_r0, WC_P_R, 0
     ld      hl, __p256_rt
+    call    p256_wsh
     ld      de, __p256_batch_z
+    call    p256_wsd
     ld      bc, 64
     ldir
     ld      hl, PS1
+    call    p256_wsh
     ld      de, __p256_batch_z + 64
+    call    p256_wsd
     ld      bc, 64
     ldir
     ret
@@ -2294,6 +2333,7 @@ p256_bit_k:
     sbc     hl, hl
     ld      l, a
     ld      de, __p256_k
+    call    p256_wsd
     add     hl, de
     ld      a, c
     and     a, 7
@@ -2322,9 +2362,11 @@ p256_vs_qadd:
     dec     a
     jr      nz, .Lqa_sel357
     ld      hl, __p256_pq               ; |d| = 1: Q itself is affine (Z = R)
+    call    p256_wsh
     jr      .Lqa_cp
 .Lqa_sel357:                            ; A = |d| - 1 = 2, 4, 6; index affine table
     ld      hl, __p256_add_result - 96
+    call    p256_wsh
     ld      de, 96
 .Lqa_idx:
     add     hl, de
@@ -2332,6 +2374,7 @@ p256_vs_qadd:
     jr      nz, .Lqa_idx                ; 3Q, 5Q, 7Q
 .Lqa_cp:                                ; copy X || Y (64 bytes); all entries affine
     ld      de, PS1
+    call    p256_wsd
     ld      bc, 64
     ldir
     call    .Lqa_neg
@@ -2364,6 +2407,7 @@ p256_verify_shamir:
     srl     h
     rr      l
     ld      de, VS_DIG
+    call    p256_wsd
     add     hl, de
     ld      a, (hl)
     ld      hl, vs_i
@@ -2385,7 +2429,7 @@ p256_verify_shamir:
     jr      nz, .Lvs_gchk
     ld      a, (vs_i)
     call    p256_bit_k
-    jr      z, .Lvs_next
+    jp      z, .Lvs_next
     ld      a, (vs_i)                   ; open a window at bit i
     sub     a, 4
     jr      nc, .Lvs_find
@@ -2440,6 +2484,7 @@ p256_verify_shamir:
     ld      de, __p256_GTAB
     add     hl, de
     ld      de, PS1
+    call    p256_wsd
     ld      bc, 64
     ldir
     call    p256_point_add_affine
@@ -2466,39 +2511,61 @@ p256_verify_shamir:
 p256_ord_inv_vt:
     push    bc
     ld      de, IVU
+    call    p256_wsd
     ld      bc, 32
     ldir                                ; u = a
     ld      hl, __p256_N
     ld      de, IVV
+    call    p256_wsd
     ld      c, 32
     ldir                                ; v = n
     ld      hl, IVX1
+    call    p256_wsh
     ld      (hl), 0
     ld      de, IVX1 + 1
+    call    p256_wsd
     ld      c, 63
     ldir                                ; x1 = x2 = 0
     ld      a, 1
-    ld      (IVX1), a                   ; x1 = 1
+    push    hl
+    ld      hl, IVX1
+    call    p256_wsh
+    ld      (hl), a                    ; x1 = 1
+    pop     hl
     call    p256_ctx_n
 .Liv_loop:
-    ld      a, (IVU)
+    push    hl
+    ld      hl, IVU
+    call    p256_wsh
+    ld      a, (hl)                    
+    pop     hl
     rrca
     jr      c, .Liv_v
     ld      hl, IVU
+    call    p256_wsh
     ld      de, IVX1
+    call    p256_wsd
     call    .Liv_halve
     jr      .Liv_loop
 .Liv_v:
-    ld      a, (IVV)
+    push    hl
+    ld      hl, IVV
+    call    p256_wsh
+    ld      a, (hl)                    
+    pop     hl
     rrca
     jr      c, .Liv_cmp
     ld      hl, IVV
+    call    p256_wsh
     ld      de, IVX2
+    call    p256_wsd
     call    .Liv_halve
     jr      .Liv_v
 .Liv_cmp:                               ; u, v odd: compare from the top
     ld      hl, IVU + 31
+    call    p256_wsh
     ld      de, IVV + 31
+    call    p256_wsd
     ld      b, 32
 .Liv_c:
     ld      a, (de)
@@ -2512,28 +2579,40 @@ p256_ord_inv_vt:
     jr      nz, .Liv_vsub               ; v > u   (equal falls through)
 .Liv_usub:
     ld      hl, IVU
+    call    p256_wsh
     ld      de, IVV
+    call    p256_wsd
     call    .Liv_sub32                  ; u -= v
     ld      hl, IVX1
+    call    p256_wsh
     ld      de, IVX2
+    call    p256_wsd
     ld      bc, IVX1
+    call    p256_wsb
     call    p256_modsub_core            ; x1 -= x2 (mod n)
     ld      hl, IVU
+    call    p256_wsh
     call    p256_ct_is_zero
     inc     a
-    jr      nz, .Liv_loop
+    jp      nz, .Liv_loop
     pop     de                          ; u = 0: v = 1, out = x2
     ld      hl, IVX2
+    call    p256_wsh
     ld      bc, 32
     ldir
     ret
 .Liv_vsub:
     ld      hl, IVV
+    call    p256_wsh
     ld      de, IVU
+    call    p256_wsd
     call    .Liv_sub32                  ; v -= u
     ld      hl, IVX2
+    call    p256_wsh
     ld      de, IVX1
+    call    p256_wsd
     ld      bc, IVX2
+    call    p256_wsb
     call    p256_modsub_core            ; x2 -= x1 (mod n)
     jp      .Liv_loop
 ; (HL) -= (DE), 32 bytes.  Clobbers AF, B, DE, HL.
@@ -2604,11 +2683,14 @@ p256_affine_export:
     inc     a
     ret     z                           ; infinity -> A = 0
     ld      bc, PF0
+    call    p256_wsb
     call    p256_fe_inv                 ; f0 = Z^-1
     FSQ     PF1, PF0                    ; Z^-2
     ld      hl, (ae_pt)
     ld      de, PF1
+    call    p256_wsd
     ld      bc, PF2
+    call    p256_wsb
     call    p256_fe_mul                 ; f2 = X Z^-2
     ld      hl, (ae_y)
     add     hl, de
@@ -2620,15 +2702,19 @@ p256_affine_export:
     ld      de, 32
     add     hl, de
     ld      de, PF1
+    call    p256_wsd
     ld      bc, PF3
+    call    p256_wsb
     call    p256_fe_mul                 ; f3 = Y Z^-3
-    FMUL    PF3, PF3, __p256_ONE        ; leave Montgomery domain
+    FMUL    PF3, PF3, WC_ONE        ; leave Montgomery domain
     ld      hl, PF3
+    call    p256_wsh
     ld      de, (ae_y)
     call    p256_rev32
 .Lae_noy:
-    FMUL    PF2, PF2, __p256_ONE
+    FMUL    PF2, PF2, WC_ONE
     ld      hl, PF2
+    call    p256_wsh
     ld      de, (ae_x)
     call    p256_rev32
     ld      a, 1
@@ -2644,13 +2730,16 @@ p256_order_import:
     push    hl
     ex      de, hl
     ld      de, PF0
+    call    p256_wsd
     call    p256_rev32
     ld      hl, PF0
+    call    p256_wsh
     ld      de, __p256_N
     ld      c, 0
     call    p256_reduce_top
     pop     bc
     ld      hl, PF0
+    call    p256_wsh
     ld      de, __p256_N_R2
     jp      p256_ord_mul
 
@@ -2660,9 +2749,11 @@ p256_order_export:
     push    de
     ld      de, __p256_ONE
     ld      bc, PF1
+    call    p256_wsb
     call    p256_ord_mul
     pop     de
     ld      hl, PF1
+    call    p256_wsh
     jp      p256_rev32
 
 ; p256_di / p256_wipe / p256_exit / p256_null: shared prologue/epilogue
@@ -2673,16 +2764,16 @@ p256_order_export:
 ; ===========================================================================
 ; Public API: publickey / secret / verify
 ; ===========================================================================
-    globl   _tls_p256_publickey
-    .type   _tls_p256_publickey, @function
-    globl   _tls_p256_secret
-    .type   _tls_p256_secret, @function
-    globl   _tls_p256_verify
-    .type   _tls_p256_verify, @function
+    globl   _tls_p256_publickey_core
+    .type   _tls_p256_publickey_core, @function
+    globl   _tls_p256_secret_core
+    .type   _tls_p256_secret_core, @function
+    globl   _tls_p256_verify_core
+    .type   _tls_p256_verify_core, @function
 
 ; bool tls_p256_publickey(uint8_t pub[65], const uint8_t priv[32])
 ; Stack: (ix+6)=pub, (ix+9)=priv.  Out: A = 1/0.
-_tls_p256_publickey:
+_tls_p256_publickey_core:
     push    ix
     ld      ix, 0
     add     ix, sp
@@ -2694,6 +2785,7 @@ _tls_p256_publickey:
     call    p256_null
     jr      z, .Lpk_fail
     ld      hl, PF0
+    call    p256_wsh
     ld      de, (ix + 9)
     ld      iy, __p256_N
     ld      c, 1
@@ -2701,6 +2793,7 @@ _tls_p256_publickey:
     or      a, a
     jr      z, .Lpk_fail
     ld      hl, __p256_saved0
+    call    p256_wsh
     ld      de, (ix + 9)
     call    p256_comb_mul               ; saved0 = priv G (fixed-base comb)
     ld      hl, (ix + 6)
@@ -2712,6 +2805,7 @@ _tls_p256_publickey:
     push    hl
     pop     bc                          ; BC = pub + 33
     ld      hl, __p256_saved0
+    call    p256_wsh
     call    p256_affine_export
     jp      p256_exit
 .Lpk_fail:
@@ -2721,7 +2815,7 @@ _tls_p256_publickey:
 ; bool tls_p256_secret(uint8_t ss[32], const uint8_t priv[32],
 ;                      const uint8_t peer[65])
 ; Stack: (ix+6)=ss, (ix+9)=priv, (ix+12)=peer.  Out: A = 1/0.
-_tls_p256_secret:
+_tls_p256_secret_core:
     push    ix
     ld      ix, 0
     add     ix, sp
@@ -2733,6 +2827,7 @@ _tls_p256_secret:
     call    p256_null
     jr      z, .Lss_fail
     ld      hl, PF0
+    call    p256_wsh
     ld      de, (ix + 9)
     ld      iy, __p256_N
     ld      c, 1
@@ -2748,6 +2843,7 @@ _tls_p256_secret:
     ld      de, (ix + 9)
     call    p256_ws_mul                 ; pq = priv Q (constant-time window)
     ld      hl, __p256_pq
+    call    p256_wsh
     ld      de, (ix + 6)
     ld      bc, 0
     call    p256_affine_export
@@ -2759,7 +2855,7 @@ _tls_p256_secret:
 ; bool tls_p256_verify(const uint8_t sig[64], const uint8_t hash[32],
 ;                      const uint8_t pub[65])
 ; Stack: (ix+6)=sig, (ix+9)=hash, (ix+12)=pub.  Out: A = 1/0.
-_tls_p256_verify:
+_tls_p256_verify_core:
     push    ix
     ld      ix, 0
     add     ix, sp
@@ -2777,6 +2873,7 @@ _tls_p256_verify:
     or      a, a
     jp      z, .Lvf_fail
     ld      hl, PF0
+    call    p256_wsh
     ld      de, (ix + 6)
     ld      iy, __p256_N
     ld      c, 1
@@ -2788,6 +2885,7 @@ _tls_p256_verify:
     add     hl, de
     ex      de, hl
     ld      hl, PF1
+    call    p256_wsh
     ld      iy, __p256_N
     ld      c, 1
     call    p256_import_be              ; 1 <= s < n
@@ -2797,15 +2895,19 @@ _tls_p256_verify:
     ; checks above), f2 = e = hash mod n (hash < 2^256 < 2n).
     ld      hl, (ix + 9)
     ld      de, PF2
+    call    p256_wsd
     call    p256_rev32
     ld      hl, PF2
+    call    p256_wsh
     ld      de, __p256_N
     ld      c, 0
     call    p256_reduce_top
     ld      hl, PF1
+    call    p256_wsh
     ld      bc, PF7
+    call    p256_wsb
     call    p256_ord_inv_vt             ; f7 = w = s^-1 (public s: variable time)
-    OMUL    PF8, PF7, __p256_N_R2       ; f8 = w R
+    OMUL    PF8, PF7, WC_N_R2       ; f8 = w R
     OMUL    __p256_k, PF2, PF8          ; u1 = e w   (plain)
     OMUL    __p256_x, PF0, PF8          ; u2 = r w   (plain)
     call    p256_verify_shamir          ; saved0 = u1 G + u2 Q
@@ -2817,6 +2919,7 @@ _tls_p256_verify:
     ; of x(R).  Field elements are kept canonical (< p), so Z == 0 mod p iff
     ; all 32 bytes are zero (same test point_double/point_add use).  Public.
     ld      hl, PS0Z
+    call    p256_wsh
     call    p256_ct_is_zero             ; A = 0xFF iff Z == 0
     or      a, a
     jp      nz, .Lvf_fail
@@ -2824,17 +2927,21 @@ _tls_p256_verify:
     ; checked projectively as X == r' Z^2 (mod p): no inversion.
     ld      hl, (ix + 6)
     ld      de, PF8
+    call    p256_wsd
     call    p256_rev32                  ; f8 = r (LE, < n < p)
     call    .Lvf_xchk
     or      a, a
     jp      nz, p256_exit               ; A = 1
     ld      hl, PF8
+    call    p256_wsh
     ld      de, __p256_N
     ld      iy, PF8
+    call    p256_wsy
     call    p256_add32                  ; f8 = r + n
     or      a, a
     jr      nz, .Lvf_fail               ; >= 2^256
     ld      hl, PF8
+    call    p256_wsh
     ld      de, __p256_P
     call    p256_raw_ge
     or      a, a
@@ -2843,11 +2950,13 @@ _tls_p256_verify:
     jp      p256_exit
 ; A = 1 iff X(saved0) == f8 * Z(saved0)^2 (mod p), f8 < p.  Uses f9, f10.
 .Lvf_xchk:
-    FMUL    PF9, PF8, __p256_P_R2       ; f8 into the Montgomery domain
+    FMUL    PF9, PF8, WC_P_R2       ; f8 into the Montgomery domain
     FSQ     PF10, PS0Z
     FMUL    PF9, PF9, PF10
     ld      hl, PF9
+    call    p256_wsh
     ld      de, PS0X
+    call    p256_wsd
     jp      p256_eq32
 .Lvf_fail:
     xor     a, a
@@ -2866,8 +2975,8 @@ _tls_p256_verify:
     extern  _tls_crypto_guard_enable
     extern  _tls_crypto_guard_disable
 
-    globl   _tls_p256_sign
-    .type   _tls_p256_sign, @function
+    globl   _tls_p256_sign_core
+    .type   _tls_p256_sign_core, @function
 
 ; p256_hmac: out = HMAC-SHA256(key[32], msg[len]).
 ; In: HL=out, DE=key, BC=msg, A=len (<= 255).  out may alias key or msg.
@@ -2887,14 +2996,17 @@ p256_hmac:
     ld      hl, (hm_msg)
     push    hl
     ld      hl, DK_CTX
+    call    p256_wsh
     push    hl
     call    _tls_sha256_update          ;   ... || msg)
     pop     hl
     pop     hl
     pop     hl
     ld      hl, DK_INNER
+    call    p256_wsh
     push    hl
     ld      hl, DK_CTX
+    call    p256_wsh
     push    hl
     call    _tls_sha256_digest
     pop     hl
@@ -2904,8 +3016,10 @@ p256_hmac:
     ld      hl, 32
     push    hl
     ld      hl, DK_INNER
+    call    p256_wsh
     push    hl
     ld      hl, DK_CTX
+    call    p256_wsh
     push    hl
     call    _tls_sha256_update          ;   ... || inner)
     pop     hl
@@ -2914,6 +3028,7 @@ p256_hmac:
     ld      hl, (hm_out)
     push    hl
     ld      hl, DK_CTX
+    call    p256_wsh
     push    hl
     call    _tls_sha256_digest
     pop     hl
@@ -2922,6 +3037,7 @@ p256_hmac:
 ; In: A = pad byte.  DK_PAD = (key || 0^32) ^ A^64; init ctx; absorb pad.
 .Lhm_keyed_init:
     ld      hl, DK_PAD
+    call    p256_wsh
     ld      b, 64
 .Lhm_fill:
     ld      (hl), a
@@ -2929,6 +3045,7 @@ p256_hmac:
     djnz    .Lhm_fill
     ld      hl, (hm_key)
     ld      de, DK_PAD
+    call    p256_wsd
     ld      b, 32
 .Lhm_xor:
     ld      a, (de)
@@ -2938,14 +3055,17 @@ p256_hmac:
     inc     de
     djnz    .Lhm_xor
     ld      hl, DK_CTX
+    call    p256_wsh
     push    hl
     call    _tls_sha256_init
     pop     hl
     ld      hl, 64
     push    hl
     ld      hl, DK_PAD
+    call    p256_wsh
     push    hl
     ld      hl, DK_CTX
+    call    p256_wsh
     push    hl
     call    _tls_sha256_update
     pop     hl
@@ -2957,24 +3077,32 @@ p256_hmac:
 ; (big-endian, 1 <= k < n).  Uses the DK_* overlay and f[0].
 p256_det_k:
     ld      hl, DK_K
+    call    p256_wsh
     ld      (hl), 0
     ld      de, DK_K + 1
+    call    p256_wsd
     ld      bc, 31
     ldir                                ; K = 0x00..
     ld      hl, DK_V
+    call    p256_wsh
     ld      (hl), 1
     ld      de, DK_V + 1
+    call    p256_wsd
     ld      bc, 31
     ldir                                ; V = 0x01..
     ld      hl, (dk_hash)
     ld      de, PF0
+    call    p256_wsd
     call    p256_rev32
     ld      hl, PF0
+    call    p256_wsh
     ld      de, __p256_N
     ld      c, 0
     call    p256_reduce_top             ; bits2octets: h mod n
     ld      hl, PF0
+    call    p256_wsh
     ld      de, DK_H1
+    call    p256_wsd
     call    p256_rev32
     xor     a, a
     call    .Ldk_round                  ; step d/e
@@ -2982,16 +3110,23 @@ p256_det_k:
     call    .Ldk_round                  ; step f/g
 .Ldk_gen:
     ld      hl, DK_V
+    call    p256_wsh
     ld      de, DK_K
+    call    p256_wsd
     ld      bc, DK_V
+    call    p256_wsb
     ld      a, 32
     call    p256_hmac                   ; V = HMAC(K, V)
     ld      hl, DK_V
+    call    p256_wsh
     ld      de, __p256_k
+    call    p256_wsd
     ld      bc, 32
     ldir
     ld      hl, PF0
+    call    p256_wsh
     ld      de, __p256_k
+    call    p256_wsd
     ld      iy, __p256_N
     ld      c, 1
     call    p256_import_be              ; accept iff 1 <= k < n
@@ -3001,27 +3136,37 @@ p256_det_k:
 ; K/V state in DK_K/DK_V must be valid before calling.
 p256_det_k_continue:
     ld      hl, DK_V
+    call    p256_wsh
     ld      de, DK_RFC
+    call    p256_wsd
     ld      bc, 32
     ldir
     xor     a, a
     ld      (de), a                     ; V || 0x00
     ld      hl, DK_K
+    call    p256_wsh
     ld      de, DK_K
+    call    p256_wsd
     ld      bc, DK_RFC
+    call    p256_wsb
     ld      a, 33
     call    p256_hmac                   ; K = HMAC(K, V || 0x00)
     ld      hl, DK_V
+    call    p256_wsh
     ld      de, DK_K
+    call    p256_wsd
     ld      bc, DK_V
+    call    p256_wsb
     ld      a, 32
     call    p256_hmac                   ; V = HMAC(K, V)
-    jr      .Ldk_gen
+    jp      .Ldk_gen
 ; In: A = separator byte.  K = HMAC(K, V||A||priv||h1); V = HMAC(K, V).
 .Ldk_round:
     push    af
     ld      hl, DK_V
+    call    p256_wsh
     ld      de, DK_RFC
+    call    p256_wsd
     ld      bc, 32
     ldir
     pop     af
@@ -3031,16 +3176,23 @@ p256_det_k_continue:
     ld      bc, 32
     ldir
     ld      hl, DK_H1
+    call    p256_wsh
     ld      bc, 32
     ldir
     ld      hl, DK_K
+    call    p256_wsh
     ld      de, DK_K
+    call    p256_wsd
     ld      bc, DK_RFC
+    call    p256_wsb
     ld      a, 97
     call    p256_hmac
     ld      hl, DK_V
+    call    p256_wsh
     ld      de, DK_K
+    call    p256_wsd
     ld      bc, DK_V
+    call    p256_wsb
     ld      a, 32
     jp      p256_hmac
 
@@ -3065,7 +3217,7 @@ p256_det_k_continue:
 ;    scrubs only the stack and p256_exit only __p256_scratch.  It is
 ;    therefore zeroed explicitly right after p256_det_k.  sha256.s keeps no
 ;    other state in saferam (its context is DK_CTX, wiped by p256_exit).
-_tls_p256_sign:
+_tls_p256_sign_core:
     push    ix
     ld      ix, 0
     add     ix, sp
@@ -3080,6 +3232,7 @@ _tls_p256_sign:
     call    p256_null
     jp      z, .Lsg_fail
     ld      hl, PF0
+    call    p256_wsh
     ld      de, (ix + 12)
     ld      iy, __p256_N
     ld      c, 1
@@ -3107,41 +3260,56 @@ _tls_p256_sign:
     ; fast-RAM window: reload the MAC blocks before any field multiply.
     call    p256_reloc_load
     ld      hl, __p256_saved0
+    call    p256_wsh
     ld      de, __p256_k
+    call    p256_wsd
     call    p256_comb_mul               ; R = k G (fixed-base comb)
     ld      hl, __p256_saved0
+    call    p256_wsh
     ld      de, __p256_x
+    call    p256_wsd
     ld      bc, 0
     call    p256_affine_export
     or      a, a
     jp      z, .Lsg_fail
     ld      hl, PF2
+    call    p256_wsh
     ld      de, __p256_x
+    call    p256_wsd
     call    p256_order_import           ; f2 = r = x mod n
     ld      hl, PF3
+    call    p256_wsh
     ld      de, (ix + 12)
     call    p256_order_import           ; f3 = d
     ld      hl, PF4
+    call    p256_wsh
     ld      de, (ix + 9)
     call    p256_order_import           ; f4 = e
     ld      hl, PF5
+    call    p256_wsh
     ld      de, __p256_k
+    call    p256_wsd
     call    p256_order_import           ; f5 = k
     OMUL    PF6, PF2, PF3               ; r d
     OADD    PF6, PF6, PF4               ; e + r d
     ld      hl, PF5
+    call    p256_wsh
     ld      bc, PF7
+    call    p256_wsb
     call    p256_ord_inv                ; k^-1
     OMUL    PF6, PF6, PF7               ; s
     ld      hl, PF2
+    call    p256_wsh
     call    p256_ct_is_zero
     inc     a
     jp      z, .Lsg_retry               ; r == 0: RFC 6979 §3.2 step h.3
     ld      hl, PF6
+    call    p256_wsh
     call    p256_ct_is_zero
     inc     a
     jp      z, .Lsg_retry               ; s == 0: RFC 6979 §3.2 step h.3
     ld      hl, PF2
+    call    p256_wsh
     ld      de, (ix + 6)
     call    p256_order_export
     ld      hl, (ix + 6)
@@ -3149,6 +3317,7 @@ _tls_p256_sign:
     add     hl, de
     ex      de, hl
     ld      hl, PF6
+    call    p256_wsh
     call    p256_order_export
     ld      a, 1
     jp      p256_exit
@@ -3353,6 +3522,7 @@ _p256_test_point_double:
     call    p256_reloc_load     ; shims bypass p256_di
     ld      hl, (ix + 9)
     ld      de, __p256_saved0
+    call    p256_wsd
     ld      bc, 96
     ldir
     ld      hl, (ix + 6)
@@ -3369,10 +3539,12 @@ _p256_test_point_add:
     call    p256_reloc_load     ; shims bypass p256_di
     ld      hl, (ix + 9)
     ld      de, __p256_saved0
+    call    p256_wsd
     ld      bc, 96
     ldir
     ld      hl, (ix + 12)
     ld      de, __p256_saved1
+    call    p256_wsd
     ld      bc, 96
     ldir
     ld      hl, (ix + 6)
@@ -3391,11 +3563,13 @@ _p256_test_scalar_mul:
     call    p256_reloc_load     ; shims bypass p256_di
     ld      hl, (ix + 12)
     ld      de, __p256_pq
+    call    p256_wsd
     ld      bc, 96
     ldir
     ld      de, (ix + 9)
     call    p256_ws_mul
     ld      hl, __p256_pq
+    call    p256_wsh
     ld      de, (ix + 6)
     ld      bc, 96
     ldir
@@ -3421,10 +3595,12 @@ _p256_test_jadd_vt:
     push    iy
     ld      hl, (ix + 9)
     ld      de, __p256_saved0
+    call    p256_wsd
     ld      bc, 96
     ldir
     ld      hl, (ix + 12)
     ld      de, __p256_saved1
+    call    p256_wsd
     ld      bc, 96
     ldir
     ld      a, (ix + 15)
@@ -3432,6 +3608,7 @@ _p256_test_jadd_vt:
     pop     iy
     call    .Lt_jp_iy
     ld      hl, __p256_saved0
+    call    p256_wsh
     ld      de, (ix + 6)
     ld      bc, 96
     ldir
@@ -3481,13 +3658,16 @@ _p256_test_retry_k:
     ld      (dk_priv), hl
     call    p256_det_k              ; first nonce (K/V now seeded)
     ld      hl, __p256_r0           ; simulate the ladder + k^-1 scratch use
+    call    p256_wsh
     ld      a, 0x5A
     ld      (hl), a
     ld      de, __p256_r0 + 1
+    call    p256_wsd
     ld      bc, 96 * 5 - 1          ; r0, r1, saved0, saved1, rt
     ldir
     call    p256_det_k_continue     ; advance K/V, derive the retry nonce
     ld      hl, __p256_k
+    call    p256_wsh
     ld      de, (ix + 6)
     ld      bc, 32
     ldir
@@ -3500,3 +3680,9 @@ _p256_test_retry_k:
 .endif
 
     .section .note.GNU-stack,"",@progbits
+
+; Size of the heap workspace (ecc_ws.c allocates it per public call).
+    .section .rodata._tls_p256_ws_len,"a",@progbits
+    globl  _tls_p256_ws_len
+_tls_p256_ws_len:
+    .d24    __p256_WS_LEN

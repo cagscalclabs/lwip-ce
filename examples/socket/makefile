@@ -2,7 +2,7 @@ NAME = LWSOCKET
 DESCRIPTION = "lwIP TLS socket example"
 COMPRESSED = NO
 ARCHIVED = YES
-BSSHEAP_LOW = 0xD072C6
+BSSHEAP_LOW = 0xD06AC6
 
 CFLAGS = -Wall -Wextra -Oz
 EXTRA_LDFLAGS += --no-warn-execstack

@@ -1941,6 +1941,103 @@ static void altcp_tls_ce_cert_job_arm(void)
 
 #define ALTCP_TLS_CE_KEYSHARE_TICK_MS 10u
 
+/* Crypto-workspace reservation (scratch.h). A handshake reserves the block
+ * before its first crypto call: a client before generating its key shares
+ * (so before the TCP connect), a server before processing the ClientHello.
+ * If the heap cannot supply it, the handshake pauses while the rest of the
+ * stack runs and frees memory, then tries again, up to
+ * ALTCP_TLS_CE_WS_RETRIES more times. Once held, no crypto call of the
+ * handshake can fail for lack of memory. The reservation is dropped when the
+ * handshake completes or the connection is freed. */
+#define ALTCP_TLS_CE_WS_RETRIES 3u
+#define ALTCP_TLS_CE_WS_RETRY_MS 2000u
+#define ALTCP_TLS_CE_WS_TICK_MS 100u
+
+static void altcp_tls_ce_ws_retry_arm(void);
+
+/* 1: the reservation is held. 0: not yet; a retry is scheduled and the
+ * caller pauses the handshake. -1: the last retry failed; the caller fails
+ * the handshake. */
+static int altcp_tls_ce_ws_reserve(altcp_tls_ce_state_t *state)
+{
+    if (state->flags & ALTCP_TLS_CE_FLAGS_WS_HELD)
+        return 1;
+    if ((state->flags & ALTCP_TLS_CE_FLAGS_WS_WAIT) &&
+        (s32_t)(sys_now() - state->ws_retry_at) < 0)
+        return 0;
+    state->flags &= (u16_t)~ALTCP_TLS_CE_FLAGS_WS_WAIT;
+    if (tls_crypto_ws_reserve(tls_crypto_ws_handshake_size()))
+    {
+        state->flags |= ALTCP_TLS_CE_FLAGS_WS_HELD;
+        return 1;
+    }
+    if (state->ws_tries >= ALTCP_TLS_CE_WS_RETRIES)
+    {
+        ERROR_CODE(LWIP_E031F, -ERR_MEM);
+        return -1;
+    }
+    state->ws_tries++;
+    state->ws_retry_at = sys_now() + ALTCP_TLS_CE_WS_RETRY_MS;
+    state->flags |= ALTCP_TLS_CE_FLAGS_WS_WAIT;
+    altcp_tls_ce_ws_retry_arm();
+    return 0;
+}
+
+static void altcp_tls_ce_ws_unreserve(altcp_tls_ce_state_t *state)
+{
+    if (state->flags & ALTCP_TLS_CE_FLAGS_WS_HELD)
+    {
+        tls_crypto_ws_unreserve();
+        state->flags &= (u16_t)~ALTCP_TLS_CE_FLAGS_WS_HELD;
+    }
+}
+
+/* Resumes the first paused handshake whose retry time has come: a client
+ * through its key-share generation, a server through its receive path. */
+static void altcp_tls_ce_ws_retry_dispatch(void)
+{
+    altcp_tls_ce_state_t *state;
+    bool waiting = false;
+
+    for (state = g_tls_state_head; state != NULL; state = state->next)
+    {
+        if (!(state->flags & ALTCP_TLS_CE_FLAGS_WS_WAIT))
+            continue;
+        if ((s32_t)(sys_now() - state->ws_retry_at) < 0)
+        {
+            waiting = true;
+            continue;
+        }
+        if (state->flags & ALTCP_TLS_CE_FLAGS_GENERATING_SHARES)
+        {
+            altcp_tls_ce_keyshare_arm();
+            waiting = true; /* WS_WAIT stays set until the keyshare tick retries */
+            continue;
+        }
+        if (state->conn != NULL && state->conn->state == state)
+        {
+            (void)altcp_tls_ce_lower_recv_process(state->conn, state);
+        }
+        return; /* state may be freed; rescan from the head next tick */
+    }
+    if (!waiting)
+        lwip_dispatch_set_period(LWIP_DISPATCH_TLS_WS_RETRY, 0);
+}
+
+static void altcp_tls_ce_ws_retry_arm(void)
+{
+    static bool attached;
+
+    if (!attached)
+    {
+        lwip_dispatch_attach(LWIP_DISPATCH_TLS_WS_RETRY, altcp_tls_ce_ws_retry_dispatch);
+        attached = true;
+    }
+    lwip_dispatch_set_period(LWIP_DISPATCH_TLS_WS_RETRY,
+                             lwip_dispatch_period_from_ms(ALTCP_TLS_CE_WS_TICK_MS));
+    lwip_dispatch_start();
+}
+
 static err_t altcp_tls_ce_start_lower_connect(altcp_tls_ce_state_t *state)
 {
     struct altcp_pcb *conn = state->conn;
@@ -1973,6 +2070,30 @@ static void altcp_tls_ce_keyshare_dispatch(void)
         if (!(state->flags & ALTCP_TLS_CE_FLAGS_GENERATING_SHARES))
         {
             continue;
+        }
+        if (!(state->flags & (ALTCP_TLS_CE_FLAGS_WS_HELD | ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE)))
+        {
+            int reserved = altcp_tls_ce_ws_reserve(state);
+
+            if (reserved == 0)
+            {
+                continue; /* paused; the workspace dispatcher re-arms us */
+            }
+            if (reserved < 0)
+            {
+                bool connect_pending =
+                    (state->flags & ALTCP_TLS_CE_FLAGS_CONNECT_PENDING) != 0;
+                struct altcp_pcb *conn = state->conn;
+
+                state->flags &= (u16_t)~(ALTCP_TLS_CE_FLAGS_GENERATING_SHARES |
+                                        ALTCP_TLS_CE_FLAGS_CONNECT_PENDING);
+                state->tls_ctx.keyshare_state = TLS_KEYSHARE_STATE_ERROR;
+                if (connect_pending && conn && conn->connected)
+                {
+                    (void)conn->connected(conn->arg, conn, ERR_MEM);
+                }
+                return;
+            }
         }
         if (state->tls_ctx.keyshare_state == TLS_KEYSHARE_STATE_IDLE &&
             !altcp_tls_ce_begin_keyshares(state))
@@ -2282,6 +2403,21 @@ static err_t altcp_tls_ce_server_process(struct altcp_pcb *conn, altcp_tls_ce_st
         return ERR_OK; /* RNG not ready yet; retried on the next segment or poll */
     }
 
+    if (ctx->state == TLS_STATE_INIT && state->rx != NULL)
+    {
+        int reserved = altcp_tls_ce_ws_reserve(state);
+
+        if (reserved == 0)
+        {
+            return ERR_OK; /* paused; the workspace dispatcher resumes us */
+        }
+        if (reserved < 0)
+        {
+            ALTCP_TLS_CE_ERROR_ABORT_CODE(LWIP_E0320, conn, -ERR_MEM);
+            return ERR_ABRT;
+        }
+    }
+
     while (state->rx != NULL && state->rx->tot_len >= 5 &&
            !(state->flags & ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE))
     {
@@ -2369,6 +2505,7 @@ static err_t altcp_tls_ce_server_process(struct altcp_pcb *conn, altcp_tls_ce_st
                 return ERR_ABRT;
             }
             state->flags |= ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE | ALTCP_TLS_CE_FLAGS_UPPER_CALLED;
+            altcp_tls_ce_ws_unreserve(state);
             ctx->tx_epoch = 2;
             STATE_CHG(conn, LWIP_STATE_TLS_HANDSHAKE_DONE);
             break;
@@ -2883,6 +3020,7 @@ altcp_tls_ce_lower_recv_process(struct altcp_pcb *conn, altcp_tls_ce_state_t *st
 
                     /* Handshake complete */
                     state->flags |= ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE;
+                    altcp_tls_ce_ws_unreserve(state);
                     state->tls_ctx.state = TLS_STATE_HANDSHAKE_COMPLETE;
                     state->tls_ctx.tx_epoch = 2;
                     STATE_CHG(conn, LWIP_STATE_TLS_HANDSHAKE_DONE);
@@ -3842,6 +3980,7 @@ altcp_tls_ce_dealloc(struct altcp_pcb *conn)
         {
             altcp_tls_ocsp_cancel(state);
             tls_handshake_cleanup(&state->tls_ctx);
+            altcp_tls_ce_ws_unreserve(state);
             state->flags = 0;
 
             if (state->rx)

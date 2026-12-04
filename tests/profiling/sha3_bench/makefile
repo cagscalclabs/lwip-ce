@@ -3,7 +3,7 @@
 # ----------------------------
 NAME = XS3BENCH
 ARCHIVED = YES
-BSSHEAP_LOW = 0xD072C6
+BSSHEAP_LOW = 0xD06AC6
 DESCRIPTION = "sha3 cycle bench"
 COMPRESSED = YES
 

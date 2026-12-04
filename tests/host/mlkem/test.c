@@ -137,12 +137,95 @@ static void sha3_misuse(void)
     CHECK(ok, "SHA-3 misuse not reported");
 }
 
+/* The workspace is a one-shot heap allocation (heap_shim.c counts them). */
+extern size_t heap_shim_live, heap_shim_peak_request, heap_shim_calls, heap_shim_tls_used;
+extern int heap_shim_fail_next;
+
+static bool all_zero(const uint8_t *p, size_t n)
+{
+    uint8_t acc = 0;
+    while (n--) acc |= *p++;
+    return acc == 0;
+}
+
+static void heap_checks(void)
+{
+    static uint8_t ek[TLS_MLKEM512_EK_LEN], dk[TLS_MLKEM512_DK_LEN], ct[TLS_MLKEM512_CT_LEN];
+    uint8_t ss[32], ss2[32];
+    CHECK(heap_shim_live == 0, "workspace leaked (%zu live)", heap_shim_live);
+    CHECK(heap_shim_peak_request == sizeof(struct mlkem_ws), "largest request %zu", heap_shim_peak_request);
+    bool ok = tls_mlkem512_keygen(ek, dk) && tls_mlkem512_encaps(ct, ss, ek);
+    CHECK(ok, "keygen/encaps");
+    heap_shim_fail_next = 1;
+    bool f1 = !tls_mlkem512_decaps(ss2, ct, dk) && all_zero(ss2, 32);
+    heap_shim_fail_next = 1;
+    bool f2 = !tls_mlkem512_encaps(ct, ss2, ek) && all_zero(ct, sizeof ct) && all_zero(ss2, 32);
+    bool valid = tls_mlkem512_check_ek(ek) && tls_mlkem512_check_dk(dk);
+    heap_shim_fail_next = 2;                       /* same valid keys, no workspace */
+    bool f4 = valid && !tls_mlkem512_check_ek(ek) && !tls_mlkem512_check_dk(dk);
+    heap_shim_fail_next = 1;
+    bool f3 = !tls_mlkem512_keygen(ek, dk) && all_zero(ek, sizeof ek) && all_zero(dk, sizeof dk);
+    heap_shim_fail_next = 0;
+    printf("allocation failure fails closed (decaps, encaps, keygen, checks): %s\n",
+           f1 && f2 && f3 && f4 ? "yes" : "NO");
+    CHECK(f1 && f2 && f3 && f4, "allocation failure not fail-closed");
+    CHECK(heap_shim_live == 0, "workspace leaked after failures");
+    printf("workspace heap allocations outstanding after all calls: %zu\n", heap_shim_live);
+}
+
+/* The handshake's reserved workspace (crypto_ws.c): while reserved, ML-KEM
+ * calls borrow it and allocate nothing; a nested or oversized acquire falls
+ * back to the heap; everything is counted as TLS memory and freed once the
+ * last reservation is dropped, even if that happens while it is lent out. */
+static void reserved_ws_checks(void)
+{
+    static uint8_t ek[TLS_MLKEM512_EK_LEN], dk[TLS_MLKEM512_DK_LEN], ct[TLS_MLKEM512_CT_LEN];
+    uint8_t ss[32], ss2[32];
+    size_t cap = sizeof(struct mlkem_ws);
+
+    CHECK(heap_shim_tls_used == 0, "TLS accounting not zero before reserve");
+    heap_shim_fail_next = 1;
+    CHECK(!tls_crypto_ws_reserve(cap) && heap_shim_live == 0, "failed reserve left something behind");
+    CHECK(tls_crypto_ws_reserve(cap), "reserve");
+    CHECK(tls_crypto_ws_reserve(cap), "second reservation");
+    CHECK(heap_shim_live == 1 && heap_shim_tls_used == cap, "reserve: %zu live, T %zu", heap_shim_live, heap_shim_tls_used);
+
+    size_t calls = heap_shim_calls;
+    heap_shim_fail_next = 1000;                    /* any heap use would now fail */
+    bool ok = tls_mlkem512_keygen(ek, dk) && tls_mlkem512_encaps(ct, ss, ek) &&
+              tls_mlkem512_decaps(ss2, ct, dk) && memcmp(ss, ss2, 32) == 0;
+    heap_shim_fail_next = 0;
+    CHECK(ok && heap_shim_calls == calls, "reserved workspace not used (%zu heap calls)", heap_shim_calls - calls);
+
+    uint8_t *a = tls_crypto_ws_acquire(cap);
+    uint8_t *b = tls_crypto_ws_acquire(16);        /* block is lent: heap fallback */
+    uint8_t *c = tls_crypto_ws_acquire(cap + 1);
+    CHECK(a && b && c && b != a && c != a && all_zero(a, cap) && all_zero(b, 16),
+          "lent block / fallback");
+    CHECK(heap_shim_tls_used == cap + 16 + cap + 1, "T while lent: %zu", heap_shim_tls_used);
+    memset(a, 0xA5, cap);
+    tls_crypto_ws_release(b, 16);
+    tls_crypto_ws_release(c, cap + 1);
+    tls_crypto_ws_unreserve();
+    tls_crypto_ws_unreserve();                     /* last one, while a is lent */
+    CHECK(heap_shim_live == 1, "block freed while lent");
+    tls_crypto_ws_release(a, cap);
+    CHECK(heap_shim_live == 0 && heap_shim_tls_used == 0, "after release: %zu live, T %zu",
+          heap_shim_live, heap_shim_tls_used);
+    tls_crypto_ws_unreserve();                     /* unbalanced: ignored */
+    CHECK(heap_shim_live == 0, "unbalanced unreserve");
+    printf("reserved workspace: borrowed with no heap calls, fallback when lent, T accounting balanced: %s\n",
+           failures ? "see failures" : "yes");
+}
+
 int main(void)
 {
     sha3_misuse();
     arithmetic_checks();
     acvp_vectors();
     roundtrips_and_negative();
+    heap_checks();
+    reserved_ws_checks();
     printf("workspace: %zu bytes\n", tls_mlkem512_workspace_size());
     if (failures) { printf("ML-KEM host test: %d FAILURE(S)\n", failures); return 1; }
     printf("ML-KEM host test: PASS\n");

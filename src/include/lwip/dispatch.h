@@ -53,6 +53,7 @@ typedef enum {
     LWIP_DISPATCH_TLS_OCSP_JOB,     /**< deferred TLS OCSP lookup */
     LWIP_DISPATCH_TLS_KEYSHARE,     /**< staged pre-connect TLS key generation */
     LWIP_DISPATCH_PCAP_FLUSH,       /**< periodic PCAP staging-buffer flush */
+    LWIP_DISPATCH_TLS_WS_RETRY,     /**< TLS crypto-workspace reservation retry */
     LWIP_DISPATCH_COUNT
 } lwip_dispatch_id_t;
 

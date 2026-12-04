@@ -2,7 +2,7 @@ NAME = ACVPRUN
 DESCRIPTION = "NIST ACVP live release harness"
 ARCHIVED = YES
 COMPRESSED = YES
-BSSHEAP_LOW = 0xD072C6
+BSSHEAP_LOW = 0xD06AC6
 
 CFLAGS = -Wall -Wextra -Oz -I../net/common
 CXXFLAGS = -Wall -Wextra -Oz -I../net/common

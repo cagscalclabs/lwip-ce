@@ -208,9 +208,11 @@
     FADD    PF1, PF1, PF1               ; 8 gamma^2
     FSUB    PRTY, PF4, PF1              ; Y3 = alpha(4beta - X3) - 8gamma^2
     ld      hl, PS0Z
+    call    \pfx\()_wsh
     call    \pfx\()_ct_is_zero
     ld      c, a
     ld      hl, PRT
+    call    \pfx\()_wsh
     ld      de, __\pfx\()_INF
     ld      iy, (pd_out)
     jp      \pfx\()_point_select        ; out = (Z==0) ? inf : rt
@@ -254,25 +256,32 @@
     FSUB    PF11, PF11, PF1
     FMUL    PRTZ, PF11, PF6
     ld      hl, PS0Z
+    call    \pfx\()_wsh
     call    \pfx\()_ct_is_zero
     ld      (pa_pinf), a
     ld      hl, PS1Z
+    call    \pfx\()_wsh
     call    \pfx\()_ct_is_zero
     ld      (pa_qinf), a
     ld      hl, PF6
+    call    \pfx\()_wsh
     call    \pfx\()_ct_is_zero
     ld      (pa_h), a
     ld      hl, PF9
+    call    \pfx\()_wsh
     call    \pfx\()_ct_is_zero
     ld      (pa_r), a
     ld      a, (pa_lad)
     or      a, a
     jr      nz, .Lpa_nodbl              ; public: ladder variant
     ld      hl, PRT
+    call    \pfx\()_wsh
     ld      de, __\pfx\()_add_result
+    call    \pfx\()_wsd
     ld      bc, 3*FIELD_BYTES
     ldir
     ld      hl, __\pfx\()_double_result
+    call    \pfx\()_wsh
     call    \pfx\()_point_double        ; always computed (constant work)
     ld      a, (pa_h)
     ld      b, a
@@ -280,8 +289,11 @@
     and     a, b
     ld      c, a                        ; h_zero & r_zero
     ld      hl, __\pfx\()_add_result
+    call    \pfx\()_wsh
     ld      de, __\pfx\()_double_result
+    call    \pfx\()_wsd
     ld      iy, PRT
+    call    \pfx\()_wsy
     call    \pfx\()_point_select
 .Lpa_nodbl:
     ld      a, (pa_r)
@@ -291,19 +303,26 @@
     and     a, b
     ld      c, a                        ; h_zero & ~r_zero
     ld      hl, PRT
+    call    \pfx\()_wsh
     ld      de, __\pfx\()_INF
     ld      iy, PRT
+    call    \pfx\()_wsy
     call    \pfx\()_point_select
     ld      a, (pa_pinf)
     ld      c, a
     ld      hl, PRT
+    call    \pfx\()_wsh
     ld      de, PS1
+    call    \pfx\()_wsd
     ld      iy, PRT
+    call    \pfx\()_wsy
     call    \pfx\()_point_select        ; P = inf -> Q
     ld      a, (pa_qinf)
     ld      c, a
     ld      hl, PRT
+    call    \pfx\()_wsh
     ld      de, PS0
+    call    \pfx\()_wsd
     ld      iy, (pa_out)
     jp      \pfx\()_point_select        ; Q = inf -> P
 .endm
@@ -349,7 +368,7 @@
 ; Constant time: loops, table addresses and every branch depend only on the
 ; public digit index; the secret digits reach only masks.
 ; ===========================================================================
-.macro ECC_WS_ENT j, t
+.macro ECC_WS_ENT j, t, pfx
     ld      a, (ws_idx)
     xor     a, \j
     neg                                 ; CF = (idx != j)
@@ -357,6 +376,7 @@
     cpl
     ld      c, a                        ; C = 0xFF iff idx == j
     ld      de, \t
+    call    \pfx\()_wsd
     call    .Lwl_or
 .endm
 
@@ -374,6 +394,7 @@
     ld      hl, __\pfx\()_N
     ld      de, WS_K
     ld      iy, PF7
+    call    \pfx\()_wsy
     ld      b, FIELD_BYTES
     or      a, a
 .Lws_nk:
@@ -393,11 +414,13 @@
     ld      c, a
     ld      hl, WS_K
     ld      de, PF7
+    call    \pfx\()_wsd
     ld      iy, WS_K
     ld      b, FIELD_BYTES
     call    \pfx\()_select_b            ; WS_K = k' (odd)
 ; ---- signed regular recoding, digits 0 .. WS_DIGITS-2 ----
     ld      hl, WS_DIG
+    call    \pfx\()_wsh
     ld      (ws_ptr), hl
     ld      a, WS_DIGITS - 1
     ld      (ws_idx), a                 ; public counter
@@ -438,36 +461,51 @@
     ld      (hl), a
 ; ---- table T[j] = (2j + 1) Q ----
     ld      hl, __\pfx\()_pq
+    call    \pfx\()_wsh
     ld      de, PS0
+    call    \pfx\()_wsd
     ld      bc, 3*FIELD_BYTES
     ldir                                ; saved0 = Q
     ld      hl, PS1
+    call    \pfx\()_wsh
     call    \pfx\()_point_double        ; saved1 = 2Q
 .irp t, __\pfx\()_r0, __\pfx\()_r1, __\pfx\()_add_result, __\pfx\()_double_result, \t5, __\pfx\()_rt
     call    \pfx\()_ws_add              ; saved0 += 2Q
     ld      hl, PS0
+    call    \pfx\()_wsh
     ld      de, \t
+    call    \pfx\()_wsd
     ld      bc, 3*FIELD_BYTES
     ldir
 .endr
     call    \pfx\()_ws_add              ; final entry 15Q
     ld      hl, PS0
+    call    \pfx\()_wsh
     ld      de, PS1                     ; 15Q; 2Q is now dead
+    call    \pfx\()_wsd
     ld      bc, 3*FIELD_BYTES
     ldir
     call    \pfx\()_ws_normalize        ; entries become affine
 ; ---- main loop ----
-    ld      a, (WS_DIG + WS_DIGITS - 1)
+    push    hl
+    ld      hl, WS_DIG + WS_DIGITS - 1
+    call    \pfx\()_wsh
+    ld      a, (hl)
+    pop     hl
     call    \pfx\()_ws_lookup
     ld      hl, PS1
+    call    \pfx\()_wsh
     ld      de, PS0
+    call    \pfx\()_wsd
     ld      bc, 3*FIELD_BYTES
     ldir                                ; acc = d_top Q
     ld      hl, WS_DIG + WS_DIGITS - 2
+    call    \pfx\()_wsh
     ld      (ws_ptr), hl
 .Lws_loop:
 .rept 4
     ld      hl, PS0
+    call    \pfx\()_wsh
     call    \pfx\()_point_double        ; acc = 2 acc (out = saved0 is safe)
 .endr
     ld      hl, (ws_ptr)
@@ -475,6 +513,7 @@
     call    \pfx\()_ws_lookup           ; saved1 = d_i Q
     ld      hl, (ws_ptr)
     ld      de, WS_DIG
+    call    \pfx\()_wsd
     or      a, a
     sbc     hl, de
     jr      z, .Lws_last                ; public: i == 0
@@ -485,13 +524,17 @@
     jr      .Lws_loop
 .Lws_last:
     ld      hl, __\pfx\()_pq            ; table dead: pq is free
+    call    \pfx\()_wsh
     call    \pfx\()_point_add           ; complete (acc = d_0 Q is reachable)
     FSUB    PF0, PZERO, PQY
     ld      a, (ws_kneg)
     ld      c, a
     ld      hl, PQY
+    call    \pfx\()_wsh
     ld      de, PF0
+    call    \pfx\()_wsd
     ld      iy, PQY
+    call    \pfx\()_wsy
     ld      b, FIELD_BYTES
     jp      \pfx\()_select_b            ; k even: k Q = -(k' Q)
 
@@ -504,33 +547,40 @@
     sbc     a, a
     ld      (ws_neg), a
     ld      hl, PS1
+    call    \pfx\()_wsh
     ld      (hl), 0
     ld      de, PS1 + 1
+    call    \pfx\()_wsd
     ld      bc, 2*FIELD_BYTES - 1
     ldir
-    ECC_WS_ENT 0, __\pfx\()_pq
-    ECC_WS_ENT 1, __\pfx\()_r0
-    ECC_WS_ENT 2, __\pfx\()_r1
-    ECC_WS_ENT 3, __\pfx\()_add_result
-    ECC_WS_ENT 4, __\pfx\()_double_result
-    ECC_WS_ENT 5, \t5
-    ECC_WS_ENT 6, __\pfx\()_batch_z
-    ECC_WS_ENT 7, __\pfx\()_batch_z + 2*FIELD_BYTES
+    ECC_WS_ENT 0, __\pfx\()_pq, \pfx
+    ECC_WS_ENT 1, __\pfx\()_r0, \pfx
+    ECC_WS_ENT 2, __\pfx\()_r1, \pfx
+    ECC_WS_ENT 3, __\pfx\()_add_result, \pfx
+    ECC_WS_ENT 4, __\pfx\()_double_result, \pfx
+    ECC_WS_ENT 5, \t5, \pfx
+    ECC_WS_ENT 6, __\pfx\()_batch_z, \pfx
+    ECC_WS_ENT 7, __\pfx\()_batch_z + 2*FIELD_BYTES, \pfx
     ld      hl, __\pfx\()_P_R
     ld      de, PS1Z
+    call    \pfx\()_wsd
     ld      bc, FIELD_BYTES
     ldir                                ; selected table point is affine
     FSUB    PF0, PZERO, PS1Y
     ld      a, (ws_neg)
     ld      c, a
     ld      hl, PS1Y
+    call    \pfx\()_wsh
     ld      de, PF0
+    call    \pfx\()_wsd
     ld      iy, PS1Y
+    call    \pfx\()_wsy
     ld      b, FIELD_BYTES
     jp      \pfx\()_select_b
 ; saved1 |= (DE) & C, affine coordinates only.
 .Lwl_or:
     ld      hl, PS1
+    call    \pfx\()_wsh
     ld      b, 2*FIELD_BYTES
 .Lwl_byte:
     ld      a, (de)
@@ -634,15 +684,18 @@
     ld      (cb_inf), a                 ; acc = O
     ld      hl, __\pfx\()_INF
     ld      de, PS0
+    call    \pfx\()_wsd
     ld      bc, 3*FIELD_BYTES
     ldir
     ld      hl, __\pfx\()_P_R
     ld      de, PS1Z
+    call    \pfx\()_wsd
     ld      bc, FIELD_BYTES
     ldir                                ; table point Z = 1 (never rewritten)
     jr      .Lcb_first                  ; 2 O = O: skip the first doubling
 .Lcb_loop:
     ld      hl, PS0
+    call    \pfx\()_wsh
     call    \pfx\()_point_double        ; acc = 2 acc (out = saved0 is safe)
 .Lcb_first:
 ; ---- idx = k3[i] k2[i] k1[i] k0[i]: strip s byte at cb_ptr - (d/8) s ----
@@ -680,8 +733,10 @@
     cpl
     ld      (cb_iz), a                  ; 0xFF iff idx == 0
     ld      hl, PS1
+    call    \pfx\()_wsh
     ld      (hl), 0
     ld      de, PS1 + 1
+    call    \pfx\()_wsd
     ld      bc, 2*FIELD_BYTES - 1
     ldir
     ld      de, __\pfx\()_COMB
@@ -694,6 +749,7 @@
     cpl
     ld      c, a                        ; C = 0xFF iff j == idx
     ld      hl, PS1
+    call    \pfx\()_wsh
     ld      b, 2*FIELD_BYTES
 .Lcb_byte:
     ld      a, (de)
@@ -751,14 +807,20 @@
     ld      a, (cb_inf)
     ld      c, a
     ld      hl, PRT
+    call    \pfx\()_wsh
     ld      de, PS1
+    call    \pfx\()_wsd
     ld      iy, PRT
+    call    \pfx\()_wsy
     call    \pfx\()_point_select        ; acc = O -> T
     ld      a, (cb_iz)
     ld      c, a
     ld      hl, PRT
+    call    \pfx\()_wsh
     ld      de, PS0
+    call    \pfx\()_wsd
     ld      iy, PS0
+    call    \pfx\()_wsy
     call    \pfx\()_point_select        ; idx = 0 -> keep acc
     ld      a, (cb_iz)
     ld      hl, cb_inf
@@ -796,7 +858,9 @@
     or      a, a
     jr      z, .Lmd_go
     ld      hl, PS1
+    call    \pfx\()_wsh
     ld      de, PS0
+    call    \pfx\()_wsd
     ld      bc, 2*FIELD_BYTES
     ldir                                ; acc = (x, y, ...)
     ld      hl, __\pfx\()_P_R
@@ -813,6 +877,7 @@
     FSUB    PF1, PF1, PS0X              ; H = U2 - X1
     FSUB    PF2, PF2, PS0Y              ; S2 - Y1
     ld      hl, PF1
+    call    \pfx\()_wsh
     call    \pfx\()_ct_is_zero
     inc     a
     jp      z, .Lmd_hzero               ; public: exceptional case
@@ -838,6 +903,7 @@
     ret
 .Lmd_hzero:
     ld      hl, PF2
+    call    \pfx\()_wsh
     call    \pfx\()_ct_is_zero
     inc     a
     jr      z, \pfx\()_dbl_acc          ; acc == A: 2 acc
@@ -848,6 +914,7 @@
 
 \pfx\()_dbl_acc:
     ld      hl, __\pfx\()_saved0
+    call    \pfx\()_wsh
     jp      \pfx\()_point_double
 
 \pfx\()_point_add_vt:
@@ -855,7 +922,9 @@
     or      a, a
     jr      z, .Lav_go
     ld      hl, PS1
+    call    \pfx\()_wsh
     ld      de, PS0
+    call    \pfx\()_wsd
     ld      bc, 3*FIELD_BYTES
     ldir                                ; O + T = T
     xor     a, a
@@ -863,6 +932,7 @@
     ret
 .Lav_go:
     ld      hl, __\pfx\()_saved0
+    call    \pfx\()_wsh
     call    \pfx\()_point_add_ladder
     ld      a, (pa_h)
     or      a, a
@@ -871,7 +941,9 @@
     or      a, a
     jr      z, .Lvt_inf                 ; acc == -T (saved0 already O)
     ld      hl, PS1
+    call    \pfx\()_wsh
     ld      de, PS0
+    call    \pfx\()_wsd
     ld      bc, 3*FIELD_BYTES
     ldir                                ; acc == T: acc = 2 T
     jr      \pfx\()_dbl_acc
@@ -901,24 +973,34 @@
 .macro ECC_VS_TABLE_WNAF pfx
 \pfx\()_vs_table:
     ld      hl, __\pfx\()_pq
+    call    \pfx\()_wsh
     ld      de, PS0
+    call    \pfx\()_wsd
     ld      bc, 3*FIELD_BYTES
     ldir
     ld      hl, PS1
+    call    \pfx\()_wsh
     call    \pfx\()_point_double        ; saved1 = 2Q
     ld      hl, VS_T3
+    call    \pfx\()_wsh
     call    \pfx\()_point_add_ladder    ; 3Q (Jacobian)
     ld      hl, VS_T3
+    call    \pfx\()_wsh
     ld      de, PS0
+    call    \pfx\()_wsd
     ld      bc, 3*FIELD_BYTES
     ldir
     ld      hl, VS_T5
+    call    \pfx\()_wsh
     call    \pfx\()_point_add_ladder    ; 5Q (Jacobian)
     ld      hl, VS_T5
+    call    \pfx\()_wsh
     ld      de, PS0
+    call    \pfx\()_wsd
     ld      bc, 3*FIELD_BYTES
     ldir
     ld      hl, VS_T7
+    call    \pfx\()_wsh
     call    \pfx\()_point_add_ladder    ; 7Q (Jacobian)
     ; Fall through into batch normalization.
     ; Saves Z(T3), Z(T5), Z(T7); computes prefix products in Z slots;
@@ -927,15 +1009,21 @@
 \pfx\()_vs_normalize_qtab:
     ; --- save original Z values ---
     ld      hl, VS_T3 + 2*FIELD_BYTES
+    call    \pfx\()_wsh
     ld      de, __\pfx\()_batch_z
+    call    \pfx\()_wsd
     ld      bc, FIELD_BYTES
     ldir                                ; batch_z[0] = Z(T3)
     ld      hl, VS_T5 + 2*FIELD_BYTES
+    call    \pfx\()_wsh
     ld      de, __\pfx\()_batch_z + FIELD_BYTES
+    call    \pfx\()_wsd
     ld      bc, FIELD_BYTES
     ldir                                ; batch_z[1] = Z(T5)
     ld      hl, VS_T7 + 2*FIELD_BYTES
+    call    \pfx\()_wsh
     ld      de, __\pfx\()_batch_z + 2*FIELD_BYTES
+    call    \pfx\()_wsd
     ld      bc, FIELD_BYTES
     ldir                                ; batch_z[2] = Z(T7)
     ; --- build prefix products (overwrite Z slots) ---
@@ -945,7 +1033,9 @@
     FMUL    VS_T7 + 2*FIELD_BYTES, VS_T5 + 2*FIELD_BYTES, __\pfx\()_batch_z + 2*FIELD_BYTES
     ; --- invert the total product ---
     ld      hl, VS_T7 + 2*FIELD_BYTES
+    call    \pfx\()_wsh
     ld      bc, PF3
+    call    \pfx\()_wsb
     call    \pfx\()_fe_inv              ; PF3 = 1 / (Z3*Z5*Z7)
     ; --- unwind: T7 first ---
     ; z7_inv = PF3 * prefix[T5..T3] = PF3 * (Z3*Z5)
@@ -975,19 +1065,27 @@
 
 \pfx\()_vs_wnaf:
     ld      hl, VS_DIG
+    call    \pfx\()_wsh
     ld      (hl), 0
     ld      de, VS_DIG + 1
+    call    \pfx\()_wsd
     ld      bc, VS_WK + FIELD_BYTES - VS_DIG
     ldir                                ; codes = 0, work[FIELD_BYTES] = 0
     ld      hl, __\pfx\()_x
+    call    \pfx\()_wsh
     ld      de, VS_WK
+    call    \pfx\()_wsd
     ld      bc, FIELD_BYTES
     ldir                                ; work = u2
     or      a, a
     sbc     hl, hl
     ld      (vs_i), hl
 .Lwn_loop:
-    ld      a, (VS_WK)
+    push    hl
+    ld      hl, VS_WK
+    call    \pfx\()_wsh
+    ld      a, (hl)                    
+    pop     hl
     rrca
     jr      nc, .Lwn_shift              ; even: digit 0
     rlca
@@ -999,6 +1097,7 @@
     sub     a, c                        ; |d| = 16 - (k mod 16); d < 0
     ld      c, a
     ld      hl, VS_WK
+    call    \pfx\()_wsh
     add     a, (hl)
     ld      (hl), a                     ; k += |d|  (low nibble -> 0)
     ld      b, FIELD_BYTES
@@ -1013,9 +1112,17 @@
     jr      .Lwn_store
 .Lwn_pos:
     ld      c, a
-    ld      a, (VS_WK)
+    push    hl
+    ld      hl, VS_WK
+    call    \pfx\()_wsh
+    ld      a, (hl)                    
+    pop     hl
     sub     a, c                        ; k -= d  (low nibble -> 0, no borrow)
-    ld      (VS_WK), a
+    push    hl
+    ld      hl, VS_WK
+    call    \pfx\()_wsh
+    ld      (hl), a                    
+    pop     hl
     ld      a, c
 .Lwn_store:
     ld      c, a
@@ -1023,6 +1130,7 @@
     srl     h
     rr      l
     ld      de, VS_DIG
+    call    \pfx\()_wsd
     add     hl, de                      ; byte i >> 1
     ld      a, (vs_i)
     rrca                                ; CF = i & 1
@@ -1037,6 +1145,7 @@
     ld      (hl), a
 .Lwn_shift:
     ld      hl, VS_WK + FIELD_BYTES
+    call    \pfx\()_wsh
     ld      b, FIELD_BYTES + 1
     or      a, a
 .Lwn_sh:
@@ -1049,7 +1158,7 @@
     ld      de, SCALAR_BITS + 1
     or      a, a
     sbc     hl, de
-    jr      nz, .Lwn_loop
+    jp      nz, .Lwn_loop
     ret
 .endm
 
@@ -1070,6 +1179,7 @@
     ld      (pi_src), hl
     ex      de, hl
     ld      hl, PF0
+    call    \pfx\()_wsh
     ld      iy, __\pfx\()_P
     ld      c, 0
     call    \pfx\()_import_be
@@ -1080,15 +1190,17 @@
     add     hl, de
     ex      de, hl
     ld      hl, PF1
+    call    \pfx\()_wsh
     ld      iy, __\pfx\()_P
     ld      c, 0
     call    \pfx\()_import_be
     or      a, a
     jp      z, .Lpi_fail
-    FMUL    PQX, PF0, __\pfx\()_P_R2
-    FMUL    PQY, PF1, __\pfx\()_P_R2
+    FMUL    PQX, PF0, WC_P_R2
+    FMUL    PQY, PF1, WC_P_R2
     ld      hl, __\pfx\()_P_R
     ld      de, PQZ
+    call    \pfx\()_wsd
     ld      bc, FIELD_BYTES
     ldir
     FSQ     PF2, PQY                    ; y^2
@@ -1097,9 +1209,11 @@
     FADD    PF4, PQX, PQX
     FADD    PF4, PF4, PQX               ; 3x
     FSUB    PF3, PF3, PF4
-    FADD    PF3, PF3, __\pfx\()_P_B_R   ; x^3 - 3x + b
+    FADD    PF3, PF3, WC_P_B_R   ; x^3 - 3x + b
     ld      hl, PF2
+    call    \pfx\()_wsh
     ld      de, PF3
+    call    \pfx\()_wsd
     jp      \pfx\()_eq\nb
 .Lpi_fail:
     xor     a, a
@@ -1127,6 +1241,7 @@
 .macro ECC_DI_EXIT pfx, reload, fast_start, fast_len
 \pfx\()_di:
     call    \pfx\()_wipe                ; zero scratch (establishes mm_acc[3] = 0)
+    call    \pfx\()_ws_consts           ; ROM field constants -> workspace copies
     ld      a, i                        ; PV = IFF1
     jp      pe, .Lpd_on                 ; PV set = interrupts enabled
     xor     a, a
@@ -1172,5 +1287,84 @@
     add     hl, de
     or      a, a
     sbc     hl, de
+    ret
+
+; pfx_ws_consts: copy the ROM constants that field-op macros take as operands
+;   into their workspace slots (WC_*), so every macro operand is a workspace
+;   offset.  WC_ZERO needs no copy: the C wrapper zeroes the block.
+\pfx\()_ws_consts:
+    ld      hl, __\pfx\()_ONE
+    ld      de, WC_ONE
+    call    \pfx\()_ws_copy
+    ld      hl, __\pfx\()_P_R
+    ld      de, WC_P_R
+    call    \pfx\()_ws_copy
+    ld      hl, __\pfx\()_P_R2
+    ld      de, WC_P_R2
+    call    \pfx\()_ws_copy
+    ld      hl, __\pfx\()_N_R2
+    ld      de, WC_N_R2
+    call    \pfx\()_ws_copy
+    ld      hl, __\pfx\()_P_B_R
+    ld      de, WC_P_B_R
+\pfx\()_ws_copy:                     ; (base + DE)[0..FIELD_BYTES) = (HL)
+    call    \pfx\()_wsd
+    ld      bc, FIELD_BYTES
+    ldir
+    ret
+
+; Heap workspace addressing.  The large point/scalar arrays live in a block
+; the C wrapper (ecc_ws.c) allocates per public call; their labels are
+; offsets into it, and _tls_ecc_ws holds its base.
+;   pfx_wsh / wsd / wsb / wsy: HL / DE / BC / IY += base.  Preserve AF and
+;     every other register (sites that load an address keep their flags).
+;   pfx_ws3: BC, HL and DE += base (a field-op macro's o, a, b).  Preserves AF.
+\pfx\()_wsh:
+    push    af
+    push    de
+    ld      de, (_tls_ecc_ws)
+    add     hl, de
+    pop     de
+    pop     af
+    ret
+\pfx\()_wsd:
+    ex      de, hl
+    call    \pfx\()_wsh
+    ex      de, hl
+    ret
+\pfx\()_wsb:
+    push    hl
+    push    bc
+    pop     hl
+    call    \pfx\()_wsh
+    push    hl
+    pop     bc
+    pop     hl
+    ret
+\pfx\()_wsy:
+    push    hl
+    push    iy
+    pop     hl
+    call    \pfx\()_wsh
+    push    hl
+    pop     iy
+    pop     hl
+    ret
+\pfx\()_ws3:
+    push    af
+    push    hl                          ; a
+    ld      hl, (_tls_ecc_ws)
+    add     hl, de
+    ex      de, hl                      ; DE = base + b
+    ld      hl, (_tls_ecc_ws)
+    add     hl, bc
+    push    hl
+    pop     bc                          ; BC = base + o
+    pop     hl
+    push    de
+    ld      de, (_tls_ecc_ws)
+    add     hl, de                      ; HL = base + a
+    pop     de
+    pop     af
     ret
 .endm

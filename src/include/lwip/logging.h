@@ -1079,6 +1079,11 @@ typedef enum lwip_error_id
     LWIP_E0318 = 0x0318, // tls_recv_server_hello(): the server's hybrid key share was rejected (extra = alert: 0x2F wrong length or bad X25519 / P-256 share, 0x50 decapsulation failure). Trigger: `tls_hybrid_client_finish != 0` @peer:60
     LWIP_E031A = 0x031A, // tls_send_client_hello(): an HRR selected SecP256r1MLKEM768 but the P-256 half of the share is not ready yet. Trigger: `hybrid_share == TLS_NAMED_GROUP_SECP256R1MLKEM768 && !(ctx->keyshare_ready & TLS_KEYSHARE_P256_READY)` @tls:60
     LWIP_E031B = 0x031B, // tls_recv_server_hello(): the server selected X25519 although our ClientHello carried a hybrid share (illegal_parameter). Trigger: `ctx->hybrid_mode != TLS_HYBRID_OFF && ctx->share_group != TLS_NAMED_GROUP_X25519` @peer:60
+    LWIP_E031C = 0x031C, // tls_hkdf_expand_label(): the heap could not supply the HkdfLabel builder buffer. Trigger: `!hkdf_label` @memory:85 @crypto:10
+    LWIP_E031D = 0x031D, // tls_rsa_encrypt(): the heap could not supply powmod's 2*mod_len working area. Trigger: `!rsa_powmod_acquire(key->mod_len)` @memory:85 @crypto:10
+    LWIP_E031E = 0x031E, // tls_rsa_decrypt_signature(): the heap could not supply powmod's 2*mod_len working area. Trigger: `!rsa_powmod_acquire(key->mod_len)` @memory:85 @crypto:10
+    LWIP_E031F = 0x031F, // altcp_tls_ce_ws_reserve(): the heap still could not supply the handshake's crypto workspace after the last retry; the handshake fails. Trigger: `state->ws_tries >= ALTCP_TLS_CE_WS_RETRIES` @memory:90 @tls:10
+    LWIP_E0320 = 0x0320, // altcp_tls_ce_server_process(): no crypto workspace for the server handshake after every retry; the connection is aborted. Trigger: `reserved < 0` @memory:90 @tls:10
     /* error-ids:end */
 } lwip_error_id_t;
 

@@ -9,6 +9,11 @@
  *
  * Interrupt safety: each call saves IFF1, asserts DI for the duration, and
  * restores IFF1 on return. Scratch memory is wiped on entry and exit.
+ *
+ * Memory: each call takes a ~1.8 KiB workspace from the lwIP heap
+ * (src/tls/core/ecc_ws.c) and wipes and frees it before returning. A call
+ * returns false if the heap cannot supply it, or if another P-256/P-384
+ * call is already in progress (the functions are not reentrant).
  */
 
 #ifndef tls_p256_h

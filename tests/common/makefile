@@ -43,9 +43,8 @@ TLS_ASM_RSA := $(TLS_CORE_REL)/primitives/rsa.s
 TLS_ASM_HELPERS := $(TLS_CORE_REL)/share/helpers.s
 TLS_ASM_RANDOM := $(TLS_CORE_REL)/primitives/random.s
 TLS_ASM_CRYPTO_GUARD := $(TLS_CORE_REL)/share/crypto_guard.s
-# Documentation translation unit for the linker-provided scratch layout.
-TLS_ASM_MEMORY := $(TLS_CORE_REL)/share/memory.s
-
-TLS_ASM_AES := $(TLS_ASM_BYTES) $(TLS_ASM_RSA) $(TLS_ASM_CRYPTO_GUARD) $(TLS_ASM_MEMORY)
-TLS_ASM_HASH := $(TLS_ASM_SHA256) $(TLS_ASM_BYTES) $(TLS_ASM_RSA) $(TLS_ASM_RANDOM) $(TLS_ASM_CRYPTO_GUARD) $(TLS_ASM_MEMORY)
-TLS_ASM_TLS_FULL := $(TLS_ASM_SHA256) $(TLS_ASM_BYTES) $(TLS_ASM_RSA) $(TLS_ASM_HELPERS) $(TLS_ASM_RANDOM) $(TLS_ASM_CRYPTO_GUARD) $(TLS_ASM_MEMORY)
+# rsa.s reads powmod's working-area pointer (tls_powmod_ws_end) from rsa.c,
+# so a static build that assembles rsa.s must also compile rsa.c or define it.
+TLS_ASM_AES := $(TLS_ASM_BYTES) $(TLS_ASM_RSA) $(TLS_ASM_CRYPTO_GUARD)
+TLS_ASM_HASH := $(TLS_ASM_SHA256) $(TLS_ASM_BYTES) $(TLS_ASM_RSA) $(TLS_ASM_RANDOM) $(TLS_ASM_CRYPTO_GUARD)
+TLS_ASM_TLS_FULL := $(TLS_ASM_SHA256) $(TLS_ASM_BYTES) $(TLS_ASM_RSA) $(TLS_ASM_HELPERS) $(TLS_ASM_RANDOM) $(TLS_ASM_CRYPTO_GUARD)
