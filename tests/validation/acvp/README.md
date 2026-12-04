@@ -12,11 +12,16 @@ general-purpose JSON parser is placed on the calculator.
 Implemented ACVP adapters:
 
 - `SHA2-256`, `SHA2-384`, and `SHA2-512` revision 1.0 AFT and standard MCT groups
-- `SHA3-256` and `SHA3-512` revision 2.0 AFT and standard MCT groups (the
+- `SHA3-256` and `SHA3-512` revision 2.0 AFT and MCT groups, both the
+  `standard` and `alternate` MCT versions, from seeds of any byte length (the
   fast self-test corpus carries AFT only; one MCT seed costs ~36 minutes)
-- `SHAKE-128` and `SHAKE-256` revision 1.0 AFT and VOT groups (byte-oriented,
-  outputs up to 8180 bytes per request; SHAKE MCT is not implemented)
+- `SHAKE-128` and `SHAKE-256` revisions FIPS202 and 1.0, AFT and VOT groups
+  (byte-oriented, per-test `outLen`, outputs up to 8180 bytes per request).
+  FIPS202 is the revision libacvp registers and has no MCT; revision 1.0 MCT
+  is not implemented
 - `HMAC-SHA2-256`, `HMAC-SHA2-384`, and `HMAC-SHA2-512` revision 1.0 and 2.0 AFT groups
+- `HMAC-SHA3-256` and `HMAC-SHA3-512` revision 1.0 and 2.0 AFT groups, through
+  the generic HMAC and hash front ends (block size = SHA-3 rate)
 - `ACVP-AES-CBC` AFT and MCT, plus `ACVP-AES-GCM` and `ACVP-AES-CCM` AFT
 - PBKDF2-HMAC-SHA-256 and SP 800-56C rev. 1 KDA/HKDF-SHA-256
 - RSA PSS and PKCS#1 v1.5 signature verification with SHA2-256 and e=65537

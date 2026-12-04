@@ -25,6 +25,10 @@
 #include <lwip/cryptography/passwords.h>
 #include <lwip/cryptography/rsa.h>
 #include <lwip/cryptography/x25519.h>
+#include <lwip/cryptography/sha3.h>
+#include <lwip/cryptography/mlkem.h>
+#include <lwip/cryptography/hybrid.h>
+#include <lwip/cryptography/random.h>
 #include <lwip.h>
 
 #define BENCH_APPVAR "TLSBENCH"
@@ -432,6 +436,137 @@ static void bench_p384(void)
     bench_sink += (uint32_t)ok + pub[0] + sig[0];
 }
 
+/* --- SHA-3 / SHAKE (FIPS 202) -------------------------------------------- */
+
+static void bench_sha3(void)
+{
+    static uint8_t out[64];
+    struct tls_sha3_context ctx;
+    clock_t t0 = clock();
+    for (unsigned r = 0; r < 4u; r++)
+    {
+        tls_sha3_256_init(&ctx);
+        tls_sha3_256_update(&ctx, bench_buf, 1024u);
+        tls_sha3_256_digest(&ctx, out);
+    }
+    bench_emit("sha3_256_1024", (uint32_t)(clock() - t0), 4u * 1024u);
+    t0 = clock();
+    for (unsigned r = 0; r < 4u; r++)
+    {
+        tls_shake128_init(&ctx);
+        tls_shake128_update(&ctx, bench_buf, 32u);
+        tls_shake128_squeeze(&ctx, bench_out, 1024u);
+    }
+    bench_emit("shake128_squeeze_1024", (uint32_t)(clock() - t0), 4u * 1024u);
+    tls_sha3_clear(&ctx);
+    bench_sink += out[0] + bench_out[0];
+}
+
+/* --- ML-KEM (FIPS 203) and TLS hybrid key shares ------------------------- */
+
+static uint8_t kem_ek[TLS_MLKEM768_EK_LEN], kem_dk[TLS_MLKEM768_DK_LEN];
+static uint8_t kem_ct[TLS_HYBRID_SERVER_SHARE_MAX], kem_share[TLS_HYBRID_CLIENT_SHARE_MAX];
+static uint8_t kem_ss[64], kem_ss2[64];
+
+/* ML-KEM-768 keygen/encaps need a 192-bit RBG (FIPS 203 Section 3.3). */
+static bool bench_rng_192(void)
+{
+    uint32_t start = lwip_now_ms();
+    while (tls_rng_available_strength() < TLS_RNG_STRENGTH_192)
+    {
+        tls_rng_state_t st = tls_rng_status();
+        if (st == TLS_RNG_STOPPED || st == TLS_RNG_FAILED ||
+            (uint32_t)(lwip_now_ms() - start) >= 120000u)
+        {
+            bench_emit("rng_state", (uint32_t)st, (uint32_t)tls_rng_available_strength());
+            return false;
+        }
+        lwip_service_events();
+    }
+    return true;
+}
+
+static void bench_mlkem(void)
+{
+    clock_t t0;
+    bool ok;
+
+    t0 = clock();
+    ok = tls_mlkem512_keygen(kem_ek, kem_dk);
+    bench_emit("mlkem512_keygen", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    t0 = clock();
+    ok = ok && tls_mlkem512_encaps(kem_ct, kem_ss, kem_ek);
+    bench_emit("mlkem512_encaps", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    t0 = clock();
+    ok = ok && tls_mlkem512_decaps(kem_ss2, kem_ct, kem_dk);
+    bench_emit("mlkem512_decaps", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+
+    t0 = clock();
+    ok = tls_mlkem768_keygen(kem_ek, kem_dk);
+    bench_emit("mlkem768_keygen", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    t0 = clock();
+    ok = ok && tls_mlkem768_encaps(kem_ct, kem_ss, kem_ek);
+    bench_emit("mlkem768_encaps", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    t0 = clock();
+    ok = ok && tls_mlkem768_decaps(kem_ss2, kem_ct, kem_dk);
+    bench_emit("mlkem768_decaps", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    bench_sink += kem_ss[0] + kem_ss2[0];
+}
+
+/* One full hybrid exchange per group, timed per step: client keygen (ML-KEM
+ * half), server_respond (ECDH + ek check + encaps), client_finish (ECDH +
+ * decaps), and the TLS 1.3 handshake secret from the 64-byte secret. The
+ * ECDH key pairs are generated outside the timed steps. */
+static void bench_hybrid(void)
+{
+    uint8_t cpriv[32], spriv[32], cpub[65], spub[65], hs[32];
+    clock_t t0;
+    bool ok;
+    uint8_t a;
+
+    for (unsigned i = 0; i < 32u; i++)
+    {
+        cpriv[i] = (uint8_t)(0x40u + i);
+        spriv[i] = (uint8_t)(0x90u + i);
+    }
+    /* X25519MLKEM768 */
+    ok = tls_x25519_publickey(cpub, cpriv, NULL, NULL) &&
+         tls_x25519_publickey(spub, spriv, NULL, NULL);
+    t0 = clock();
+    ok = ok && tls_x25519mlkem768_client_keygen(kem_dk);
+    bench_emit("x25519mlkem768_client_keygen", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    tls_x25519mlkem768_client_share(kem_share, kem_dk, cpub);
+    t0 = clock();
+    a = tls_x25519mlkem768_server_respond(kem_ct, kem_ss, kem_share,
+                                          TLS_X25519MLKEM768_CLIENT_SHARE_LEN, spriv, spub);
+    bench_emit("x25519mlkem768_server_respond", (uint32_t)(clock() - t0), ok && !a ? 1u : 0u);
+    t0 = clock();
+    a |= tls_x25519mlkem768_client_finish(kem_ss2, kem_ct, TLS_X25519MLKEM768_SERVER_SHARE_LEN,
+                                          kem_dk, cpriv);
+    bench_emit("x25519mlkem768_client_finish", (uint32_t)(clock() - t0),
+               ok && !a && !memcmp(kem_ss, kem_ss2, 64) ? 1u : 0u);
+    t0 = clock();
+    ok = tls_key_schedule_handshake_secret(TLS_HASH_SHA256, NULL, 0, kem_ss2, 64, hs);
+    bench_emit("tls13_handshake_secret_64", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+
+    /* SecP256r1MLKEM768 */
+    ok = tls_p256_publickey(cpub, cpriv) && tls_p256_publickey(spub, spriv);
+    t0 = clock();
+    ok = ok && tls_x25519mlkem768_client_keygen(kem_dk);
+    bench_emit("secp256r1mlkem768_client_keygen", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    tls_secp256r1mlkem768_client_share(kem_share, kem_dk, cpub);
+    t0 = clock();
+    a = tls_secp256r1mlkem768_server_respond(kem_ct, kem_ss, kem_share,
+                                             TLS_SECP256R1MLKEM768_CLIENT_SHARE_LEN, spriv, spub);
+    bench_emit("secp256r1mlkem768_server_respond", (uint32_t)(clock() - t0), ok && !a ? 1u : 0u);
+    t0 = clock();
+    a |= tls_secp256r1mlkem768_client_finish(kem_ss2, kem_ct, TLS_SECP256R1MLKEM768_SERVER_SHARE_LEN,
+                                             kem_dk, cpriv);
+    bench_emit("secp256r1mlkem768_client_finish", (uint32_t)(clock() - t0),
+               ok && !a && !memcmp(kem_ss, kem_ss2, 64) ? 1u : 0u);
+    bench_sink += hs[0] + kem_ss2[0];
+}
+
 int main(void)
 {
     os_ClrHome();
@@ -459,7 +594,20 @@ int main(void)
         bench_emit("probe_stack_addr", (uint32_t)(uintptr_t)&probe_local, 0);
         bench_emit("probe_bss_addr", (uint32_t)(uintptr_t)bench_buf, 0);
     }
+    /* The RNG reaches 192-bit strength while the calculator is otherwise idle;
+     * take the ML-KEM / hybrid measurements first, before the long CPU-bound
+     * sweeps below starve its entropy sampling. */
+    bool rng_192 = bench_rng_192();
     bench_emit("marker_start", 0, 0);
+    if (rng_192)
+    {
+        bench_mlkem();
+        bench_hybrid();
+    }
+    else
+    {
+        bench_emit("mlkem_rng_unavailable", 0, 0);
+    }
     bench_sha256_sweep();
     bench_sha384_sweep();
     bench_hmac_sweep();
@@ -473,6 +621,7 @@ int main(void)
     bench_x25519();
     bench_p256();
     bench_p384();
+    bench_sha3();
     bench_emit("sink", bench_sink, 0);
     bench_emit("marker_done", 0, 0);
 

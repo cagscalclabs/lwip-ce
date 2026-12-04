@@ -67,10 +67,30 @@ OP_SHAKE128 = 37
 OP_SHAKE256 = 38
 OP_SHA3_256_MCT = 39
 OP_SHA3_512_MCT = 40
+OP_MLKEM_DECAPS = 41     # set(0=512, 1=768) || dk || c          -> k (32)
+OP_MLKEM_EK_CHECK = 42   # set || ek                             -> 1 byte (1 = pass)
+OP_MLKEM_DK_CHECK = 43   # set || dk                             -> 1 byte (1 = pass)
+OP_TLS13_KDF = 44        # see _tls13_kdf_payload               -> 8 secrets
+OP_HMAC_SHA3_256 = 45    # keyLen(2) || macLen(2) || key || msg  -> mac
+OP_HMAC_SHA3_512 = 46    # keyLen(2) || macLen(2) || key || msg  -> mac
+OP_SHA3_256_MCT_ALT = 47 # seed (any length)                     -> MD[1000]
+OP_SHA3_512_MCT_ALT = 48 # seed (any length)                     -> MD[1000]
 
-# algorithm -> (digest op, MCT op, digest bytes)
-SHA3_PARAMS = {"SHA3-256": (OP_SHA3_256, OP_SHA3_256_MCT, 32),
-               "SHA3-512": (OP_SHA3_512, OP_SHA3_512_MCT, 64)}
+# ML-KEM parameter sets the calculator implements (no ML-KEM-1024).
+MLKEM_SETS = {"ML-KEM-512": 0, "ML-KEM-768": 1}
+TLS13_HASHES = {"SHA2-256": (0, 32), "SHA2-384": (1, 48)}
+TLS13_SECRETS = ("clientEarlyTrafficSecret", "earlyExporterMasterSecret",
+                 "clientHandshakeTrafficSecret", "serverHandshakeTrafficSecret",
+                 "clientApplicationTrafficSecret", "serverApplicationTrafficSecret",
+                 "exporterMasterSecret", "resumptionMasterSecret")
+
+# algorithm -> (digest op, standard MCT op, alternate MCT op, digest bytes)
+SHA3_PARAMS = {"SHA3-256": (OP_SHA3_256, OP_SHA3_256_MCT, OP_SHA3_256_MCT_ALT, 32),
+               "SHA3-512": (OP_SHA3_512, OP_SHA3_512_MCT, OP_SHA3_512_MCT_ALT, 64)}
+SHA3_MCT_SEED_MAX = 8128  # calculator working buffer (result minus digest slot)
+# algorithm -> (op, maximum MAC bits, hashlib name)
+HMAC_SHA3_PARAMS = {"HMAC-SHA3-256": (OP_HMAC_SHA3_256, 256, "sha3_256"),
+                    "HMAC-SHA3-512": (OP_HMAC_SHA3_512, 512, "sha3_512")}
 # algorithm -> (op, default AFT output bits)
 SHAKE_PARAMS = {"SHAKE-128": (OP_SHAKE128, 128), "SHAKE-256": (OP_SHAKE256, 256)}
 SHAKE_MAX_OUT_BYTES = 8180  # calculator response buffer minus frame header
@@ -179,9 +199,13 @@ def _sha384_vector_set(vector: dict, backend: Backend) -> dict:
 
 
 def _sha3_vector_set(vector: dict, backend: Backend) -> dict:
-    """SHA3-256/512 AFT and standard MCT (MD[i] = SHA3(MD[i-1]), 1000 per output)."""
+    """SHA3-256/512 AFT and MCT, standard or alternate (ACVP SHA3 6.2.1).
+
+    standard:  MSG = MD[i-1].
+    alternate: MSG = MD[i-1] truncated or zero-padded to the initial seed
+               length, for every iteration of every outer round."""
     algorithm = vector["algorithm"]
-    op, mct_op, size = SHA3_PARAMS[algorithm]
+    op, std_op, alt_op, size = SHA3_PARAMS[algorithm]
     groups = []
     for group in vector.get("testGroups", []):
         test_type = group.get("testType")
@@ -192,17 +216,23 @@ def _sha3_vector_set(vector: dict, backend: Backend) -> dict:
                 if len(digest) != size:
                     raise AcvpError(f"calculator returned a wrongly sized {algorithm} digest")
                 tests.append({"tcId": test["tcId"], "md": digest.hex().upper()})
-        elif test_type == "MCT" and group.get("mctVersion", "standard") == "standard":
+        elif test_type == "MCT" and group.get("mctVersion", "standard") in ("standard", "alternate"):
+            alternate = group.get("mctVersion") == "alternate"
             for test in group.get("tests", []):
                 seed = _byte_message(test)
-                if len(seed) != size:
-                    raise AcvpError(f"{algorithm} MCT seed must be {size * 8} bits")
+                if len(seed) > SHA3_MCT_SEED_MAX:
+                    raise AcvpError(f"{algorithm} MCT seed exceeds {SHA3_MCT_SEED_MAX} bytes")
+                initial_len = len(seed)
                 iterations = []
                 for _ in range(100):
-                    seed = backend(mct_op, seed)
-                    if len(seed) != size:
+                    md = backend(alt_op if alternate else std_op, seed)
+                    if len(md) != size:
                         raise AcvpError(f"calculator returned a wrongly sized {algorithm} MCT digest")
-                    iterations.append({"md": seed.hex().upper()})
+                    iterations.append({"md": md.hex().upper()})
+                    # Next outer round: standard reseeds with MD[1000]; alternate
+                    # keeps every message at the initial seed length.
+                    seed = (md[:initial_len] + bytes(max(0, initial_len - size))
+                            if alternate else md)
                 tests.append({"tcId": test["tcId"], "resultsArray": iterations})
         else:
             raise AcvpError(f"unsupported {algorithm} test group {test_type!r}")
@@ -211,7 +241,10 @@ def _sha3_vector_set(vector: dict, backend: Backend) -> dict:
 
 
 def _shake_vector_set(vector: dict, backend: Backend) -> dict:
-    """SHAKE-128/256 AFT (default output length) and VOT (per-test outLen)."""
+    """SHAKE-128/256 AFT and VOT, revisions 1.0 and FIPS202 (no MCT in either here).
+
+    Revision FIPS202 carries an outLen on every test; revision 1.0 AFT uses the
+    default output length (128/256 bits) when outLen is absent."""
     algorithm = vector["algorithm"]
     op, default_bits = SHAKE_PARAMS[algorithm]
     groups = []
@@ -221,7 +254,7 @@ def _shake_vector_set(vector: dict, backend: Backend) -> dict:
             raise AcvpError(f"unsupported {algorithm} test group {test_type!r}")
         tests = []
         for test in group.get("tests", []):
-            out_bits = test.get("outLen", default_bits) if test_type == "VOT" else default_bits
+            out_bits = test.get("outLen", default_bits)
             if not isinstance(out_bits, int) or out_bits <= 0 or out_bits % 8:
                 raise AcvpError(f"tcId {test.get('tcId')}: only byte-aligned SHAKE output is supported")
             if out_bits // 8 > SHAKE_MAX_OUT_BYTES:
@@ -232,6 +265,83 @@ def _shake_vector_set(vector: dict, backend: Backend) -> dict:
             response = {"tcId": test["tcId"], "md": output.hex().upper()}
             if test_type == "VOT":
                 response["outLen"] = out_bits
+            tests.append(response)
+        groups.append({"tgId": group["tgId"], "tests": tests})
+    return {"vsId": vector["vsId"], "testGroups": groups}
+
+
+def _mlkem_vector_set(vector: dict, backend: Backend) -> dict:
+    """ML-KEM encapDecap: decapsulation (VAL, expanded dk) and both key checks.
+
+    keyGen and encapsulation need caller-chosen seeds, which the release
+    library deliberately does not expose, so they are not registered."""
+    if vector.get("mode") != "encapDecap":
+        raise AcvpError(f"unsupported ML-KEM mode {vector.get('mode')!r}")
+    groups = []
+    for group in vector.get("testGroups", []):
+        name, function = group.get("parameterSet"), group.get("function")
+        if name not in MLKEM_SETS:
+            raise AcvpError(f"unsupported ML-KEM parameter set {name!r}")
+        prefix = bytes([MLKEM_SETS[name]])
+        tests = []
+        for test in group.get("tests", []):
+            if function == "decapsulation":
+                if group.get("keyFormat", "expanded") != "expanded":
+                    raise AcvpError("only expanded ML-KEM decapsulation keys are supported")
+                dk = bytes.fromhex(test.get("dk") or group["dk"])
+                k = backend(OP_MLKEM_DECAPS, prefix + dk + bytes.fromhex(test["c"]))
+                if len(k) != 32:
+                    raise AcvpError("calculator returned a wrongly sized ML-KEM shared secret")
+                tests.append({"tcId": test["tcId"], "k": k.hex().upper()})
+            elif function in ("encapsulationKeyCheck", "decapsulationKeyCheck"):
+                field, op = (("ek", OP_MLKEM_EK_CHECK) if function == "encapsulationKeyCheck"
+                             else ("dk", OP_MLKEM_DK_CHECK))
+                result = backend(op, prefix + bytes.fromhex(test.get(field) or group[field]))
+                if len(result) != 1:
+                    raise AcvpError("calculator returned a malformed ML-KEM key-check result")
+                tests.append({"tcId": test["tcId"], "testPassed": result[0] == 1})
+            else:
+                raise AcvpError(f"unsupported ML-KEM function {function!r}")
+        groups.append({"tgId": group["tgId"], "tests": tests})
+    return {"vsId": vector["vsId"], "testGroups": groups}
+
+
+def _tls13_kdf_payload(hash_id: int, psk: bytes | None, dhe: bytes | None,
+                       messages: list[bytes]) -> bytes:
+    """hash(0=SHA-256,1=SHA-384) || flags(bit0 psk, bit1 dhe) || be16-prefixed
+    psk, dhe, ClientHello, ServerHello, server Finished, client Finished."""
+    flags = (psk is not None) | ((dhe is not None) << 1)
+    out = bytes([hash_id, flags])
+    for field in (psk or b"", dhe or b"", *messages):
+        out += struct.pack("!H", len(field)) + field
+    return out
+
+
+def _tls13_kdf_vector_set(vector: dict, backend: Backend) -> dict:
+    """TLS-v1.3 KDF (RFC 8446 7.1). A missing psk or dhe is hash-length zeros."""
+    if vector.get("mode") != "KDF":
+        raise AcvpError(f"unsupported TLS-v1.3 mode {vector.get('mode')!r}")
+    groups = []
+    for group in vector.get("testGroups", []):
+        if group.get("hmacAlg") not in TLS13_HASHES:
+            raise AcvpError(f"unsupported TLS-v1.3 hmacAlg {group.get('hmacAlg')!r}")
+        hash_id, size = TLS13_HASHES[group["hmacAlg"]]
+        mode = group.get("runningMode")
+        if mode not in ("DHE", "PSK", "PSK-DHE"):
+            raise AcvpError(f"unsupported TLS-v1.3 runningMode {mode!r}")
+        tests = []
+        for test in group.get("tests", []):
+            psk = bytes.fromhex(test["psk"]) if "PSK" in mode and test.get("psk") else None
+            dhe = bytes.fromhex(test["dhe"]) if "DHE" in mode and test.get("dhe") else None
+            messages = [bytes.fromhex(test[name]) for name in
+                        ("helloClientRandom", "helloServerRandom",
+                         "finishedServerRandom", "finishedClientRandom")]
+            out = backend(OP_TLS13_KDF, _tls13_kdf_payload(hash_id, psk, dhe, messages))
+            if len(out) != 8 * size:
+                raise AcvpError("calculator returned a wrongly sized TLS-v1.3 KDF result")
+            response = {"tcId": test["tcId"]}
+            for i, name in enumerate(TLS13_SECRETS):
+                response[name] = out[i * size:(i + 1) * size].hex().upper()
             tests.append(response)
         groups.append({"tgId": group["tgId"], "tests": tests})
     return {"vsId": vector["vsId"], "testGroups": groups}
@@ -333,6 +443,33 @@ def _hmac_sha512_vector_set(vector: dict, backend: Backend) -> dict:
             mac = backend(OP_HMAC_SHA2_512, payload)
             if len(mac) != mac_bits // 8:
                 raise AcvpError("calculator returned an incorrectly sized HMAC-SHA512")
+            tests.append({"tcId": test["tcId"], "mac": mac.hex().upper()})
+        groups.append({"tgId": group["tgId"], "tests": tests})
+    return {"vsId": vector["vsId"], "testGroups": groups}
+
+
+def _hmac_sha3_vector_set(vector: dict, backend: Backend) -> dict:
+    """HMAC-SHA3-256/512 AFT (same wire format as the HMAC-SHA2 operations)."""
+    algorithm = vector["algorithm"]
+    operation, max_bits, _ = HMAC_SHA3_PARAMS[algorithm]
+    groups = []
+    for group in vector.get("testGroups", []):
+        if group.get("testType", "AFT") != "AFT":
+            raise AcvpError(f"unsupported {algorithm} test group {group.get('testType')!r}")
+        tests = []
+        for test in group.get("tests", []):
+            key = _hex(test.get("key"), "key")
+            key_len = test.get("keyLen", group.get("keyLen", len(key) * 8))
+            mac_bits = test.get("macLen", group.get("macLen"))
+            if key_len != len(key) * 8 or not key or len(key) > 0xFFFF:
+                raise AcvpError(f"tcId {test.get('tcId')}: invalid HMAC key length")
+            if not isinstance(mac_bits, int) or mac_bits < 32 or mac_bits > max_bits or mac_bits % 8:
+                raise AcvpError(f"tcId {test.get('tcId')}: invalid {algorithm} output length")
+            message = _byte_message(test, default_length=group.get("msgLen"))
+            payload = struct.pack("!HH", len(key), mac_bits // 8) + key + message
+            mac = backend(operation, payload)
+            if len(mac) != mac_bits // 8:
+                raise AcvpError(f"calculator returned an incorrectly sized {algorithm}")
             tests.append({"tcId": test["tcId"], "mac": mac.hex().upper()})
         groups.append({"tgId": group["tgId"], "tests": tests})
     return {"vsId": vector["vsId"], "testGroups": groups}
@@ -659,14 +796,20 @@ def process_document(document: object, backend: Backend) -> object:
             responses.append(_sha512_vector_set(vector, backend))
         elif algorithm in SHA3_PARAMS and revision == "2.0":
             responses.append(_sha3_vector_set(vector, backend))
-        elif algorithm in SHAKE_PARAMS and revision == "1.0":
+        elif algorithm in SHAKE_PARAMS and revision in ("1.0", "FIPS202"):
             responses.append(_shake_vector_set(vector, backend))
+        elif algorithm == "ML-KEM" and revision == "FIPS203":
+            responses.append(_mlkem_vector_set(vector, backend))
+        elif algorithm == "TLS-v1.3" and revision == "RFC8446":
+            responses.append(_tls13_kdf_vector_set(vector, backend))
         elif algorithm == "HMAC-SHA2-256" and revision in ("1.0", "2.0"):
             responses.append(_hmac_vector_set(vector, backend))
         elif algorithm == "HMAC-SHA2-384" and revision in ("1.0", "2.0"):
             responses.append(_hmac_sha384_vector_set(vector, backend))
         elif algorithm == "HMAC-SHA2-512" and revision in ("1.0", "2.0"):
             responses.append(_hmac_sha512_vector_set(vector, backend))
+        elif algorithm in HMAC_SHA3_PARAMS and revision in ("1.0", "2.0"):
+            responses.append(_hmac_sha3_vector_set(vector, backend))
         elif algorithm in ("ACVP-AES-CBC", "ACVP-AES-GCM", "ACVP-AES-CCM") and revision == "1.0":
             responses.append(_aes_vector_set(vector, backend))
         elif algorithm == "PBKDF" and revision == "1.0":
@@ -722,8 +865,69 @@ class SocketBackend:
         self(OP_STOP, b"")
 
 
+def _load_mlkem_ref():
+    """mlkem_ref.py next to this file (works under python -I too)."""
+    import importlib.util
+    import sys
+    if "mlkem_ref" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("mlkem_ref", Path(__file__).resolve().parent / "mlkem_ref.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["mlkem_ref"] = module
+        spec.loader.exec_module(module)
+    return sys.modules["mlkem_ref"]
+
+
+def _tls13_kdf_reference(payload: bytes) -> bytes:
+    """RFC 8446 7.1 key schedule with hashlib/hmac (independent of lwIP)."""
+    hash_id, flags = payload[0], payload[1]
+    fields, pos = [], 2
+    for _ in range(6):
+        (n,) = struct.unpack("!H", payload[pos:pos + 2])
+        fields.append(payload[pos + 2:pos + 2 + n])
+        pos += 2 + n
+    h = hashlib.sha256 if hash_id == 0 else hashlib.sha384
+    size = h().digest_size
+    psk = fields[0] if flags & 1 else bytes(size)
+    dhe = fields[1] if flags & 2 else bytes(size)
+    ch, sh, sf, cf = fields[2:]
+
+    def extract(salt: bytes, ikm: bytes) -> bytes:
+        return hmac.new(salt or bytes(size), ikm, h).digest()
+
+    def derive(secret: bytes, label: bytes, messages: bytes) -> bytes:
+        full = b"tls13 " + label
+        context = h(messages).digest()
+        info = struct.pack("!H", size) + bytes([len(full)]) + full + bytes([len(context)]) + context
+        return hmac.new(secret, info + b"\x01", h).digest()[:size]
+
+    early = extract(b"", psk)
+    handshake = extract(derive(early, b"derived", b""), dhe)
+    master = extract(derive(handshake, b"derived", b""), bytes(size))
+    return b"".join((
+        derive(early, b"c e traffic", ch), derive(early, b"e exp master", ch),
+        derive(handshake, b"c hs traffic", ch + sh), derive(handshake, b"s hs traffic", ch + sh),
+        derive(master, b"c ap traffic", ch + sh + sf), derive(master, b"s ap traffic", ch + sh + sf),
+        derive(master, b"exp master", ch + sh + sf), derive(master, b"res master", ch + sh + sf + cf)))
+
+
 def reference_backend(operation: int, payload: bytes) -> bytes:
     """Host implementation used only by parser/protocol self-tests."""
+    if operation in (OP_MLKEM_DECAPS, OP_MLKEM_EK_CHECK, OP_MLKEM_DK_CHECK):
+        mlkem_ref = _load_mlkem_ref()
+        if not payload or payload[0] > 1:
+            raise AcvpError("bad ML-KEM parameter set")
+        name = ("ML-KEM-512", "ML-KEM-768")[payload[0]]
+        ek_len, dk_len, ct_len = mlkem_ref.sizes(name)
+        body = payload[1:]
+        if operation == OP_MLKEM_DECAPS:
+            if len(body) != dk_len + ct_len:
+                raise AcvpError("bad ML-KEM decapsulation payload")
+            return mlkem_ref.decaps(name, body[:dk_len], body[dk_len:])
+        if operation == OP_MLKEM_EK_CHECK:
+            return bytes([mlkem_ref.check_ek(name, body)])
+        return bytes([mlkem_ref.check_dk(name, body)])
+    if operation == OP_TLS13_KDF:
+        return _tls13_kdf_reference(payload)
     if operation == OP_SHA2_256:
         return sha256(payload).digest()
     if operation == OP_SHA2_384:
@@ -735,6 +939,14 @@ def reference_backend(operation: int, payload: bytes) -> bytes:
         for _ in range(1000):
             payload = fn(payload).digest()
         return payload
+    if operation in (OP_SHA3_256_MCT_ALT, OP_SHA3_512_MCT_ALT):
+        fn = hashlib.sha3_256 if operation == OP_SHA3_256_MCT_ALT else hashlib.sha3_512
+        seed_len = len(payload)
+        msg = payload
+        for _ in range(1000):
+            md = fn(msg).digest()
+            msg = md[:seed_len] + bytes(max(0, seed_len - len(md)))
+        return md
     if operation in (OP_SHAKE128, OP_SHAKE256):
         if len(payload) < 2:
             raise AcvpError("short SHAKE payload")
@@ -759,6 +971,13 @@ def reference_backend(operation: int, payload: bytes) -> bytes:
         for _ in range(1000):
             a, b, c = b, c, hashlib.sha512(a + b + c).digest()
         return c
+    if operation in (OP_HMAC_SHA3_256, OP_HMAC_SHA3_512):
+        if len(payload) < 4:
+            raise AcvpError("short HMAC-SHA3 payload")
+        key_len, mac_len = struct.unpack("!HH", payload[:4])
+        key = payload[4:4 + key_len]
+        name = "sha3_256" if operation == OP_HMAC_SHA3_256 else "sha3_512"
+        return hmac.digest(key, payload[4 + key_len:], name)[:mac_len]
     if operation == OP_HMAC_SHA2_512:
         if len(payload) < 4:
             raise AcvpError("short HMAC-SHA512 payload")

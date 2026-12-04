@@ -542,6 +542,18 @@ int main(void)
             return net_end();
         }
 
+        /* Booted with lwIPCFG "Enable Post-Quantum" on, the only switch for
+         * hybrid key exchange: it must put the client in PREFERRED mode (CH1
+         * carries an X25519MLKEM768 share). Covers a direct 0x11EC handshake, an HRR to
+         * SecP256r1MLKEM768, and an HRR back to classic X25519. */
+        if (!strcmp(test_mode, "pq"))
+        {
+            psk_matrix("gcm", "x25519mlkem768", "TLS_AES_128_GCM_SHA256", "X25519MLKEM768");
+            psk_matrix("gcm", "p256mlkem768", "TLS_AES_128_GCM_SHA256", "SecP256r1MLKEM768");
+            psk_matrix("gcm", "x25519", "TLS_AES_128_GCM_SHA256", "X25519");
+            return net_end();
+        }
+
         if (!strcmp(test_mode, "ocsp-good") ||
             !strcmp(test_mode, "ocsp-revoked"))
         {

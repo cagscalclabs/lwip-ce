@@ -116,8 +116,30 @@ static void roundtrips_and_negative(void)
     printf("corrupted decapsulation key rejected by hash check: yes\n");
 }
 
+/* The SHA-3/SHAKE wrappers report misuse instead of silently ignoring it. */
+static void sha3_misuse(void)
+{
+    struct tls_sha3_context c;
+    uint8_t out[64], msg[3] = {'a', 'b', 'c'};
+    bool ok = tls_shake128_init(&c) && tls_shake128_update(&c, msg, sizeof msg) &&
+              tls_shake128_squeeze(&c, out, 16);
+    ok = ok && !tls_shake128_update(&c, msg, 1);       /* absorb after squeeze */
+    ok = ok && tls_shake128_squeeze(&c, out, 16);      /* stream still usable */
+    ok = ok && tls_sha3_256_init(&c) && tls_sha3_256_update(&c, msg, sizeof msg) &&
+         tls_sha3_256_digest(&c, out);
+    ok = ok && !tls_sha3_256_update(&c, msg, 1);       /* digest wiped the context */
+    ok = ok && !tls_sha3_256_digest(&c, out);
+    ok = ok && tls_sha3_512_init(&c) && !tls_sha3_512_update(&c, NULL, 1) &&
+         !tls_sha3_512_digest(&c, NULL) && !tls_shake256_squeeze(NULL, out, 1) &&
+         !tls_shake256_update(NULL, msg, 1);
+    tls_sha3_clear(&c);
+    printf("SHA-3/SHAKE misuse reported (absorb after squeeze, wiped ctx, NULLs): %s\n", ok ? "yes" : "NO");
+    CHECK(ok, "SHA-3 misuse not reported");
+}
+
 int main(void)
 {
+    sha3_misuse();
     arithmetic_checks();
     acvp_vectors();
     roundtrips_and_negative();

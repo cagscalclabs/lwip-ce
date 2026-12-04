@@ -21,4 +21,12 @@ bool tls_sha512_core_init(void *ctx, const uint64_t iv[8]);
 void tls_sha512_core_update(void *ctx, const uint8_t *data, size_t len);
 void tls_sha512_core_digest(void *ctx, uint8_t *digest, size_t digest_len);
 
+/* Static working copy for front-end digests, which cannot report failure (so
+ * no heap) and must leave the caller's context intact. Shared by the
+ * SHA-384/512 core digest and the SHA-3 front-end digest (hash.c) to keep BSS
+ * flat: both are leaf functions, never nested, and wipe it before returning.
+ * Not reentrant. */
+union tls_hash_state;
+extern union tls_hash_state tls_hash_digest_scratch;
+
 #endif

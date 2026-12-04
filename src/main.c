@@ -39,6 +39,7 @@ enum
     ROW_DST,
     ROW_TLS,
     ROW_OCSP_ENABLED,
+    ROW_PQ_ENABLED,
     ROW_CRYPTO_OFFLOAD,
     ROW_BRIDGE_RNG,
     ROW_PCAP_ENABLED,
@@ -506,6 +507,8 @@ static int build_menu(ui_item_t *items, uint8_t *roles, char *tz, size_t tz_size
     ADD(ROW_TLS, UI_ITEM_TOGGLE, "TLS", "Allow encrypted sockets", NULL, g_cfg.tls_enabled != 0, 0);
     ADD(ROW_OCSP_ENABLED, UI_ITEM_TOGGLE, "Revocation checking", "Check certificate status via OCSP", NULL,
         g_cfg.ocsp_enabled != 0, 0);
+    ADD(ROW_PQ_ENABLED, UI_ITEM_TOGGLE, "Enable Post-Quantum", "Hybrid ML-KEM key exchange", NULL,
+        g_cfg.pq_enabled != 0, 0);
     ADD(ROW_CRYPTO_OFFLOAD, UI_ITEM_TOGGLE, "Crypto offload", "Bridge does TLS key math", NULL,
         g_cfg.crypto_offload != 0, 0);
     ADD(ROW_BRIDGE_RNG, UI_ITEM_TOGGLE, "Bridge TRNG", "Bridge supplies all randomness", NULL,
@@ -551,7 +554,7 @@ static void restore_os_screen(void)
 
 int main(void)
 {
-    ui_item_t items[24];
+    ui_item_t items[24]; /* 23 rows at most */
     uint8_t roles[24];
     char tz[16];
     char pcap[16];
@@ -622,6 +625,10 @@ int main(void)
         case ROW_OCSP_ENABLED:
             if (enter || left || right)
                 g_cfg.ocsp_enabled = right ? 1 : left ? 0 : (uint8_t)!g_cfg.ocsp_enabled;
+            break;
+        case ROW_PQ_ENABLED:
+            if (enter || left || right)
+                g_cfg.pq_enabled = right ? 1 : left ? 0 : (uint8_t)!g_cfg.pq_enabled;
             break;
         case ROW_CRYPTO_OFFLOAD:
             if (enter || left || right)

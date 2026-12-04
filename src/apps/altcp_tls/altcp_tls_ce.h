@@ -97,9 +97,6 @@ struct altcp_tls_ce_config {
     /* SNI hostname; the ECDHE client factory stores its own copy */
     const char *hostname;
 
-    /* X25519MLKEM768 policy (enum tls_hybrid_mode, ALTCP_TLS_HYBRID_*). */
-    u8_t hybrid_mode;
-
     /* Serialized ALPN ProtocolNameList entries, owned by this config. */
     uint8_t *alpn_protocols;
     size_t alpn_protocols_len;

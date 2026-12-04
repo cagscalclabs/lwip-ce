@@ -35,6 +35,7 @@ enum lwip_cfg_setting_id {
     LWIP_CFG_ID_USERMEM_ENABLED,
     LWIP_CFG_ID_USERMEM_MAX_KB,
     LWIP_CFG_ID_LOG_ARCHIVE_KB,
+    LWIP_CFG_ID_PQ_ENABLED,
 };
 
 static const uint8_t lwip_cfg_magic[4] = {'L', 'W', 'C', 'F'};
@@ -120,6 +121,7 @@ static void lwip_app_config_normalize(lwip_app_config_t *cfg)
     cfg->bridge_rng = cfg->bridge_rng ? 1u : 0u;
     cfg->ocsp_enabled = cfg->ocsp_enabled ? 1u : 0u;
     cfg->usermem_enabled = cfg->usermem_enabled ? 1u : 0u;
+    cfg->pq_enabled = cfg->pq_enabled ? 1u : 0u;
     if (cfg->usermem_max_kb < LWIP_CFG_USERMEM_KB_MIN ||
         cfg->usermem_max_kb > LWIP_CFG_USERMEM_KB_MAX ||
         cfg->usermem_max_kb % LWIP_CFG_USERMEM_KB_STEP != 0u)
@@ -166,6 +168,7 @@ void lwip_app_config_defaults(lwip_app_config_t *cfg)
     cfg->ocsp_enabled = 0;
     cfg->usermem_enabled = 0;
     cfg->usermem_max_kb = LWIP_CFG_USERMEM_KB_DEFAULT;
+    cfg->pq_enabled = 0;
 }
 
 static bool parse_serialized_config(lwip_app_config_t *cfg,
@@ -271,6 +274,10 @@ static bool parse_serialized_config(lwip_app_config_t *cfg,
         case LWIP_CFG_ID_LOG_ARCHIVE_KB:
             if (length != 1u) return false;
             cfg->log_archive_kb = data[pos];
+            break;
+        case LWIP_CFG_ID_PQ_ENABLED:
+            if (length != 1u) return false;
+            cfg->pq_enabled = data[pos];
             break;
         default:
             /* Forward-compatible setting: retain framing, ignore value. */
@@ -457,7 +464,9 @@ bool lwip_app_config_save(const lwip_app_config_t *cfg)
         !append_setting(serialized, serialized_cap, &used,
                         LWIP_CFG_ID_USERMEM_MAX_KB, &normalized->usermem_max_kb, 1u) ||
         !append_setting(serialized, serialized_cap, &used,
-                        LWIP_CFG_ID_LOG_ARCHIVE_KB, &normalized->log_archive_kb, 1u))
+                        LWIP_CFG_ID_LOG_ARCHIVE_KB, &normalized->log_archive_kb, 1u) ||
+        !append_setting(serialized, serialized_cap, &used,
+                        LWIP_CFG_ID_PQ_ENABLED, &normalized->pq_enabled, 1u))
         return false;
 
     write_u16_le(serialized + 6, (uint16_t)(used - LWIP_CFG_HEADER_SIZE));

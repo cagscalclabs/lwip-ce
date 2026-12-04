@@ -14,6 +14,10 @@
 #include <lwip/cryptography/x25519.h>
 #include <lwip/cryptography/p256.h>
 #include <lwip/cryptography/p384.h>
+#include <lwip/cryptography/mlkem.h>
+#include <lwip/cryptography/hybrid.h>
+#include <lwip/cryptography/sha3.h>
+#include <lwip/cryptography/random.h>
 #include <lwip.h>
 
 /* Dyload call overhead is far higher than the old statically-linked path
@@ -1045,6 +1049,107 @@ static uint32_t time_p256_sign(uint8_t input_class)
     return (uint32_t)(clock() - start);
 }
 
+/* --- Post-quantum: ML-KEM-768 decapsulation and the X25519MLKEM768 client
+ * finish (draft-ietf-tls-ecdhe-mlkem). The hybrid client state is the
+ * ML-KEM-768 dk (ek at offset 1152), so one key pair and one server share
+ * serve both primitives. The classes separate a valid ciphertext from
+ * implicit-rejection paths, which FIPS 203 requires to be indistinguishable:
+ *   best   valid ciphertext
+ *   worst  first ciphertext byte flipped (re-encryption differs at once)
+ *   random random ciphertext bytes
+ *   edge   last ciphertext byte flipped (differs only in the final compare)
+ * The X25519 half of the server share is the same in every class. */
+static uint8_t pq_state[TLS_X25519MLKEM768_CLIENT_STATE_LEN];
+static uint8_t pq_cshare[TLS_X25519MLKEM768_CLIENT_SHARE_LEN];
+static uint8_t pq_sshare[TLS_X25519MLKEM768_SERVER_SHARE_LEN];
+static uint8_t pq_test[TLS_X25519MLKEM768_SERVER_SHARE_LEN];
+static uint8_t pq_secret[TLS_X25519MLKEM768_SECRET_LEN];
+static uint8_t pq_cpriv[32], pq_cpub[32], pq_spriv[32], pq_spub[32];
+static bool pq_ready;
+
+static bool pq_setup(void)
+{
+    uint32_t start = lwip_now_ms();
+
+    while (tls_rng_available_strength() < TLS_RNG_STRENGTH_192)
+    {
+        tls_rng_state_t st = tls_rng_status();
+        if (st == TLS_RNG_STOPPED || st == TLS_RNG_FAILED ||
+            (uint32_t)(lwip_now_ms() - start) >= 120000u)
+            return false;
+        lwip_service_events();
+    }
+    if (!tls_random_bytes(pq_cpriv, 32) || !tls_random_bytes(pq_spriv, 32))
+        return false;
+    tls_x25519_publickey(pq_cpub, pq_cpriv, NULL, NULL);
+    tls_x25519_publickey(pq_spub, pq_spriv, NULL, NULL);
+    if (!tls_x25519mlkem768_client_keygen(pq_state))
+        return false;
+    tls_x25519mlkem768_client_share(pq_cshare, pq_state, pq_cpub);
+    return tls_x25519mlkem768_server_respond(pq_sshare, pq_secret, pq_cshare,
+                                             sizeof(pq_cshare), pq_spriv, pq_spub) == 0;
+}
+
+/* Ciphertext for the class in pq_test[0..CT_LEN) (rest copied unchanged). */
+static void pq_ciphertext(uint8_t input_class)
+{
+    memcpy(pq_test, pq_sshare, sizeof(pq_test));
+    switch (input_class)
+    {
+    case TIMING_CLASS_WORST:
+        pq_test[0] ^= 0x01;
+        break;
+    case TIMING_CLASS_RANDOM:
+        fill_pattern(pq_test, TLS_MLKEM768_CT_LEN, TIMING_CLASS_RANDOM);
+        break;
+    case TIMING_CLASS_EDGE:
+        pq_test[TLS_MLKEM768_CT_LEN - 1] ^= 0x01;
+        break;
+    default:
+        break;
+    }
+}
+
+static uint32_t time_mlkem768_decaps(uint8_t input_class)
+{
+    clock_t start;
+    bool ok;
+
+    pq_ciphertext(input_class);
+    start = clock();
+    ok = tls_mlkem768_decaps(pq_secret, pq_test, pq_state);
+    timing_sink ^= (uint8_t)ok ^ pq_secret[0];
+    return (uint32_t)(clock() - start);
+}
+
+static uint32_t time_hybrid_finish(uint8_t input_class)
+{
+    clock_t start;
+    uint8_t alert;
+
+    pq_ciphertext(input_class);
+    start = clock();
+    alert = tls_x25519mlkem768_client_finish(pq_secret, pq_test, sizeof(pq_test),
+                                             pq_state, pq_cpriv);
+    timing_sink ^= alert ^ pq_secret[0];
+    return (uint32_t)(clock() - start);
+}
+
+/* SHA3-256 over two rate blocks (272 bytes) of class-patterned data. */
+static uint32_t time_sha3_256_case(uint8_t input_class)
+{
+    struct tls_sha3_context ctx;
+    clock_t start;
+
+    fill_pattern(pq_test, 272, input_class);
+    start = clock();
+    tls_sha3_256_init(&ctx);
+    tls_sha3_256_update(&ctx, pq_test, 272);
+    tls_sha3_256_digest(&ctx, pq_secret);
+    timing_sink ^= pq_secret[0];
+    return (uint32_t)(clock() - start);
+}
+
 static void run_primitive(const char *name, uint32_t (*fn)(uint8_t), uint16_t reps,
                           struct primitive_result *out)
 {
@@ -1304,6 +1409,9 @@ int main(void)
     struct primitive_result r_p384_kg;
     struct primitive_result r_p384_dh;
     struct primitive_result r_p384_sg;
+    struct primitive_result r_mlkem_d;
+    struct primitive_result r_hyb_fin;
+    struct primitive_result r_sha3;
 
     if (!lwip_start())
     {
@@ -1324,6 +1432,11 @@ int main(void)
      * window. Keep the calculator awake while measurements are in progress;
      * restore normal APD behavior before waiting at the final screen. */
     os_DisableAPD();
+
+    /* The RNG reaches 192-bit strength while the calculator is otherwise
+     * idle; the long CPU-bound sweeps below starve its entropy sampling.
+     * Generate the PQ key pair and server share now, measure at the end. */
+    pq_ready = pq_setup();
 
     (void)timing_log_begin();
     timing_logf("tls_timing,start,c=%u,c_rig=%u,sigma_scale=%u\n",
@@ -1390,6 +1503,32 @@ int main(void)
 
     run_primitive("P384-SG", time_p384_sign, TIMING_REPS_LOWREP, &r_p384_sg);
     show_result("P384-SG", &r_p384_sg);
+
+    /* --- Post-quantum (appended so legacy captures stay a prefix) --- */
+    timing_logf("tls_timing,section,PQ\n");
+    os_ClrHome();
+    os_FontSelect(os_LargeFont);
+    printf("--- PQ ---\n");
+#ifndef TLS_TIMING_AUTORUN
+    printf("Press any key");
+    os_GetKey();
+#endif
+    if (!pq_ready)
+    {
+        timing_logf("tls_timing,error,pq_setup\n");
+        printf("PQ setup FAILED\n");
+    }
+    else
+    {
+        run_primitive("MLKEM768-D", time_mlkem768_decaps, TIMING_REPS_LOWREP, &r_mlkem_d);
+        show_result("MLKEM768-D", &r_mlkem_d);
+
+        run_primitive("HYB-FIN", time_hybrid_finish, TIMING_REPS_LOWREP, &r_hyb_fin);
+        show_result("HYB-FIN", &r_hyb_fin);
+    }
+
+    run_primitive("SHA3-256", time_sha3_256_case, TIMING_REPS_FAST, &r_sha3);
+    show_result("SHA3-256", &r_sha3);
 
     timing_logf("tls_timing,end\n");
     timing_log_end();

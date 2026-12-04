@@ -1,0 +1,4 @@
+NAME = AVTLSKDF
+ACVP_ALGORITHM = TLS-v1.3
+ACVP_PRIMITIVE = 22
+include ../suite.mk

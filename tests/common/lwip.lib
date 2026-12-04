@@ -543,4 +543,7 @@
 	export	tls_x25519mlkem768_client_share
 	export	tls_x25519mlkem768_client_finish
 	export	tls_x25519mlkem768_server_respond
-	export	altcp_tls_configure_hybrid_kex
+	export	tls_secp256r1mlkem768_client_share
+	export	tls_secp256r1mlkem768_client_finish
+	export	tls_secp256r1mlkem768_server_respond
+	export	tls_key_schedule_handshake_secret

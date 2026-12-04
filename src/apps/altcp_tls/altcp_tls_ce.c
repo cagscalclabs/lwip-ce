@@ -1577,6 +1577,16 @@ altcp_tls_ce_offload_ready(void)
 /* Generates our key shares and client random. Done before the TCP connect
  * when the RNG is ready: on the calculator alone this takes seconds, and some
  * servers reset a connection that stays silent that long. */
+/* Hybrid (post-quantum) policy. Only the end user's "Enable Post-Quantum"
+ * setting decides; there is deliberately no per-application override, so an
+ * application cannot weaken the key exchange the user chose. */
+static u8_t altcp_tls_ce_hybrid_mode(const struct altcp_tls_ce_config *config)
+{
+    if (!config)
+        return TLS_HYBRID_OFF;
+    return lwip_app_config_get()->pq_enabled ? TLS_HYBRID_PREFERRED : TLS_HYBRID_OFF;
+}
+
 static void altcp_tls_ce_apply_handshake_config(altcp_tls_ce_state_t *state)
 {
     struct altcp_tls_ce_config *config = (struct altcp_tls_ce_config *)state->conf;
@@ -1584,7 +1594,7 @@ static void altcp_tls_ce_apply_handshake_config(altcp_tls_ce_state_t *state)
     state->tls_ctx.hostname = config->hostname;
     state->tls_ctx.alpn_protocols = config->alpn_protocols;
     state->tls_ctx.alpn_protocols_len = config->alpn_protocols_len;
-    state->tls_ctx.hybrid_mode = config->hybrid_mode;
+    state->tls_ctx.hybrid_mode = altcp_tls_ce_hybrid_mode(config);
     state->tls_ctx.client_chain = config->client_chain;
     state->tls_ctx.client_chain_len = config->client_chain_len;
     state->tls_ctx.client_key = config->client_key;
@@ -1666,7 +1676,8 @@ altcp_tls_ce_send_client_hello(struct altcp_pcb *conn, altcp_tls_ce_state_t *sta
      * ready. Generation runs from the dispatcher so receive processing can
      * release the HRR record and retry the send afterward. */
     if (state->tls_ctx.state == TLS_STATE_HRR_RECEIVED &&
-        state->tls_ctx.hrr_requested_group == TLS_NAMED_GROUP_SECP256R1 &&
+        (state->tls_ctx.hrr_requested_group == TLS_NAMED_GROUP_SECP256R1 ||
+         state->tls_ctx.hrr_requested_group == TLS_NAMED_GROUP_SECP256R1MLKEM768) &&
         !(state->tls_ctx.keyshare_ready & TLS_KEYSHARE_P256_READY))
     {
         state->flags |= ALTCP_TLS_CE_FLAGS_GENERATING_SHARES;
@@ -1993,7 +2004,8 @@ static void altcp_tls_ce_keyshare_dispatch(void)
         }
 
         if (state->tls_ctx.state == TLS_STATE_HRR_RECEIVED &&
-            state->tls_ctx.hrr_requested_group == TLS_NAMED_GROUP_SECP256R1)
+            (state->tls_ctx.hrr_requested_group == TLS_NAMED_GROUP_SECP256R1 ||
+             state->tls_ctx.hrr_requested_group == TLS_NAMED_GROUP_SECP256R1MLKEM768))
         {
             result = tls_handshake_p256_step(&state->tls_ctx, true);
             if (result < 0)
@@ -2095,10 +2107,11 @@ static bool altcp_tls_ce_server_hello(struct altcp_pcb *conn, altcp_tls_ce_state
     struct tls_handshake_context *ctx = &state->tls_ctx;
     struct altcp_tls_ce_config *conf = (struct altcp_tls_ce_config *)state->conf;
     struct tls_traffic_keys *k = &ctx->keys;
-    /* Classical ServerHello fits in 128 bytes; an X25519MLKEM768 key share
-     * replaces the 32-byte X25519 share with 1120 bytes. */
+    /* Classical ServerHello fits in 128 bytes; a hybrid key share replaces
+     * the 32-byte X25519 share with up to 1153 bytes (SecP256r1MLKEM768). */
+    const u8_t hybrid_mode = altcp_tls_ce_hybrid_mode(conf);
     const size_t hello_cap = 5 + 128 +
-        ((conf && conf->hybrid_mode) ? TLS_X25519MLKEM768_SERVER_SHARE_LEN - 32 : 0);
+        (hybrid_mode ? TLS_HYBRID_SERVER_SHARE_MAX - 32 : 0);
     uint8_t *hello;
     size_t hello_len = 0;
     bool ok;
@@ -2106,7 +2119,7 @@ static bool altcp_tls_ce_server_hello(struct altcp_pcb *conn, altcp_tls_ce_state
     /* Wire cert chain into handshake context when configured. */
     if (conf && conf->server_chain && conf->server_chain_len > 0 && conf->server_key)
         tls_server_set_cert(ctx, conf->server_chain, conf->server_chain_len, conf->server_key);
-    ctx->hybrid_mode = conf ? conf->hybrid_mode : TLS_HYBRID_OFF;
+    ctx->hybrid_mode = hybrid_mode;
 
     hello = tls_scratch_alloc(hello_cap);
     if (!hello)
@@ -4043,18 +4056,6 @@ int altcp_tls_configure_alpn_protocols(struct altcp_tls_config *conf, const char
     }
     ce_conf->alpn_protocols = encoded;
     ce_conf->alpn_protocols_len = encoded_len;
-    return 0;
-}
-
-int altcp_tls_configure_hybrid_kex(struct altcp_tls_config *conf, u8_t mode)
-{
-    struct altcp_tls_ce_config *ce_conf = (struct altcp_tls_ce_config *)conf;
-    if (!ce_conf || mode > ALTCP_TLS_HYBRID_PREFERRED)
-    {
-        ERROR_CODE(LWIP_E0060, -ERR_ARG);
-        return -1;
-    }
-    ce_conf->hybrid_mode = mode;
     return 0;
 }
 

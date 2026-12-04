@@ -8,6 +8,7 @@
 #include "net.h"
 
 #define PSK_IDENTITY "lwip-ce-nettest"
+#define PORT_PQ_SRV 7105
 
 static uint8_t psk[32];
 
@@ -69,6 +70,49 @@ static void test_psk_server(void)
     altcp_tls_free_config(conf);
 }
 
+/* Hybrid post-quantum key exchange on the server side. There is no API for
+ * it: the host boots this suite with an lwIPCFG whose "Enable Post-Quantum"
+ * setting is on, and the server config must pick it up. s_client offers only
+ * the hybrid group, so the calc must answer 0x11EC / 0x11EB with an ML-KEM
+ * ciphertext. Needs OpenSSL 3.5+ on the host; skipped (not failed) otherwise,
+ * and then the host boots without the setting. */
+static void test_psk_server_pq(void)
+{
+    struct tls_psk_identity id = {0};
+    struct altcp_tls_config *conf;
+    struct altcp_pcb *l;
+    char reply[64];
+    err_t err;
+    if (!host_call("pq-peer", reply, sizeof(reply), 10000) || strcmp(reply, "1"))
+    {
+        note("  hybrid server checks skipped: host openssl lacks the ML-KEM groups");
+        return;
+    }
+    memcpy(id.identity, PSK_IDENTITY, strlen(PSK_IDENTITY));
+    id.identity_len = strlen(PSK_IDENTITY);
+    conf = altcp_tls_create_config_psk_server(psk, &id);
+    if (!check("hybrid PSK server config", conf != NULL)) return;
+    l = altcp_tls_new(conf, IPADDR_TYPE_V4);
+    if (check("hybrid TLS server bind", l && altcp_bind(l, IP_ANY_TYPE, PORT_PQ_SRV) == ERR_OK))
+    {
+        l = altcp_listen_with_backlog_and_err(l, 1, &err);
+        if (check("hybrid TLS server listen", l != NULL))
+        {
+            altcp_accept(l, srv_accept);
+            server_peer = NULL;
+            check("s_client echo through calc TLS server (X25519MLKEM768)",
+                  host_call("psk-client 7105 gcm x25519mlkem768", reply, sizeof(reply), 180000) &&
+                      !strcmp(reply, "echo"));
+            server_peer = NULL;
+            check("s_client echo through calc TLS server (SecP256r1MLKEM768)",
+                  host_call("psk-client 7105 gcm p256mlkem768", reply, sizeof(reply), 180000) &&
+                      !strcmp(reply, "echo"));
+            check("hybrid TLS listener closes", altcp_close(l) == ERR_OK);
+        }
+    }
+    altcp_tls_free_config(conf);
+}
+
 static void test_cert_server(void)
 {
     struct altcp_tls_config *conf = altcp_tls_create_config_cert_server(
@@ -110,6 +154,7 @@ int main(void)
     if (net_begin("server"))
     {
         test_psk_server();
+        test_psk_server_pq();
         test_cert_server();
         test_still_alive();
     }

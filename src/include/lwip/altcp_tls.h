@@ -152,24 +152,14 @@ struct altcp_tls_config *altcp_tls_create_config_client_2wayauth(const u8_t *ca,
  */
 int altcp_tls_configure_alpn_protocols(struct altcp_tls_config *conf, const char **protos);
 
-/** @ingroup altcp_tls
- * lwIP-CE: X25519MLKEM768 post-quantum hybrid key exchange
- * (draft-ietf-tls-ecdhe-mlkem). Classical groups stay available; the default
- * (ALTCP_TLS_HYBRID_OFF) leaves the handshake exactly as without this call.
- *  - ALTCP_TLS_HYBRID_ENABLED: client advertises the hybrid group and sends
- *    an X25519 share (a server that wants hybrid asks via HelloRetryRequest);
- *    server accepts a hybrid share when offered.
- *  - ALTCP_TLS_HYBRID_PREFERRED: client sends the hybrid share first
- *    (ML-KEM-768 keygen, ~1.6 s, before the ClientHello); server also asks
- *    for it via HelloRetryRequest when it was advertised without a share
- *    (certificate mode).
- * The hybrid share needs about 2.4 KB of heap per handshake and an RNG at
- * 192-bit strength. Returns 0 on success, -1 for a bad argument.
- */
-#define ALTCP_TLS_HYBRID_OFF       0
-#define ALTCP_TLS_HYBRID_ENABLED   1
-#define ALTCP_TLS_HYBRID_PREFERRED 2
-int altcp_tls_configure_hybrid_kex(struct altcp_tls_config *conf, u8_t mode);
+/* lwIP-CE: post-quantum hybrid key exchange (X25519MLKEM768 and
+ * SecP256r1MLKEM768, draft-ietf-tls-ecdhe-mlkem) is controlled only by the
+ * end user's "Enable Post-Quantum" setting in the lwIP-CE settings app (off by
+ * default). There is no application API for it: an application must not be
+ * able to weaken the key exchange the user chose. When on, the client sends
+ * an X25519MLKEM768 share first (ML-KEM-768 keygen, ~1.6 s, about 2.4 KB of
+ * heap per handshake, needs a 192-bit-strength RNG) and falls back to a
+ * classical group if the server asks; a server prefers a hybrid share. */
 
 /** @ingroup altcp_tls
  * Free an ALTCP_TLS configuration handle

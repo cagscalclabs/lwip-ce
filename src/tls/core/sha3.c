@@ -97,12 +97,14 @@ void tls_sha3_clear(struct tls_sha3_context *ctx)
 
 /* Fixed-length digests: squeeze, then wipe the sponge so the finished
  * context holds no message-derived state. */
-static void sha3_digest(struct tls_sha3_context *ctx, uint8_t *digest, size_t len)
+static bool sha3_digest(struct tls_sha3_context *ctx, uint8_t *digest, size_t len)
 {
     if (ctx == NULL || digest == NULL)
-        return;
-    if (tls_keccak_squeeze(ctx, digest, len))
-        tls_sha3_clear(ctx);
+        return false;
+    if (!tls_keccak_squeeze(ctx, digest, len))
+        return false;
+    tls_sha3_clear(ctx);
+    return true;
 }
 
 bool tls_sha3_256_init(struct tls_sha3_context *ctx)
@@ -110,14 +112,14 @@ bool tls_sha3_256_init(struct tls_sha3_context *ctx)
     return tls_keccak_init(ctx, TLS_SHA3_256_RATE, SHA3_DS);
 }
 
-void tls_sha3_256_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len)
+bool tls_sha3_256_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len)
 {
-    tls_keccak_absorb(ctx, data, len);
+    return tls_keccak_absorb(ctx, data, len);
 }
 
-void tls_sha3_256_digest(struct tls_sha3_context *ctx, uint8_t *digest)
+bool tls_sha3_256_digest(struct tls_sha3_context *ctx, uint8_t *digest)
 {
-    sha3_digest(ctx, digest, TLS_SHA3_256_DIGEST_LEN);
+    return sha3_digest(ctx, digest, TLS_SHA3_256_DIGEST_LEN);
 }
 
 bool tls_sha3_512_init(struct tls_sha3_context *ctx)
@@ -125,14 +127,14 @@ bool tls_sha3_512_init(struct tls_sha3_context *ctx)
     return tls_keccak_init(ctx, TLS_SHA3_512_RATE, SHA3_DS);
 }
 
-void tls_sha3_512_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len)
+bool tls_sha3_512_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len)
 {
-    tls_keccak_absorb(ctx, data, len);
+    return tls_keccak_absorb(ctx, data, len);
 }
 
-void tls_sha3_512_digest(struct tls_sha3_context *ctx, uint8_t *digest)
+bool tls_sha3_512_digest(struct tls_sha3_context *ctx, uint8_t *digest)
 {
-    sha3_digest(ctx, digest, TLS_SHA3_512_DIGEST_LEN);
+    return sha3_digest(ctx, digest, TLS_SHA3_512_DIGEST_LEN);
 }
 
 bool tls_shake128_init(struct tls_sha3_context *ctx)
@@ -140,14 +142,14 @@ bool tls_shake128_init(struct tls_sha3_context *ctx)
     return tls_keccak_init(ctx, TLS_SHAKE128_RATE, SHAKE_DS);
 }
 
-void tls_shake128_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len)
+bool tls_shake128_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len)
 {
-    tls_keccak_absorb(ctx, data, len);
+    return tls_keccak_absorb(ctx, data, len);
 }
 
-void tls_shake128_squeeze(struct tls_sha3_context *ctx, uint8_t *out, size_t len)
+bool tls_shake128_squeeze(struct tls_sha3_context *ctx, uint8_t *out, size_t len)
 {
-    tls_keccak_squeeze(ctx, out, len);
+    return tls_keccak_squeeze(ctx, out, len);
 }
 
 bool tls_shake256_init(struct tls_sha3_context *ctx)
@@ -155,12 +157,12 @@ bool tls_shake256_init(struct tls_sha3_context *ctx)
     return tls_keccak_init(ctx, TLS_SHAKE256_RATE, SHAKE_DS);
 }
 
-void tls_shake256_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len)
+bool tls_shake256_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len)
 {
-    tls_keccak_absorb(ctx, data, len);
+    return tls_keccak_absorb(ctx, data, len);
 }
 
-void tls_shake256_squeeze(struct tls_sha3_context *ctx, uint8_t *out, size_t len)
+bool tls_shake256_squeeze(struct tls_sha3_context *ctx, uint8_t *out, size_t len)
 {
-    tls_keccak_squeeze(ctx, out, len);
+    return tls_keccak_squeeze(ctx, out, len);
 }

@@ -1,4 +1,4 @@
-/* ---- X25519MLKEM768 TLS 1.3 state-machine tests (appended to the harness) ---- */
+/* ---- Hybrid-group TLS 1.3 state-machine tests (appended to the harness) ---- */
 void ref_x25519_public(uint8_t pub[32], const uint8_t priv[32]);
 
 static int st_fail;
@@ -78,6 +78,10 @@ static void client_init(uint8_t mode)
     cli.hybrid_mode = mode;
     for (int i = 0; i < 32; i++) cli.ecdhe_private[i] = (uint8_t)(0x40 + i);
     ref_x25519_public(cli.ecdhe_public, cli.ecdhe_private);
+    /* P-256 key pair ready, as after tls_handshake_p256_step */
+    for (int i = 0; i < 32; i++) cli.p256_private[i] = (uint8_t)(0x11 + i);
+    assert(tls_p256_publickey(cli.p256_public, cli.p256_private));
+    cli.keyshare_ready |= TLS_KEYSHARE_P256_READY;
 }
 static void server_init(uint8_t mode)
 {
@@ -91,12 +95,13 @@ static void server_init(uint8_t mode)
     srv.hybrid_mode = mode;
     for (int i = 0; i < 32; i++) srv.ecdhe_private[i] = (uint8_t)(0x90 + i);
     ref_x25519_public(srv.ecdhe_public, srv.ecdhe_private);
+    for (int i = 0; i < 32; i++) srv.p256_private[i] = (uint8_t)(0x61 + i);
 }
 static bool client_hello(void) { return tls_send_client_hello(&cli, ch, sizeof ch, &ch_len); }
 static bool server_hello(void) { return tls_server_recv_client_hello(&srv, ch, ch_len, sh, sizeof sh, &sh_len); }
 
 static const unsigned classical_groups[] = {0x001d, 0x0017};
-static const unsigned hybrid_groups[] = {0x11EC, 0x001d, 0x0017};
+static const unsigned hybrid_groups[] = {0x11EC, 0x11EB, 0x001d, 0x0017};
 
 static void test_default_unchanged(void)
 {
@@ -119,7 +124,7 @@ static void test_hrr_to_hybrid(void)
     server_init(TLS_HYBRID_PREFERRED);
     T(client_hello(), "CH1");
     share_of(ch, 1, &g, &k);
-    T(groups_are(ch, hybrid_groups, 3) && g == 0x001d && k == 32 && !cli.hybrid_state, "ENABLED CH1");
+    T(groups_are(ch, hybrid_groups, 4) && g == 0x001d && k == 32 && !cli.hybrid_state, "ENABLED CH1");
     T(server_hello() && srv.state == TLS_STATE_HRR_RECEIVED, "server HRR");
     share_of(sh, 0, &g, &k);
     T(g == 0x11EC && k == 0 && srv.hrr_requested_group == 0x11EC, "HRR selects X25519MLKEM768 (%x)", g);
@@ -133,18 +138,106 @@ static void test_hrr_to_hybrid(void)
     T(g == 0x11EC && k == TLS_X25519MLKEM768_SERVER_SHARE_LEN, "SH share %x/%u", g, k);
     T(tls_recv_server_hello(&cli, sh, sh_len) && cli.hybrid_negotiated && !cli.hybrid_state, "client SH");
     T(!memcmp(cli.ecdhe_shared, srv.ecdhe_shared, 64), "64-byte secrets agree");
+    printf("HRR to hybrid: CH1 x25519/32 -> HRR 0x11EC -> CH2 0x11EC/%u -> SH 0x11EC/%u, 64-byte secrets agree\n", 1216, 1120);
+}
+
+/* Replace group `from` with `to` in a ClientHello's supported_groups (the
+ * server's view of a client that offers SecP256r1MLKEM768 but not 11EC). */
+static void swap_group(uint8_t *m, unsigned from, unsigned to)
+{
+    size_t el, o = find_ext(m, 1, 0x000a, &el);
+    for (size_t i = 2; o && i + 1 < el; i += 2)
+        if (b16(m + o + i) == from) p16(m + o + i, to);
+}
+
+static void test_hrr_to_p256_hybrid(void)
+{
+    unsigned g, k;
+    uint8_t ch2[4096], sh2[4096]; size_t ch2_len, sh2_len;
+    client_init(TLS_HYBRID_ENABLED);
+    server_init(TLS_HYBRID_PREFERRED);
+    T(client_hello(), "CH1");
+    swap_group(ch, 0x11EC, 0x0018);                  /* 11EB is now the only hybrid offer */
+    T(server_hello() && srv.state == TLS_STATE_HRR_RECEIVED, "server HRR");
+    share_of(sh, 0, &g, &k);
+    T(g == 0x11EB && k == 0 && srv.hrr_requested_group == 0x11EB, "HRR selects SecP256r1MLKEM768 (%x)", g);
+    T(tls_recv_server_hello(&cli, sh, sh_len) && cli.hrr_requested_group == 0x11EB, "client accepts HRR to 0x11EB");
+    T(client_hello(), "CH2");
+    share_of(ch, 1, &g, &k);
+    T(g == 0x11EB && k == TLS_SECP256R1MLKEM768_CLIENT_SHARE_LEN && cli.hybrid_state, "CH2 share %x/%u", g, k);
+    {
+        size_t el, o = find_ext(ch, 1, 0x0033, &el);
+        T(!memcmp(ch + o + 6, cli.p256_public, 65) && !memcmp(ch + o + 6 + 65, cli.hybrid_state + 1152, 1184),
+          "CH2 share layout: P-256 point || ek");
+    }
+    memcpy(ch2, ch, ch_len); ch2_len = ch_len;
+    swap_group(ch, 0x11EC, 0x0018);
+    T(server_hello() && srv.hybrid_negotiated, "server SH after HRR");
+    share_of(sh, 0, &g, &k);
+    T(g == 0x11EB && k == TLS_SECP256R1MLKEM768_SERVER_SHARE_LEN, "SH share %x/%u", g, k);
+    {
+        size_t el, o = find_ext(sh, 0, 0x0033, &el);
+        T(sh[o + 4] == 0x04 && !memcmp(sh + o + 4, srv.p256_public, 65), "SH share layout: P-256 point || ct");
+    }
+    memcpy(sh2, sh, sh_len); sh2_len = sh_len;
+    T(tls_recv_server_hello(&cli, sh, sh_len) && cli.hybrid_negotiated && !cli.hybrid_state, "client SH");
+    T(!memcmp(cli.ecdhe_shared, srv.ecdhe_shared, 64), "64-byte secrets agree");
     {
         /* Largest handshake buffers on the hybrid path (calculator sizes:
-         * ClientHello2 record body, client ML-KEM state, server ServerHello cap). */
-        size_t srv_cap = 5 + 128 + TLS_X25519MLKEM768_SERVER_SHARE_LEN - 32;
-        size_t peak_client = ch_len + TLS_X25519MLKEM768_CLIENT_STATE_LEN;
-        printf("BUFFERS: ClientHello(hybrid) %zu B, client state %d B, client peak %zu B; "
+         * ClientHello2 record body with the largest share (SecP256r1MLKEM768),
+         * client ML-KEM state, server ServerHello cap). */
+        size_t srv_cap = 5 + 128 + TLS_HYBRID_SERVER_SHARE_MAX - 32;
+        size_t peak_client = ch2_len + TLS_HYBRID_CLIENT_STATE_LEN;
+        printf("BUFFERS: ClientHello(SecP256r1MLKEM768) %zu B, client state %d B, client peak %zu B; "
                "ServerHello %zu B (server cap %zu B); budget 4096 B: %s\n",
-               ch_len, TLS_X25519MLKEM768_CLIENT_STATE_LEN, peak_client, sh_len, srv_cap,
+               ch2_len, TLS_HYBRID_CLIENT_STATE_LEN, peak_client, sh2_len, srv_cap,
                peak_client <= 4096 && srv_cap <= 4096 ? "ok" : "OVER");
-        T(peak_client <= 4096 && srv_cap <= 4096, "buffer budget");
+        T(peak_client <= 4096 && srv_cap <= 4096 && sh2_len + 5 <= srv_cap, "buffer budget");
     }
-    printf("HRR to hybrid: CH1 x25519/32 -> HRR 0x11EC -> CH2 0x11EC/%u -> SH 0x11EC/%u, 64-byte secrets agree\n", 1216, 1120);
+    printf("HRR to SecP256r1MLKEM768: CH1 x25519/32 -> HRR 0x11EB -> CH2 0x11EB/%d -> SH 0x11EB/%d, 64-byte secrets agree\n",
+           TLS_SECP256R1MLKEM768_CLIENT_SHARE_LEN, TLS_SECP256R1MLKEM768_SERVER_SHARE_LEN);
+
+    /* The same CH2 offered directly to a fresh hybrid server: direct 0x11EB. */
+    server_init(TLS_HYBRID_ENABLED);
+    memcpy(ch, ch2, ch2_len); ch_len = ch2_len;
+    swap_group(ch, 0x11EC, 0x0018);
+    T(server_hello() && srv.hybrid_negotiated, "direct 0x11EB SH");
+    share_of(sh, 0, &g, &k);
+    T(g == 0x11EB && k == 1153, "direct SH %x/%u", g, k);
+    /* server: wrong-length (1248/1250) and invalid-point client shares */
+    for (int d = -1; d <= 1; d += 2) {
+        server_init(TLS_HYBRID_ENABLED);
+        memcpy(ch, ch2, ch2_len); ch_len = ch2_len;
+        swap_group(ch, 0x11EC, 0x0018);
+        resize_share(ch, &ch_len, 1, d);
+        last_alert = 0;
+        T(!server_hello() && last_alert == TLS_ALERT_ILLEGAL_PARAMETER, "0x11EB client share %d: alert %u", 1249 + d, last_alert);
+    }
+    server_init(TLS_HYBRID_ENABLED);
+    memcpy(ch, ch2, ch2_len); ch_len = ch2_len;
+    swap_group(ch, 0x11EC, 0x0018);
+    {
+        size_t el, o = find_ext(ch, 1, 0x0033, &el);
+        ch[o + 6 + 64] ^= 1;                         /* P-256 point off the curve */
+    }
+    last_alert = 0;
+    T(!server_hello() && last_alert == TLS_ALERT_ILLEGAL_PARAMETER, "0x11EB off-curve point: alert %u", last_alert);
+    /* client: wrong-length (1152/1154) and invalid-point server shares */
+    for (int d = -2; d <= 1; d++) {
+        if (d == 0) continue;
+        client_init(TLS_HYBRID_ENABLED);
+        server_init(TLS_HYBRID_PREFERRED);
+        T(client_hello(), "CH1");
+        swap_group(ch, 0x11EC, 0x0018);
+        T(server_hello() && tls_recv_server_hello(&cli, sh, sh_len) && client_hello(), "HRR round");
+        memcpy(sh, sh2, sh2_len); sh_len = sh2_len;
+        if (d == -2) { size_t el, o = find_ext(sh, 0, 0x0033, &el); sh[o + 4 + 64] ^= 1; }
+        else resize_share(sh, &sh_len, 0, d);
+        last_alert = 0;
+        T(!tls_recv_server_hello(&cli, sh, sh_len) && last_alert == TLS_ALERT_ILLEGAL_PARAMETER,
+          "0x11EB server share case %d: alert %u", d, last_alert);
+    }
+    printf("SecP256r1MLKEM768 rejects: client share 1248/1250 or off-curve, server share 1152/1154 or off-curve -> illegal_parameter\n");
 }
 
 static void test_hrr_from_hybrid(void)
@@ -154,7 +247,7 @@ static void test_hrr_from_hybrid(void)
     server_init(TLS_HYBRID_OFF);
     T(client_hello(), "CH1");
     share_of(ch, 1, &g, &k);
-    T(groups_are(ch, hybrid_groups, 3) && g == 0x11EC && k == 1216 && cli.hybrid_state, "PREFERRED CH1 %x/%u", g, k);
+    T(groups_are(ch, hybrid_groups, 4) && g == 0x11EC && k == 1216 && cli.hybrid_state, "PREFERRED CH1 %x/%u", g, k);
     T(server_hello() && srv.state == TLS_STATE_HRR_RECEIVED, "classical server HRRs");
     share_of(sh, 0, &g, &k);
     T(g == 0x001d, "HRR selects x25519 (%x)", g);
@@ -250,6 +343,7 @@ int main(void)
 {
     test_default_unchanged();
     test_hrr_to_hybrid();
+    test_hrr_to_p256_hybrid();
     test_hrr_from_hybrid();
     test_direct_and_client_rejects();
     test_server_rejects();

@@ -54,25 +54,29 @@ bool tls_keccak_init(struct tls_sha3_context *ctx, uint8_t rate, uint8_t dsbyte)
 bool tls_keccak_absorb(struct tls_sha3_context *ctx, const uint8_t *data, size_t len);
 bool tls_keccak_squeeze(struct tls_sha3_context *ctx, uint8_t *out, size_t len);
 
+/* Every function below returns false on misuse instead of acting on it:
+ * a NULL or uninitialised context, a NULL buffer with a non-zero length,
+ * or (update) absorbing more input after squeeze/digest has started. */
+
 /** SHA3-256: init, update, and digest. */
 bool tls_sha3_256_init(struct tls_sha3_context *ctx);
-void tls_sha3_256_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len);
-void tls_sha3_256_digest(struct tls_sha3_context *ctx, uint8_t *digest);
+bool tls_sha3_256_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len);
+bool tls_sha3_256_digest(struct tls_sha3_context *ctx, uint8_t *digest);
 
 /** SHA3-512: init, update, and digest. */
 bool tls_sha3_512_init(struct tls_sha3_context *ctx);
-void tls_sha3_512_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len);
-void tls_sha3_512_digest(struct tls_sha3_context *ctx, uint8_t *digest);
+bool tls_sha3_512_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len);
+bool tls_sha3_512_digest(struct tls_sha3_context *ctx, uint8_t *digest);
 
 /** SHAKE128: init, update (absorb, any number of times), squeeze (any number of times). */
 bool tls_shake128_init(struct tls_sha3_context *ctx);
-void tls_shake128_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len);
-void tls_shake128_squeeze(struct tls_sha3_context *ctx, uint8_t *out, size_t len);
+bool tls_shake128_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len);
+bool tls_shake128_squeeze(struct tls_sha3_context *ctx, uint8_t *out, size_t len);
 
 /** SHAKE256: init, update (absorb, any number of times), squeeze (any number of times). */
 bool tls_shake256_init(struct tls_sha3_context *ctx);
-void tls_shake256_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len);
-void tls_shake256_squeeze(struct tls_sha3_context *ctx, uint8_t *out, size_t len);
+bool tls_shake256_update(struct tls_sha3_context *ctx, const uint8_t *data, size_t len);
+bool tls_shake256_squeeze(struct tls_sha3_context *ctx, uint8_t *out, size_t len);
 
 /***************************************************************************
  * @brief Securely clears a SHA-3/SHAKE context. May be NULL.

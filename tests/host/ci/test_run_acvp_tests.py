@@ -16,7 +16,7 @@ SPEC.loader.exec_module(MODULE)
 
 
 def test_every_unit_has_one_build_directory_and_unique_program() -> None:
-    assert len(MODULE.UNITS) == 20
+    assert len(MODULE.UNITS) == 24
     assert len({unit.program for unit in MODULE.UNITS}) == len(MODULE.UNITS)
     primitives = set()
     for unit in MODULE.UNITS:
@@ -27,7 +27,7 @@ def test_every_unit_has_one_build_directory_and_unique_program() -> None:
         match = re.search(r"^ACVP_PRIMITIVE = (\d+)$", text, re.MULTILINE)
         assert match is not None
         primitives.add(int(match.group(1)))
-    assert primitives == set(range(1, 21))
+    assert primitives == set(range(1, 25))
 
 
 def test_generated_corpus_is_covered_exactly_once() -> None:
