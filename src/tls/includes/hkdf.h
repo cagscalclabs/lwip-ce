@@ -123,6 +123,26 @@ extern "C"
         size_t transcript_hash_len,
         uint8_t *out);
 
+    /**
+     * @brief TLS 1.3 key schedule up to the handshake secret (RFC 8446 7.1).
+     *
+     * early_secret     = HKDF-Extract(0, PSK or 0^hash_len)
+     * derived          = Derive-Secret(early_secret, "derived", "")
+     * handshake_secret = HKDF-Extract(derived, (EC)DHE or 0^hash_len)
+     *
+     * @param psk      PSK, or NULL for none (zeros of hash length)
+     * @param dhe      shared secret (32 for X25519/P-256, 64 for
+     *                 X25519MLKEM768), or NULL for PSK-only (zeros)
+     * @param out      handshake secret (hash_len bytes)
+     */
+    bool tls_key_schedule_handshake_secret(
+        uint8_t hash_algorithm,
+        const uint8_t *psk,
+        size_t psk_len,
+        const uint8_t *dhe,
+        size_t dhe_len,
+        uint8_t *out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -30,6 +30,7 @@ extern bool tls_aes_verify_tag(struct tls_aes_context *ctx, const uint8_t *tag);
 #include "../../tls/includes/crypto_guard.h"
 #include "../../tls/includes/scratch.h"
 #include "../../tls/includes/handshake.h"
+#include "../../tls/includes/hybrid.h"
 #include "../../tls/includes/random.h"
 #include "../../lwip-imports.h"
 #include "../../tls/includes/tls.h"
@@ -1583,6 +1584,7 @@ static void altcp_tls_ce_apply_handshake_config(altcp_tls_ce_state_t *state)
     state->tls_ctx.hostname = config->hostname;
     state->tls_ctx.alpn_protocols = config->alpn_protocols;
     state->tls_ctx.alpn_protocols_len = config->alpn_protocols_len;
+    state->tls_ctx.hybrid_mode = config->hybrid_mode;
     state->tls_ctx.client_chain = config->client_chain;
     state->tls_ctx.client_chain_len = config->client_chain_len;
     state->tls_ctx.client_key = config->client_key;
@@ -2093,7 +2095,10 @@ static bool altcp_tls_ce_server_hello(struct altcp_pcb *conn, altcp_tls_ce_state
     struct tls_handshake_context *ctx = &state->tls_ctx;
     struct altcp_tls_ce_config *conf = (struct altcp_tls_ce_config *)state->conf;
     struct tls_traffic_keys *k = &ctx->keys;
-    const size_t hello_cap = 5 + 128;
+    /* Classical ServerHello fits in 128 bytes; an X25519MLKEM768 key share
+     * replaces the 32-byte X25519 share with 1120 bytes. */
+    const size_t hello_cap = 5 + 128 +
+        ((conf && conf->hybrid_mode) ? TLS_X25519MLKEM768_SERVER_SHARE_LEN - 32 : 0);
     uint8_t *hello;
     size_t hello_len = 0;
     bool ok;
@@ -2101,6 +2106,7 @@ static bool altcp_tls_ce_server_hello(struct altcp_pcb *conn, altcp_tls_ce_state
     /* Wire cert chain into handshake context when configured. */
     if (conf && conf->server_chain && conf->server_chain_len > 0 && conf->server_key)
         tls_server_set_cert(ctx, conf->server_chain, conf->server_chain_len, conf->server_key);
+    ctx->hybrid_mode = conf ? conf->hybrid_mode : TLS_HYBRID_OFF;
 
     hello = tls_scratch_alloc(hello_cap);
     if (!hello)
@@ -4037,6 +4043,18 @@ int altcp_tls_configure_alpn_protocols(struct altcp_tls_config *conf, const char
     }
     ce_conf->alpn_protocols = encoded;
     ce_conf->alpn_protocols_len = encoded_len;
+    return 0;
+}
+
+int altcp_tls_configure_hybrid_kex(struct altcp_tls_config *conf, u8_t mode)
+{
+    struct altcp_tls_ce_config *ce_conf = (struct altcp_tls_ce_config *)conf;
+    if (!ce_conf || mode > ALTCP_TLS_HYBRID_PREFERRED)
+    {
+        ERROR_CODE(LWIP_E0060, -ERR_ARG);
+        return -1;
+    }
+    ce_conf->hybrid_mode = mode;
     return 0;
 }
 

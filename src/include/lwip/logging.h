@@ -1074,6 +1074,9 @@ typedef enum lwip_error_id
     LWIP_E0313 = 0x0313, // tcp_slowtmr(): retransmission timer expired, segment resent (`tcp retry rto #n`; seq/len/ports identify it in a capture). One retry is normal on a lossy link; many point at the path. Trigger: `pcb->rtime >= pcb->rto` @wire:25 @transport:15
     LWIP_E0314 = 0x0314, // tcp_slowtmr(): keepalive probes went unanswered, connection aborted (peer or path vanished while idle). Logged as `tcp give-up keepalive`. Trigger: `idle > keep_idle + TCP_KEEP_DUR(pcb)` @wire:50 @peer:30
     LWIP_E0315 = 0x0315, // tcp_rexmit_fast(): fast retransmit after duplicate ACKs: the peer reported a missing segment (`tcp retry fast #n`). Indicates packet loss. Trigger: `three duplicate ACKs` @wire:20
+    LWIP_E0316 = 0x0316, // tls_send_client_hello(): no heap for the 2400-byte X25519MLKEM768 client state (ML-KEM-768 decapsulation key). Trigger: `mem_buffer_custom_malloc == NULL` @memory:60
+    LWIP_E0317 = 0x0317, // tls_send_client_hello(): ML-KEM-768 key generation for the X25519MLKEM768 share failed: the RNG has not reached the 192-bit strength FIPS 203 requires. Trigger: `!tls_x25519mlkem768_client_keygen` @rng:60
+    LWIP_E0318 = 0x0318, // tls_recv_server_hello(): the server's X25519MLKEM768 key share was rejected (extra = alert: 0x2F wrong length or bad X25519 share, 0x50 decapsulation failure). Trigger: `tls_x25519mlkem768_client_finish != 0` @peer:60
     /* error-ids:end */
 } lwip_error_id_t;
 

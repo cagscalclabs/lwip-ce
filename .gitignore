@@ -147,3 +147,6 @@ scripts/test_prepare_patched_rom.py
 
 # generated docstring cache
 .docstring_cache/
+
+# rfc references
+docs/rfc

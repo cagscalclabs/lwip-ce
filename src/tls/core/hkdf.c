@@ -348,3 +348,40 @@ bool tls_derive_secret(
         hash_len
     );
 }
+
+bool tls_key_schedule_handshake_secret(uint8_t hash_algorithm,
+                                       const uint8_t *psk, size_t psk_len,
+                                       const uint8_t *dhe, size_t dhe_len,
+                                       uint8_t *out)
+{
+    struct {
+        uint8_t early_secret[TLS_HASH_MAX_DIGEST_LEN];
+        uint8_t derived_secret[TLS_HASH_MAX_DIGEST_LEN];
+        uint8_t empty_hash[TLS_HASH_MAX_DIGEST_LEN];
+        struct tls_hash_context hash_ctx;
+    } *t;
+    size_t hlen;
+    bool ok;
+
+    if (!out || (hash_algorithm != TLS_HASH_SHA256 && hash_algorithm != TLS_HASH_SHA384))
+        return false;
+    hlen = hash_algorithm == TLS_HASH_SHA384 ? TLS_SHA384_DIGEST_LEN : TLS_SHA256_DIGEST_LEN;
+    t = tls_scratch_alloc(sizeof(*t));
+    if (!t)
+        return false;
+    /* A missing PSK or (EC)DHE input is a string of hash-length zeros. */
+    ok = tls_hkdf_extract(hash_algorithm, NULL, 0, psk, psk ? psk_len : hlen,
+                          t->early_secret) &&
+         tls_hash_context_init(&t->hash_ctx, hash_algorithm);
+    if (ok)
+    {
+        tls_hash_digest(&t->hash_ctx, t->empty_hash);
+        ok = tls_derive_secret(hash_algorithm, t->early_secret, hlen, "derived", 7,
+                               t->empty_hash, hlen, t->derived_secret) &&
+             tls_hkdf_extract(hash_algorithm, t->derived_secret, hlen,
+                              dhe, dhe ? dhe_len : hlen, out);
+    }
+    tls_secure_memzero(t, sizeof(*t));
+    tls_scratch_free(t, sizeof(*t));
+    return ok;
+}
