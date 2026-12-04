@@ -295,9 +295,21 @@ extern "C"
         /* ECDHE key exchange state. Both groups are advertised, but
          * ClientHello1 carries only the X25519 key share. */
         uint8_t ecdhe_private[32];   /* Ephemeral X25519 private key */
-        uint8_t ecdhe_shared[32];    /* Computed ECDHE shared secret (32 bytes) */
+        /* Computed (EC)DHE shared secret: 32 bytes for X25519/P-256, 64 for
+         * X25519MLKEM768 (hybrid_negotiated). */
+        uint8_t ecdhe_shared[64];
         uint8_t ecdhe_public[32];    /* Our ephemeral X25519 public key */
         bool ecdhe_negotiated;       /* True if server selected PSK+ECDHE */
+        /* X25519MLKEM768 (draft-ietf-tls-ecdhe-mlkem, src/tls/includes/hybrid.h).
+         * hybrid_mode is enum tls_hybrid_mode; 0 (off) is the default and keeps
+         * the classical wire format. share_group is the group of the key_share
+         * in the most recent ClientHello. hybrid_state holds the client's
+         * ML-KEM-768 decapsulation key (heap, 2400 bytes) while a hybrid share
+         * is outstanding. */
+        uint8_t  hybrid_mode;
+        bool     hybrid_negotiated;
+        uint16_t share_group;
+        uint8_t *hybrid_state;
         /* Crypto offload (wireless/crypto.h): the X25519 job in flight, the
          * server key share kept for a local fallback, and signature checks
          * still waiting for the bridge's verdict. */

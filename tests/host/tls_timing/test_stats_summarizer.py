@@ -24,9 +24,10 @@ SPEC.loader.exec_module(SUMMARIZER)
 COUNT = len(SUMMARIZER.PRIMITIVES)
 
 
-def fixture(model: str = "TI-84 Plus CE / M", failure: str = "BYTES") -> dict:
+def fixture(model: str = "TI-84 Plus CE / M", failure: str = "BYTES",
+            count: int = COUNT) -> dict:
     primitives = []
-    for index, name in enumerate(SUMMARIZER.PRIMITIVES):
+    for index, name in enumerate(SUMMARIZER.PRIMITIVES[:count]):
         standard_pass = name != failure
         classes = {
             class_name: {
@@ -72,11 +73,11 @@ def fixture(model: str = "TI-84 Plus CE / M", failure: str = "BYTES") -> dict:
         "profiler": "lwIP-CE tests/profiling/tls_timing",
         "configuration": dict(SUMMARIZER.CONFIGURATION),
         "summary": {
-            "primitives": COUNT,
+            "primitives": count,
             "samples_per_class": 32,
-            "standard_passes": COUNT - 1,
+            "standard_passes": count - 1,
             "standard_failures": 1,
-            "rigorous_passes": COUNT,
+            "rigorous_passes": count,
             "rigorous_failures": 0,
         },
         "primitives": primitives,
@@ -84,6 +85,33 @@ def fixture(model: str = "TI-84 Plus CE / M", failure: str = "BYTES") -> dict:
 
 
 class TimingStatisticsTests(unittest.TestCase):
+    def test_legacy_and_extended_profiles_mix(self) -> None:
+        legacy = SUMMARIZER.LEGACY_COUNT
+        with tempfile.TemporaryDirectory() as temporary:
+            stats_dir = Path(temporary)
+            (stats_dir / "old_ctstats.json").write_text(
+                json.dumps(fixture(count=legacy)), encoding="utf-8"
+            )
+            (stats_dir / "new_ctstats.json").write_text(
+                json.dumps(fixture(failure="MLKEM768-D")), encoding="utf-8"
+            )
+            report = SUMMARIZER.build_report(SUMMARIZER.load_profiles(stats_dir))
+        self.assertEqual(report["scopes"][0]["primitive_evaluations"], legacy + COUNT)
+        rows = {row["primitive"]: row for row in report["primitives"]}
+        self.assertEqual(len(rows), COUNT)
+        self.assertEqual(rows["BYTES"]["profiles"], 2)
+        self.assertEqual(rows["MLKEM768-D"]["profiles"], 1)
+        self.assertEqual(rows["MLKEM768-D"]["standard_failures"], 1)
+
+    def test_rejects_other_primitive_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            stats_dir = Path(temporary)
+            (stats_dir / "bad_ctstats.json").write_text(
+                json.dumps(fixture(count=SUMMARIZER.LEGACY_COUNT + 1)), encoding="utf-8"
+            )
+            with self.assertRaises(ValueError):
+                SUMMARIZER.load_profiles(stats_dir)
+
     def test_cli_writes_json_csv_and_markdown(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

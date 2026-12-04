@@ -190,6 +190,8 @@
 #include "../includes/scratch.h"
 #include "../includes/x509.h"
 #include "../contrib/x25519/src/x25519.h"
+#define TLS_HYBRID_INTERNAL
+#include "../includes/hybrid.h"
 /* P-256 public API (assembly implementation in p256.s). */
 bool tls_p256_publickey(uint8_t pub[65], const uint8_t priv[32]);
 bool tls_p256_secret(uint8_t ss[32], const uint8_t priv[32], const uint8_t peer[65]);
@@ -3063,6 +3065,11 @@ static bool tls_handshake_init_common(
     }
 
     ctx->ecdhe_negotiated = false;
+    ctx->hybrid_negotiated = false;
+    ctx->share_group = 0;
+    /* Policy is applied after init (altcp_tls_ce_apply_handshake_config). */
+    ctx->hybrid_mode = 0;
+    ctx->hybrid_state = NULL;
     ctx->hostname = NULL;
     return true;
 }
@@ -3159,6 +3166,34 @@ int tls_handshake_keyshares_step(struct tls_handshake_context *ctx)
         }
         ctx->keyshare_ready |= TLS_KEYSHARE_X25519_READY;
     }
+
+#ifdef TLS_HYBRID_KEX
+    /* PREFERRED sends the X25519MLKEM768 share in ClientHello1: generate its
+     * ML-KEM-768 half here, before TCP, once the RNG reaches the 192-bit
+     * strength FIPS 203 requires (keep polling until then). */
+    if (ctx->hybrid_mode == TLS_HYBRID_PREFERRED && !ctx->hybrid_state)
+    {
+        if (tls_rng_available_strength() < TLS_RNG_STRENGTH_192)
+        {
+            return 0;
+        }
+        ctx->hybrid_state = (uint8_t *)mem_buffer_custom_malloc(
+            TLS_HYBRID_CLIENT_STATE_LEN);
+        if (!ctx->hybrid_state)
+        {
+            return tls_handshake_keyshare_fail(ctx, 0x34);
+        }
+        tls_crypto_guard_enable();
+        ok = tls_x25519mlkem768_client_keygen(ctx->hybrid_state);
+        tls_crypto_guard_disable();
+        if (!ok)
+        {
+            mem_buffer_custom_free(ctx->hybrid_state);
+            ctx->hybrid_state = NULL;
+            return tls_handshake_keyshare_fail(ctx, 0x2a);
+        }
+    }
+#endif
 
     ctx->keyshare_state = TLS_KEYSHARE_STATE_READY;
     return 1;
@@ -3404,16 +3439,22 @@ bool tls_send_client_hello(
         /* record_size_limit: 4096 bytes (RFC 8449) */
         0x00, 0x1c, 0x00, 0x02, TLS_RECORD_SIZE_LIMIT_4096_HI, TLS_RECORD_SIZE_LIMIT_4096_LO
     };
-    /* ClientHello1 carries only X25519. If an HRR selects P-256,
-     * ClientHello2 carries exactly one P-256 share as required by RFC 8446
-     * section 4.2.8. */
-    static const uint8_t x25519_share_header[] = {
-        0x00, 0x33, 0x00, 0x26, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20
-    };
-    static const uint8_t p256_share_header[] = {
-        0x00, 0x33, 0x00, 0x47, 0x00, 0x45, 0x00, 0x17, 0x00, 0x41
-    };
+    /* Every ClientHello carries exactly one KeyShareEntry (RFC 8446 4.2.8):
+     * X25519 in ClientHello1, or the group an HRR selected in ClientHello2.
+     * The key_share header (type, lengths, group) is generated from the
+     * entry, giving 00 33 00 26 00 24 00 1d 00 20 for X25519 and
+     * 00 33 00 47 00 45 00 17 00 41 for P-256. */
+    enum { KEY_SHARE_HEADER_LEN = 10 };
     static const uint8_t x25519_first_groups[] = {0x00, 0x1d, 0x00, 0x17};
+#ifdef TLS_HYBRID_KEX
+    /* draft-ietf-tls-ecdhe-mlkem: the hybrid groups first when enabled. */
+    static const uint8_t hybrid_first_groups[] = {
+        (uint8_t)(TLS_NAMED_GROUP_X25519MLKEM768 >> 8),
+        (uint8_t)TLS_NAMED_GROUP_X25519MLKEM768,
+        (uint8_t)(TLS_NAMED_GROUP_SECP256R1MLKEM768 >> 8),
+        (uint8_t)TLS_NAMED_GROUP_SECP256R1MLKEM768, 0x00, 0x1d, 0x00, 0x17
+    };
+#endif
     static const uint8_t sni_header[] = {
         0x00, 0x00,             /* server_name */
         0x00, 0x00,             /* extension length patched */
@@ -3467,13 +3508,48 @@ bool tls_send_client_hello(
     }
     /* A cookie-only HRR leaves the X25519 key share unchanged. */
     size_t share_len = use_p256_share ? 65u : 32u;
+    uint16_t share_group = use_p256_share ? TLS_NAMED_GROUP_SECP256R1
+                                          : TLS_NAMED_GROUP_X25519;
+    const uint8_t *groups = x25519_first_groups;
+    size_t groups_len = sizeof(x25519_first_groups);
+#ifdef TLS_HYBRID_KEX
+    if (ctx->hybrid_mode != TLS_HYBRID_OFF)
+    {
+        /* PREFERRED sends the hybrid share in ClientHello1; ENABLED only
+         * advertises it. After an HRR, send what it selected; a cookie-only
+         * HRR repeats the ClientHello1 share. */
+        uint16_t hybrid_share = 0;
+        if (!is_hrr_retry)
+            hybrid_share = ctx->hybrid_mode == TLS_HYBRID_PREFERRED
+                ? TLS_NAMED_GROUP_X25519MLKEM768 : 0;
+        else if (tls_hybrid_group_supported(ctx->hrr_requested_group))
+            hybrid_share = ctx->hrr_requested_group;
+        else if (ctx->hrr_requested_group == 0 &&
+                 tls_hybrid_group_supported(ctx->share_group))
+            hybrid_share = ctx->share_group;
+        groups = hybrid_first_groups;
+        groups_len = sizeof(hybrid_first_groups);
+        if (hybrid_share == TLS_NAMED_GROUP_SECP256R1MLKEM768 &&
+            !(ctx->keyshare_ready & TLS_KEYSHARE_P256_READY))
+        {
+            ERROR_CODE(LWIP_E031A, 0x2b);
+            return false;
+        }
+        if (hybrid_share)
+        {
+            share_group = hybrid_share;
+            share_len = tls_hybrid_client_share_len(hybrid_share);
+        }
+    }
+#endif
     /* PSK mode offers only the two SHA-256 suites (binder hash rule). A
      * non-PSK ClientHello adds the SHA-384 suite, shifting everything after
      * the cipher-suite vector by two bytes. */
     size_t cs_extra = ctx->psk_mode ? 0u : 2u;
+    size_t groups_extra = groups_len - sizeof(x25519_first_groups);
     size_t template_len = sizeof(hello_template) -
         (HELLO_KEY_SHARE_EXT_END - HELLO_KEY_SHARE_EXT_OFFSET) +
-        sizeof(x25519_share_header) + share_len + cs_extra;
+        KEY_SHARE_HEADER_LEN + share_len + cs_extra + groups_extra;
 
     size_t offset = 0;
     size_t msg_start = 4; /* After handshake header */
@@ -3599,6 +3675,41 @@ bool tls_send_client_hello(
         ERROR_CODE(LWIP_E018C, required_len > 0xFFFF ? 0xFFFF : required_len);
         return false;
     }
+#ifdef TLS_HYBRID_KEX
+    /* The ML-KEM-768 half of a hybrid share is generated on first use and
+     * kept (as the decapsulation key, which embeds ek) until ServerHello. */
+    bool hybrid_selected = tls_hybrid_group_supported(share_group);
+    if (hybrid_selected && !ctx->hybrid_state)
+    {
+        bool kg_ok;
+        ctx->hybrid_state = (uint8_t *)mem_buffer_custom_malloc(
+            TLS_HYBRID_CLIENT_STATE_LEN);
+        if (!ctx->hybrid_state)
+        {
+            ERROR_CODE(LWIP_E0316, 0x34);
+            return false;
+        }
+        tls_crypto_guard_enable();
+        kg_ok = tls_x25519mlkem768_client_keygen(ctx->hybrid_state);
+        tls_crypto_guard_disable();
+        if (!kg_ok)
+        {
+            tls_secure_memzero(ctx->hybrid_state, TLS_HYBRID_CLIENT_STATE_LEN);
+            mem_buffer_custom_free(ctx->hybrid_state);
+            ctx->hybrid_state = NULL;
+            ERROR_CODE(LWIP_E0317, 0x2a);
+            return false;
+        }
+    }
+    else if (!hybrid_selected && ctx->hybrid_state)
+    {
+        /* An HRR moved us off the hybrid groups: the state is now unused. */
+        tls_secure_memzero(ctx->hybrid_state, TLS_HYBRID_CLIENT_STATE_LEN);
+        mem_buffer_custom_free(ctx->hybrid_state);
+        ctx->hybrid_state = NULL;
+    }
+    ctx->share_group = share_group;
+#endif
 
     memcpy(out, hello_template, HELLO_CS_END);
     /* Cipher suites: SHA-256 only when a PSK is offered; otherwise the three
@@ -3612,15 +3723,37 @@ bool tls_send_client_hello(
         };
         memcpy(out + HELLO_CS_OFFSET, all_suites, sizeof(all_suites));
     }
+    /* supported_versions from the template, then supported_groups:
+     * type 000a, ext_len, list_len, groups. */
     memcpy(out + HELLO_CS_END + cs_extra, hello_template + HELLO_CS_END,
-           HELLO_KEY_SHARE_EXT_OFFSET - HELLO_CS_END);
-    memcpy(out + HELLO_GROUPS_LIST_OFFSET + cs_extra, x25519_first_groups,
-           sizeof(x25519_first_groups));
-    offset = HELLO_KEY_SHARE_EXT_OFFSET + cs_extra;
-    memcpy(out + offset,
-           use_p256_share ? p256_share_header : x25519_share_header,
-           sizeof(x25519_share_header));
-    offset += sizeof(x25519_share_header);
+           HELLO_GROUPS_LIST_OFFSET - 6 - HELLO_CS_END);
+    offset = HELLO_GROUPS_LIST_OFFSET - 6 + cs_extra;
+    out[offset++] = 0x00;
+    out[offset++] = 0x0a;
+    out[offset++] = 0x00;
+    out[offset++] = (uint8_t)(groups_len + 2);
+    out[offset++] = 0x00;
+    out[offset++] = (uint8_t)groups_len;
+    memcpy(out + offset, groups, groups_len);
+    offset += groups_len;
+    /* key_share: type 0033, ext_len, client_shares_len, group, key_len. */
+    out[offset++] = 0x00;
+    out[offset++] = 0x33;
+    out[offset++] = (uint8_t)((share_len + 6) >> 8);
+    out[offset++] = (uint8_t)(share_len + 6);
+    out[offset++] = (uint8_t)((share_len + 4) >> 8);
+    out[offset++] = (uint8_t)(share_len + 4);
+    out[offset++] = (uint8_t)(share_group >> 8);
+    out[offset++] = (uint8_t)share_group;
+    out[offset++] = (uint8_t)(share_len >> 8);
+    out[offset++] = (uint8_t)share_len;
+#ifdef TLS_HYBRID_KEX
+    if (tls_hybrid_group_supported(share_group))
+        tls_hybrid_client_share(share_group, out + offset, ctx->hybrid_state,
+                                share_group == TLS_NAMED_GROUP_SECP256R1MLKEM768
+                                    ? ctx->p256_public : ctx->ecdhe_public);
+    else
+#endif
     memcpy(out + offset,
            use_p256_share ? ctx->p256_public : ctx->ecdhe_public,
            share_len);
@@ -4147,7 +4280,18 @@ bool tls_recv_server_hello(
                  * RFC 8446 4.2.8 therefore permits only P-256 here: requesting
                  * X25519 repeats a sent share, and every other group was
                  * unoffered. */
-                if (hrr_requested_group != TLS_NAMED_GROUP_SECP256R1)
+                bool hrr_group_ok = hrr_requested_group == TLS_NAMED_GROUP_SECP256R1;
+#ifdef TLS_HYBRID_KEX
+                /* With hybrid enabled the offered groups are X25519MLKEM768,
+                 * SecP256r1MLKEM768, X25519 and P-256: any of them except the
+                 * one whose share ClientHello1 already carried. */
+                if (ctx->hybrid_mode != TLS_HYBRID_OFF)
+                    hrr_group_ok = (hrr_requested_group == TLS_NAMED_GROUP_SECP256R1 ||
+                                    hrr_requested_group == TLS_NAMED_GROUP_X25519 ||
+                                    tls_hybrid_group_supported(hrr_requested_group)) &&
+                                   hrr_requested_group != ctx->share_group;
+#endif
+                if (!hrr_group_ok)
                 {
                     tls_send_alert(ctx, TLS_ALERT_LEVEL_FATAL,
                                    TLS_ALERT_ILLEGAL_PARAMETER);
@@ -4371,6 +4515,18 @@ bool tls_recv_server_hello(
                     ERROR_CODE(LWIP_E01BA, 0x5a);
                     return false;
                 }
+#ifdef TLS_HYBRID_KEX
+                /* The server may only pick the group our key_share carried. */
+                if (ctx->hybrid_mode != TLS_HYBRID_OFF &&
+                    ctx->share_group != TLS_NAMED_GROUP_X25519)
+                {
+                    tls_send_alert(ctx, TLS_ALERT_LEVEL_FATAL,
+                                   TLS_ALERT_ILLEGAL_PARAMETER);
+                    ctx->state = TLS_STATE_ERROR;
+                    ERROR_CODE(LWIP_E031B, 0x5a);
+                    return false;
+                }
+#endif
                 /* Any speculative P-256 public-share job is now unused. */
                 lwip_crypto_cancel(ctx->p256_job);
                 ctx->p256_job = 0;
@@ -4464,9 +4620,46 @@ bool tls_recv_server_hello(
                 tls_secure_memzero(ctx->ecdhe_public,
                                    sizeof(ctx->ecdhe_public));
             }
+#ifdef TLS_HYBRID_KEX
+            else if (tls_hybrid_group_supported(group) &&
+                     ctx->share_group == group && ctx->hybrid_state)
+            {
+                /* draft-ietf-tls-ecdhe-mlkem 4.2/4.3: the share for the
+                 * group we sent; wrong length or a failed ECDH is
+                 * illegal_parameter, any other decapsulation failure
+                 * internal_error. */
+                uint8_t hy_alert;
+                bool p256_half = group == TLS_NAMED_GROUP_SECP256R1MLKEM768;
+                lwip_crypto_cancel(ctx->p256_job);
+                ctx->p256_job = 0;
+                tls_crypto_guard_enable();
+                hy_alert = tls_hybrid_client_finish(
+                    group, ctx->ecdhe_shared, data + offset + 4, ke_len,
+                    ctx->hybrid_state, p256_half ? ctx->p256_private : ctx->ecdhe_private);
+                tls_crypto_guard_disable();
+                tls_secure_memzero(ctx->hybrid_state, TLS_HYBRID_CLIENT_STATE_LEN);
+                mem_buffer_custom_free(ctx->hybrid_state);
+                ctx->hybrid_state = NULL;
+                tls_secure_memzero(ctx->p256_private, sizeof(ctx->p256_private));
+                tls_secure_memzero(ctx->ecdhe_private, sizeof(ctx->ecdhe_private));
+                if (hy_alert)
+                {
+                    tls_send_alert(ctx, TLS_ALERT_LEVEL_FATAL, hy_alert);
+                    ctx->state = TLS_STATE_ERROR;
+                    ERROR_CODE(LWIP_E0318, hy_alert);
+                    return false;
+                }
+                ctx->hybrid_negotiated = true;
+            }
+#endif
             else
             {
                 /* Server selected a group we didn't offer. */
+#ifdef TLS_HYBRID_KEX
+                if (ctx->hybrid_mode != TLS_HYBRID_OFF)
+                    tls_send_alert(ctx, TLS_ALERT_LEVEL_FATAL,
+                                   TLS_ALERT_ILLEGAL_PARAMETER);
+#endif
                 ctx->state = TLS_STATE_ERROR;
                 ERROR_CODE(LWIP_E01C1, 0x5a);
                 return false;
@@ -5627,12 +5820,8 @@ bool tls_derive_handshake_keys(struct tls_handshake_context *ctx)
     /* Secret-derived material: heap-allocated to keep this function's large
      * locals off the eZ80 stack.  Scrubbed explicitly before free. */
     struct {
-        uint8_t early_secret[TLS_HASH_MAX_DIGEST_LEN];
         uint8_t handshake_secret[TLS_HASH_MAX_DIGEST_LEN];
-        uint8_t derived_secret[TLS_HASH_MAX_DIGEST_LEN];
-        uint8_t empty_hash[TLS_HASH_MAX_DIGEST_LEN];
         uint8_t transcript_hash[TLS_HASH_MAX_DIGEST_LEN];
-        struct tls_hash_context hash_ctx;
     } *sec = (void *)mem_buffer_custom_malloc(sizeof(*sec));
     if (!sec)
     {
@@ -5640,67 +5829,27 @@ bool tls_derive_handshake_keys(struct tls_handshake_context *ctx)
         return false;
     }
 
-    /* Step 1: Compute early_secret from selected PSK, or zeros for a
-     * full ECDHE handshake. A PSK offered but not selected has already
-     * cleared ctx->psk_mode in tls_recv_server_hello().
-     *
-     * early_secret = HKDF-Extract(salt=0, IKM=PSK or 0)
-     */
+    /* Steps 1-4 (RFC 8446 7.1): early_secret from the selected PSK or zeros
+     * (a PSK offered but not selected has already cleared ctx->psk_mode in
+     * tls_recv_server_hello()), "derived", then
+     *   handshake_secret = HKDF-Extract(derived, (EC)DHE or 0^hash_len).
+     * The (EC)DHE input is the raw shared secret: 32 bytes for X25519/P-256,
+     * 64 for X25519MLKEM768 (ML-KEM ss || X25519 ss, draft-ietf-tls-ecdhe-
+     * mlkem Section 4.3). */
     {
-        const uint8_t *psk_ikm = ctx->psk_mode ? ctx->psk : NULL;
-        size_t psk_len = ctx->psk_mode ? sizeof(ctx->psk) : hlen;
-        if (!tls_hkdf_extract(hash_alg, NULL, 0, psk_ikm, psk_len,
-                              sec->early_secret))
-        {
-            tls_secure_memzero(sec, sizeof(*sec));
-            mem_buffer_custom_free(sec);
-            ERROR_CODE(LWIP_E020E, 0x85);
-            return false;
-        }
-    }
-
-    /* Step 2: Compute empty hash for "derived" secret. */
-    if (!tls_hash_context_init(&sec->hash_ctx, hash_alg))
-    {
-        mem_buffer_custom_free(sec);
-        ERROR_CODE(LWIP_E020F, 0x86);
-        return false;
-    }
-    tls_hash_digest(&sec->hash_ctx, sec->empty_hash);
-
-    /* Step 3: Derive "derived" secret from early_secret
-     * derived = Derive-Secret(early_secret, "derived", empty_hash)
-     */
-    if (!tls_derive_secret(hash_alg, sec->early_secret, hlen,
-                           "derived", 7, sec->empty_hash, hlen, sec->derived_secret))
-    {
-        tls_secure_memzero(sec, sizeof(*sec));
-        mem_buffer_custom_free(sec);
-        ERROR_CODE(LWIP_E0210, 0x87);
-        return false;
-    }
-
-    /* Step 4: Compute handshake_secret
-     * PSK+ECDHE: handshake_secret = HKDF-Extract(salt=derived, IKM=ecdhe_shared)
-     * PSK-only:  handshake_secret = HKDF-Extract(salt=derived, IKM=0)
-     */
-    {
-        /* The ECDHE secret is a raw group element (32 bytes), not a hash
-         * output; the all-zero fallback spans the hash length. */
-        const uint8_t *ecdhe_ikm = ctx->ecdhe_negotiated ? ctx->ecdhe_shared : NULL;
-        size_t ecdhe_len = ctx->ecdhe_negotiated ? sizeof(ctx->ecdhe_shared) : hlen;
-        if (!tls_hkdf_extract(hash_alg, sec->derived_secret, hlen,
-                              ecdhe_ikm, ecdhe_len, sec->handshake_secret))
+        size_t ecdhe_len = ctx->hybrid_negotiated ? 64u : 32u;
+        bool ks_ok = tls_key_schedule_handshake_secret(
+            hash_alg, ctx->psk_mode ? ctx->psk : NULL, sizeof(ctx->psk),
+            ctx->ecdhe_negotiated ? ctx->ecdhe_shared : NULL, ecdhe_len,
+            sec->handshake_secret);
+        /* Securely erase shared secret after use */
+        tls_secure_memzero(ctx->ecdhe_shared, sizeof(ctx->ecdhe_shared));
+        if (!ks_ok)
         {
             tls_secure_memzero(sec, sizeof(*sec));
             mem_buffer_custom_free(sec);
             ERROR_CODE(LWIP_E0211, 0x88);
             return false;
-        }
-        /* Securely erase shared secret after use */
-        if (ctx->ecdhe_negotiated)
-        {
-            tls_secure_memzero(ctx->ecdhe_shared, sizeof(ctx->ecdhe_shared));
         }
     }
 
@@ -6493,6 +6642,21 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
     uint16_t suite = 0, selected = 0;
     bool offer_gcm = false, offer_ccm = false;
     bool tls13 = false, x25519_group = false;
+#ifdef TLS_HYBRID_KEX
+    /* Hybrid groups, index 0 X25519MLKEM768 (preferred), 1 SecP256r1MLKEM768:
+     * advertised, and the KeyShareEntry if sent. hybrid_share is the one
+     * selected, hybrid_share_group its codepoint. */
+    static const uint16_t hy_groups[2] = {TLS_NAMED_GROUP_X25519MLKEM768,
+                                          TLS_NAMED_GROUP_SECP256R1MLKEM768};
+    bool hy_adv[2] = {false, false};
+    const uint8_t *hy_share[2] = {NULL, NULL};
+    size_t hy_len[2] = {0, 0};
+    bool hybrid_group = false;
+    const uint8_t *hybrid_share = NULL;
+    size_t hybrid_share_len = 0;
+    uint16_t hybrid_share_group = 0;
+    bool hybrid_on = ctx->hybrid_mode != TLS_HYBRID_OFF;
+#endif
     bool p256_signature = false;
     bool dhe_mode = false, psk_ok = false;
     bool versions_seen = false, groups_seen = false, sigalgs_seen = false;
@@ -6515,7 +6679,11 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
         return false;
     }
     retry = ctx->state == TLS_STATE_HRR_RECEIVED;
-    if (retry && (!ctx->hrr_done || ctx->hrr_requested_group != TLS_NAMED_GROUP_X25519))
+    if (retry && (!ctx->hrr_done || (ctx->hrr_requested_group != TLS_NAMED_GROUP_X25519
+#ifdef TLS_HYBRID_KEX
+                                     && !tls_hybrid_group_supported(ctx->hrr_requested_group)
+#endif
+                                     )))
     {
         alert = TLS_ALERT_UNEXPECTED_MESSAGE;
         goto fail;
@@ -6638,7 +6806,13 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
             if (elen < 4 || tls_srv_be16(e) != elen - 2 || ((elen - 2) & 1u))
                 goto fail;
             for (size_t i = 2; i + 1 < elen; i += 2)
+            {
                 x25519_group |= tls_srv_be16(e + i) == TLS_NAMED_GROUP_X25519;
+#ifdef TLS_HYBRID_KEX
+                for (size_t h = 0; h < 2; h++)
+                    hy_adv[h] |= tls_srv_be16(e + i) == hy_groups[h];
+#endif
+            }
         }
         else if (type == TLS_EXT_SIGNATURE_ALGORITHMS)
         {
@@ -6675,6 +6849,21 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
                     }
                     share = e + i + 4;
                 }
+#ifdef TLS_HYBRID_KEX
+                else if (tls_hybrid_group_supported(group))
+                {
+                    /* The length is checked only if this group is selected
+                     * (draft 4.2 makes a bad share illegal_parameter then). */
+                    size_t h = group == hy_groups[0] ? 0 : 1;
+                    if (hy_share[h])
+                    {
+                        alert = TLS_ALERT_ILLEGAL_PARAMETER;
+                        goto fail;
+                    }
+                    hy_share[h] = e + i + 4;
+                    hy_len[h] = key_len;
+                }
+#endif
                 i += 4u + key_len;
             }
         }
@@ -6749,6 +6938,29 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
         alert = TLS_ALERT_ILLEGAL_PARAMETER;
         goto fail;
     }
+#ifdef TLS_HYBRID_KEX
+    /* A hybrid-enabled server also serves clients that offer only hybrid
+     * groups. Otherwise hybrid shares are ignored entirely. A share counts
+     * only for a group that supported_groups also lists. */
+    bool x25519_advertised = x25519_group;
+    for (size_t h = 0; h < 2; h++)
+    {
+        if (!hybrid_on || !hy_adv[h])
+            hy_share[h] = NULL;
+        hybrid_group |= hybrid_on && hy_adv[h];
+    }
+    if (hybrid_group)
+        x25519_group = true;
+    /* Preference: X25519MLKEM768, then SecP256r1MLKEM768. */
+    for (size_t h = 0; h < 2 && !hybrid_share; h++)
+    {
+        if (!hy_share[h])
+            continue;
+        hybrid_share = hy_share[h];
+        hybrid_share_len = hy_len[h];
+        hybrid_share_group = hy_groups[h];
+    }
+#endif
     if (!suite || !groups_seen || !x25519_group ||
         (cert_mode && (!sigalgs_seen || !p256_signature)) ||
         (!cert_mode && (!psk_modes_seen || !psk_seen || !dhe_mode || !psk_ok)))
@@ -6756,10 +6968,41 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
         alert = TLS_ALERT_HANDSHAKE_FAILURE;
         goto fail;
     }
-    if (retry && (!keyshare_seen || share_entries != 1 || !share))
+    /* After an HRR the ClientHello must carry exactly the share the HRR asked
+     * for (RFC 8446 4.2.8). hrr_group is what an HRR from here would ask for. */
+    bool requested_share = share != NULL;
+#ifdef TLS_HYBRID_KEX
+    uint16_t hrr_group = TLS_NAMED_GROUP_X25519;
+#endif
     {
-        alert = TLS_ALERT_ILLEGAL_PARAMETER;
-        goto fail;
+#ifdef TLS_HYBRID_KEX
+        if (retry && tls_hybrid_group_supported(ctx->hrr_requested_group))
+        {
+            requested_share = hybrid_share != NULL && share == NULL &&
+                              hybrid_share_group == ctx->hrr_requested_group;
+            if (!requested_share)
+                hybrid_share = NULL;
+        }
+        else if (retry)
+            hybrid_share = NULL;
+        /* Preference: the hybrid share when present. */
+        if (hybrid_share)
+            share = NULL;
+        /* Ask for a hybrid group (X25519MLKEM768 first) when one was
+         * advertised without a share and either we prefer it (even over a
+         * sent X25519 share) or hybrid is the only kind in common. */
+        if (!retry && cert_mode && hybrid_on && !hybrid_share && hybrid_group &&
+            (ctx->hybrid_mode == TLS_HYBRID_PREFERRED || (!share && !x25519_advertised)))
+        {
+            share = NULL;
+            hrr_group = hy_adv[0] ? hy_groups[0] : hy_groups[1];
+        }
+#endif
+        if (retry && (!keyshare_seen || share_entries != 1 || !requested_share))
+        {
+            alert = TLS_ALERT_ILLEGAL_PARAMETER;
+            goto fail;
+        }
     }
 
     /* RFC 8446 section 4.1.4 permits HRR only for a group the client listed
@@ -6767,10 +7010,19 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
      * X25519 and sends at most one HRR. External-PSK HRR would also require
      * validating the second binder over the replaced transcript, so keep the
      * external-PSK profile to the share it already requires in CH1. */
-    if (!share)
+    if (!share
+#ifdef TLS_HYBRID_KEX
+        && !hybrid_share
+#endif
+        )
     {
         if (!retry && cert_mode && x25519_group)
         {
+            ctx->hrr_requested_group = TLS_NAMED_GROUP_X25519;
+#ifdef TLS_HYBRID_KEX
+            if (tls_hybrid_group_supported(hrr_group))
+                ctx->hrr_requested_group = hrr_group;
+#endif
             size_t hrr_len = 4 + 2 + 32 + 1 + sid_len + 2 + 1 + 2 + 12;
             if (out_cap < hrr_len)
             {
@@ -6798,6 +7050,9 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
                    (const uint8_t[]){0x00, 0x2b, 0x00, 0x02, 0x03, 0x04,
                                      0x00, 0x33, 0x00, 0x02, 0x00, 0x1d},
                    12);
+            /* Selected group: X25519 or a hybrid group (hrr_requested_group). */
+            out[off + 10] = (uint8_t)(ctx->hrr_requested_group >> 8);
+            out[off + 11] = (uint8_t)ctx->hrr_requested_group;
             off += 12;
 
             transcript_hash_update(ctx->transcript_hash, msg, len);
@@ -6819,7 +7074,6 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
             ctx->hash_len = (uint8_t)tls_cipher_suite_info(suite)->hash_len;
             ctx->key_len = tls_cipher_suite_info(suite)->key_len;
             ctx->hrr_done = true;
-            ctx->hrr_requested_group = TLS_NAMED_GROUP_X25519;
             memcpy(ctx->hrr_ch1_invariant_hash, t->invariant_digest,
                    sizeof(t->invariant_digest));
             ctx->state = TLS_STATE_HRR_RECEIVED;
@@ -6858,17 +7112,34 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
     ctx->psk_mode = !cert_mode;
     if (!cert_mode)
         ctx->psk_type = TLS_PSK_TYPE_EXTERNAL;
-    if (!tls_x25519_secret(ctx->ecdhe_shared, ctx->ecdhe_private, share, NULL, NULL) ||
-        tls_random_bytes_ex(ctx->server_random, 32, TLS_RNG_STRENGTH_128) == NULL)
+    size_t server_share_len = 32;
+#ifdef TLS_HYBRID_KEX
+    if (hybrid_share)
+    {
+        server_share_len = tls_hybrid_server_share_len(hybrid_share_group);
+        /* SecP256r1MLKEM768: this server's ephemeral P-256 public key. */
+        if (hybrid_share_group == TLS_NAMED_GROUP_SECP256R1MLKEM768 &&
+            !tls_p256_publickey(ctx->p256_public, ctx->p256_private))
+        {
+            alert = TLS_ALERT_INTERNAL_ERROR;
+            goto fail;
+        }
+    }
+    else
+#endif
+    if (!tls_x25519_secret(ctx->ecdhe_shared, ctx->ecdhe_private, share, NULL, NULL))
     {
         alert = TLS_ALERT_INTERNAL_ERROR;
         goto fail;
     }
-    ctx->ecdhe_negotiated = true;
-    transcript_hash_update(ctx->transcript_hash, msg, len);
+    if (tls_random_bytes_ex(ctx->server_random, 32, TLS_RNG_STRENGTH_128) == NULL)
+    {
+        alert = TLS_ALERT_INTERNAL_ERROR;
+        goto fail;
+    }
 
     /* A certificate handshake must not select a PSK. */
-    size_t extensions_len = 6 + 40 + (cert_mode ? 0 : 6);
+    size_t extensions_len = 6 + 8 + server_share_len + (cert_mode ? 0 : 6);
     n = 4 + 2 + 32 + 1 + sid_len + 3 + 2 + extensions_len;
     if (out_cap < n)
     {
@@ -6895,9 +7166,35 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
     memcpy(out + off, (const uint8_t[]){0x00, 0x2b, 0x00, 0x02, 0x03, 0x04}, 6);
     off += 6;
     memcpy(out + off, (const uint8_t[]){0x00, 0x33, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20}, 8);
-    off += 8;
-    memcpy(out + off, ctx->ecdhe_public, 32);
-    off += 32;
+#ifdef TLS_HYBRID_KEX
+    if (hybrid_share)
+    {
+        /* key_share: 0033, ext_len, group, key_len, then the hybrid share
+         * (11EC: ct || X25519, 1120; 11EB: P-256 point || ct, 1153). */
+        uint8_t hy_alert;
+        bool p256_half = hybrid_share_group == TLS_NAMED_GROUP_SECP256R1MLKEM768;
+        out[off + 2] = (uint8_t)((server_share_len + 4) >> 8);
+        out[off + 3] = (uint8_t)(server_share_len + 4);
+        out[off + 4] = (uint8_t)(hybrid_share_group >> 8);
+        out[off + 5] = (uint8_t)hybrid_share_group;
+        out[off + 6] = (uint8_t)(server_share_len >> 8);
+        out[off + 7] = (uint8_t)server_share_len;
+        hy_alert = tls_hybrid_server_respond(hybrid_share_group, out + off + 8, ctx->ecdhe_shared,
+                                             hybrid_share, hybrid_share_len,
+                                             p256_half ? ctx->p256_private : ctx->ecdhe_private,
+                                             p256_half ? ctx->p256_public : ctx->ecdhe_public);
+        tls_secure_memzero(ctx->p256_private, sizeof(ctx->p256_private));
+        if (hy_alert)
+        {
+            alert = hy_alert;
+            goto fail;
+        }
+        ctx->hybrid_negotiated = true;
+    }
+    else
+#endif
+    memcpy(out + off + 8, ctx->ecdhe_public, 32);
+    off += 8 + server_share_len;
     if (!cert_mode)
     {
         out[off++] = 0x00;
@@ -6907,6 +7204,8 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
         out[off++] = (uint8_t)(selected >> 8);
         out[off++] = (uint8_t)selected;
     }
+    ctx->ecdhe_negotiated = true;
+    transcript_hash_update(ctx->transcript_hash, msg, len);
     transcript_hash_update(ctx->transcript_hash, out, off);
     *written = off;
     ctx->state = TLS_STATE_SERVER_HELLO_RECEIVED;
@@ -8105,6 +8404,14 @@ void tls_handshake_cleanup(struct tls_handshake_context *ctx)
         ctx->hrr_cookie = NULL;
         ctx->hrr_cookie_len = 0;
     }
+#ifdef TLS_HYBRID_KEX
+    if (ctx->hybrid_state)
+    {
+        tls_secure_memzero(ctx->hybrid_state, TLS_HYBRID_CLIENT_STATE_LEN);
+        mem_buffer_custom_free(ctx->hybrid_state);
+        ctx->hybrid_state = NULL;
+    }
+#endif
 
     /* Release the retained ClientHello used for SHA-384 transcript rebuild. */
     tls_client_hello_clear(ctx);

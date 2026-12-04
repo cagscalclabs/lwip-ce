@@ -22,18 +22,26 @@ The test also writes a newline-delimited raw timing log AppVar:
 - format: text lines (`sample,...`, `robust,...`, `class,...`)
 - intended for host-side post-processing (not calculator-side viewing).
 
-Current primitives:
-- `tls_random_bytes` (RNG sampling)
-- `tls_bytes_compare`
-- `SHA-256` (`tls_hash_*`)
-- `HMAC-SHA256`
-- `HKDF` (`tls_hkdf_extract` + `tls_hkdf_expand`)
-- `PBKDF2` (`tls_pbkdf2`)
-- `AES-128-GCM` encrypt
-- `AES-128-GCM` decrypt/verify
-- `AES-128-CBC` encrypt
-- `AES-128-CBC` decrypt
-- `X25519` shared secret
+Current primitives, in run order (the name is the capture label):
+- `BYTES`: `tls_bytes_compare`
+- `AESGCM-E` / `AESGCM-DV`: AES-128-GCM encrypt, decrypt/verify
+- `AESCBC-E` / `AESCBC-D`: AES-128-CBC encrypt, decrypt
+- `AESCCM-E` / `AESCCM-D`: AES-128-CCM encrypt, decrypt
+- `X25519`: X25519 shared secret
+- `P256-KG` / `P256-DH` / `P256-SG`: P-256 key generation, ECDH, signing
+- `P384-KG` / `P384-DH` / `P384-SG`: P-384 key generation, ECDH, signing
+- `MLKEM768-D`: ML-KEM-768 decapsulation. The classes are a valid ciphertext
+  (`best`), and three implicit-rejection ciphertexts: the first byte flipped
+  (`worst`), random bytes (`random`), and the last byte flipped (`edge`).
+  FIPS 203 requires these to be indistinguishable.
+- `HYB-FIN`: `tls_x25519mlkem768_client_finish` (decaps + X25519 + combine),
+  with the same ciphertext classes and a fixed X25519 half
+- `SHA3-256`: SHA3-256 over 272 bytes (two rate blocks)
+
+The post-quantum rows are appended after `P384-SG`, so reports captured
+before they existed (14 primitives) are a prefix of current ones (17).
+`tools/summarize_timing_stats.py` accepts both and summarizes each primitive
+over the profiles that measured it.
 
 Run:
 ```sh

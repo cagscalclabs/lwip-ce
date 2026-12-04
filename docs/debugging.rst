@@ -1,5 +1,13 @@
-Debugging
-=========
+Having Problems
+================
+
+lwIP-CE's networking has undergone testing in specific environments, but there is always a chance we missed something. Some networks may behave differently in ways we didn't anticipate.
+
+If you are having issues with lwIP-CE, you can report them in one of three ways:
+
+- Use the `Bug Reporter <https://cagscalclabs.net/contribute/captures/bugreport/>`_ (Recommended). This is a GitHub App. It allows you to not only open an issue on GitHub, but also to submit logfiles (packet captures and text logs) connected to the issue. The logs and your description of the issue feed into a rule-based analysis, which then returns issue classifications by likelihood. The tool will then update the GitHub issue thread with its findings, evidence required, questions for the submitter, and (if opted into) an AI-analysis of the evidence and associated code.
+- Post directly to GitHub issues for lwip-ce. Functionally similar to the Bug Reporter method, but without the initial evidence review.
+- Send a message in the CagsCalcLabs Discord server to Project Discussions>lwIP-CE. There you can create a forum thread for your issue.
 
 lwIP-CE provides complementary tools for diagnosing problems.
 

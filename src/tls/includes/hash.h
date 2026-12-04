@@ -2,7 +2,8 @@
  * @file hash.h
  * @author Anthony Cagliano
  * @author Adam Beckingham
- * @brief SHA-256, SHA-384 and SHA-512 implementation
+ * @brief SHA-2 (SHA-256, SHA-384, SHA-512) and the generic hash front end,
+ *        which also dispatches SHA3-256 and SHA3-512 (sha3.h).
  *
  */
 //
@@ -17,6 +18,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "sha3.h"
 
 /** @def Defines digest length of SHA-256. */
 #define TLS_SHA256_DIGEST_LEN 32
@@ -35,18 +37,28 @@
 #define TLS_SHA512_BLOCK_LEN 128
 
 /* Largest block and digest among every registered hash backend. These bounds
- * are also used by the generic HMAC implementation, where SHA-512 is exposed
- * even though the TLS 1.3 key schedule itself uses only SHA-256/SHA-384. */
-#define TLS_HASH_MAX_BLOCK_LEN TLS_SHA384_BLOCK_LEN
+ * are also used by the generic HMAC implementation, where SHA-512 and SHA-3
+ * are exposed even though the TLS 1.3 key schedule itself uses only
+ * SHA-256/SHA-384. The largest block is SHA3-256's 136-byte rate (the HMAC
+ * block size B for SHA-3 is its rate, FIPS 202 / SP 800-224). */
+#define TLS_HASH_MAX_BLOCK_LEN TLS_SHA3_256_RATE
 #define TLS_HASH_MAX_DIGEST_LEN TLS_SHA512_DIGEST_LEN
 
 /** @enum Implemented hash algorithms. */
 enum _hash_algorithms
 {
-    TLS_HASH_SHA256,
-    TLS_HASH_SHA384,
-    TLS_HASH_SHA512,
+    TLS_HASH_SHA256,    /**< SHA-256 (FIPS 180-4) */
+    TLS_HASH_SHA384,    /**< SHA-384 (FIPS 180-4) */
+    TLS_HASH_SHA512,    /**< SHA-512 (FIPS 180-4) */
+    TLS_HASH_SHA3_256,  /**< SHA3-256 (FIPS 202) */
+    TLS_HASH_SHA3_512,  /**< SHA3-512 (FIPS 202) */
     //  TLS_HASH_SHA256HW
+
+    /* Family-qualified names for the SHA-2 algorithms, matching the NIST
+     * "SHA2-256" style. Same values as the names above, which stay valid. */
+    TLS_HASH_SHA2_256 = TLS_HASH_SHA256,
+    TLS_HASH_SHA2_384 = TLS_HASH_SHA384,
+    TLS_HASH_SHA2_512 = TLS_HASH_SHA512,
 };
 
 /** @struct Defines context structure for SHA-256. */
@@ -109,6 +121,7 @@ void tls_sha256hw_digest(struct tls_sha256_context *ctx, uint8_t *digest);
 union tls_hash_state
 {
     struct tls_sha512_context sha512;
+    struct tls_sha3_context sha3;       /* SHA3-256 and SHA3-512 */
     struct tls_sha384_context sha384;
     struct tls_sha256_context sha256;
 };

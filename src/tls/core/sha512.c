@@ -81,13 +81,14 @@ void tls_sha512_core_update(void *vctx, const uint8_t *data, size_t len)
     }
 }
 
-/* tls_sha512_core_digest cannot report failure, so its working copy is static
- * rather than heap. It is not reentrant and is wiped before returning. */
-static struct sha512_state_view sha512_digest_scratch;
+/* tls_sha512_core_digest cannot report failure, so its working copy is the
+ * static tls_hash_digest_scratch (defined in hash.c, shared with the SHA-3
+ * front-end digest; see sha512_internal.h). Not reentrant; wiped before
+ * returning. */
 
 void tls_sha512_core_digest(void *vctx, uint8_t *digest, size_t digest_len)
 {
-    struct sha512_state_view *local = &sha512_digest_scratch;
+    struct sha512_state_view *local = (struct sha512_state_view *)&tls_hash_digest_scratch;
     struct sha512_state_view *ctx = vctx;
     uint64_t bitlen_hi;
     uint64_t bitlen_lo;

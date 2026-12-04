@@ -487,10 +487,24 @@ jobs:
   nettest:
     needs: prepare_rom
     name: NETTEST
-    runs-on: ubuntu-latest
+    # Pinned: the hybrid ML-KEM checks (NETTLS pq pass, NETSRV hybrid server)
+    # need an openssl CLI with X25519MLKEM768 / SecP256r1MLKEM768 (3.5+).
+    # Ubuntu 24.04 ships 3.0; 26.04 ships 3.5.
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+
+      - name: Require an openssl with the hybrid ML-KEM groups
+        run: |
+          openssl version
+          groups="$(openssl list -kem-algorithms)"
+          for group in X25519MLKEM768 SecP256r1MLKEM768; do
+            if ! grep -q "$group" <<<"$groups"; then
+              echo "::error::runner openssl lacks $group; the hybrid nettests need OpenSSL 3.5+"
+              exit 1
+            fi
+          done
 
       - id: env
         uses: ./.github/actions/emulator-env
@@ -525,6 +539,7 @@ jobs:
             --truststore-signer "$RUNNER_TEMP/truststore-signer.pem" \
             --convbin "$CEDEV_BIN/convbin" \
             --external-info \
+            --require-pq \
             --output tests/net/results-net.json \
             --rows tests/net/test-rows-net.json \
             --metrics tests/net/metrics.json \

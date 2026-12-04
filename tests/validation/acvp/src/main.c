@@ -14,10 +14,12 @@
 #include <lwip/cryptography/hash.h>
 #include <lwip/cryptography/hkdf.h>
 #include <lwip/cryptography/hmac.h>
+#include <lwip/cryptography/mlkem.h>
 #include <lwip/cryptography/p256.h>
 #include <lwip/cryptography/p384.h>
 #include <lwip/cryptography/passwords.h>
 #include <lwip/cryptography/rsa.h>
+#include <lwip/cryptography/sha3.h>
 #include <lwip/cryptography/random.h>
 #include <lwip/cryptography/x25519.h>
 
@@ -63,6 +65,20 @@ enum acvp_operation {
     ACVP_OP_P384_CDH = 32,
     ACVP_OP_P384_SIGGEN_BEGIN = 33,
     ACVP_OP_P384_SIGGEN_ACTIVE = 34,
+    ACVP_OP_SHA3_256 = 35,
+    ACVP_OP_SHA3_512 = 36,
+    ACVP_OP_SHAKE128 = 37,
+    ACVP_OP_SHAKE256 = 38,
+    ACVP_OP_SHA3_256_MCT = 39,
+    ACVP_OP_SHA3_512_MCT = 40,
+    ACVP_OP_MLKEM_DECAPS = 41,
+    ACVP_OP_MLKEM_EK_CHECK = 42,
+    ACVP_OP_MLKEM_DK_CHECK = 43,
+    ACVP_OP_TLS13_KDF = 44,
+    ACVP_OP_HMAC_SHA3_256 = 45,
+    ACVP_OP_HMAC_SHA3_512 = 46,
+    ACVP_OP_SHA3_256_MCT_ALT = 47,
+    ACVP_OP_SHA3_512_MCT_ALT = 48,
 };
 
 enum acvp_status {
@@ -90,6 +106,14 @@ enum acvp_primitive {
     ACVP_PRIMITIVE_DETECDSA_SIGGEN,
     ACVP_PRIMITIVE_X25519_SSC,
     ACVP_PRIMITIVE_KAS_ECC_CDH,
+    ACVP_PRIMITIVE_SHA3_256,
+    ACVP_PRIMITIVE_SHA3_512,
+    ACVP_PRIMITIVE_SHAKE128,
+    ACVP_PRIMITIVE_SHAKE256,
+    ACVP_PRIMITIVE_MLKEM,
+    ACVP_PRIMITIVE_TLS13_KDF,
+    ACVP_PRIMITIVE_HMAC_SHA3_256,
+    ACVP_PRIMITIVE_HMAC_SHA3_512,
 };
 
 #ifndef ACVP_PRIMITIVE
@@ -133,6 +157,20 @@ static bool operation_allowed(uint8_t operation)
     case ACVP_PRIMITIVE_X25519_SSC: return operation == ACVP_OP_X25519_SSC;
     case ACVP_PRIMITIVE_KAS_ECC_CDH:
         return operation == ACVP_OP_P256_CDH || operation == ACVP_OP_P384_CDH;
+    case ACVP_PRIMITIVE_SHA3_256:
+        return operation == ACVP_OP_SHA3_256 || operation == ACVP_OP_SHA3_256_MCT ||
+               operation == ACVP_OP_SHA3_256_MCT_ALT;
+    case ACVP_PRIMITIVE_SHA3_512:
+        return operation == ACVP_OP_SHA3_512 || operation == ACVP_OP_SHA3_512_MCT ||
+               operation == ACVP_OP_SHA3_512_MCT_ALT;
+    case ACVP_PRIMITIVE_SHAKE128: return operation == ACVP_OP_SHAKE128;
+    case ACVP_PRIMITIVE_SHAKE256: return operation == ACVP_OP_SHAKE256;
+    case ACVP_PRIMITIVE_MLKEM:
+        return operation == ACVP_OP_MLKEM_DECAPS || operation == ACVP_OP_MLKEM_EK_CHECK ||
+               operation == ACVP_OP_MLKEM_DK_CHECK;
+    case ACVP_PRIMITIVE_TLS13_KDF: return operation == ACVP_OP_TLS13_KDF;
+    case ACVP_PRIMITIVE_HMAC_SHA3_256: return operation == ACVP_OP_HMAC_SHA3_256;
+    case ACVP_PRIMITIVE_HMAC_SHA3_512: return operation == ACVP_OP_HMAC_SHA3_512;
     default: return false;
     }
 }
@@ -460,6 +498,166 @@ static uint8_t run_rsa_verify(bool pss, const uint8_t *in, size_t in_len,
     return ACVP_STATUS_OK;
 }
 
+/* FIPS 202 fixed-length digest.  bits selects SHA3-256 or SHA3-512. */
+static void sha3(uint16_t bits, const uint8_t *message, size_t message_len,
+                 uint8_t *digest)
+{
+    struct tls_sha3_context ctx;
+    if (bits == 256) {
+        tls_sha3_256_init(&ctx);
+        tls_sha3_256_update(&ctx, message, message_len);
+        tls_sha3_256_digest(&ctx, digest);
+    } else {
+        tls_sha3_512_init(&ctx);
+        tls_sha3_512_update(&ctx, message, message_len);
+        tls_sha3_512_digest(&ctx, digest);
+    }
+}
+
+/* ACVP SHA-3 MCT inner loop (1000 iterations) from a seed of any length.
+ * standard:  MSG = MD[i-1].
+ * alternate: MSG = MD[i-1] truncated, or zero-padded, to the seed length.
+ * The working message lives in result past the 64-byte digest slot. */
+static uint8_t run_sha3_mct(uint16_t bits, bool alternate, const uint8_t *seed,
+                            size_t seed_len, size_t *out_len)
+{
+    size_t dlen = bits / 8;
+    uint8_t *msg = result + 64;
+    size_t msg_len = seed_len;
+    if (seed_len > MAX_REQUEST - 64) return ACVP_STATUS_MALFORMED;
+    memcpy(msg, seed, seed_len);
+    for (unsigned i = 0; i < 1000; i++) {
+        sha3(bits, msg, msg_len, result);
+        if (alternate) {
+            size_t n = dlen < seed_len ? dlen : seed_len;
+            memcpy(msg, result, n);
+            memset(msg + n, 0, seed_len - n);
+        } else {
+            memcpy(msg, result, dlen);
+            msg_len = dlen;
+        }
+    }
+    *out_len = dlen;
+    return ACVP_STATUS_OK;
+}
+
+/* SHAKE request: be16 output length in bytes, then the message. */
+static uint8_t run_shake(bool is128, const uint8_t *in, size_t in_len,
+                         size_t *out_len)
+{
+    struct tls_sha3_context ctx;
+    if (in_len < 2) return ACVP_STATUS_MALFORMED;
+    size_t n = read_be16(in);
+    if (n == 0 || n > MAX_REQUEST - HEADER_LEN) return ACVP_STATUS_MALFORMED;
+    if (is128) {
+        tls_shake128_init(&ctx);
+        tls_shake128_update(&ctx, in + 2, in_len - 2);
+        tls_shake128_squeeze(&ctx, result, n);
+    } else {
+        tls_shake256_init(&ctx);
+        tls_shake256_update(&ctx, in + 2, in_len - 2);
+        tls_shake256_squeeze(&ctx, result, n);
+    }
+    tls_sha3_clear(&ctx);
+    *out_len = n;
+    return ACVP_STATUS_OK;
+}
+
+/* ML-KEM (FIPS 203): set byte (0 = ML-KEM-512, 1 = ML-KEM-768), then dk || c
+ * for decapsulation, or the key for the Section 7.2 / 7.3 checks. */
+static uint8_t run_mlkem(uint8_t operation, const uint8_t *in, size_t in_len,
+                         size_t *out_len)
+{
+    if (in_len < 1 || in[0] > 1) return ACVP_STATUS_MALFORMED;
+    bool k3 = in[0] == 1;
+    size_t ek_len = k3 ? TLS_MLKEM768_EK_LEN : TLS_MLKEM512_EK_LEN;
+    size_t dk_len = k3 ? TLS_MLKEM768_DK_LEN : TLS_MLKEM512_DK_LEN;
+    size_t ct_len = k3 ? TLS_MLKEM768_CT_LEN : TLS_MLKEM512_CT_LEN;
+    const uint8_t *body = in + 1;
+    size_t n = in_len - 1;
+    if (operation == ACVP_OP_MLKEM_DECAPS) {
+        if (n != dk_len + ct_len) return ACVP_STATUS_MALFORMED;
+        bool ok = k3 ? tls_mlkem768_decaps(result, body + dk_len, body)
+                     : tls_mlkem512_decaps(result, body + dk_len, body);
+        if (!ok) return ACVP_STATUS_INTERNAL;
+        *out_len = 32;
+        return ACVP_STATUS_OK;
+    }
+    if (operation == ACVP_OP_MLKEM_EK_CHECK) {
+        /* A wrong length fails the check (FIPS 203 7.2 input type check). */
+        result[0] = n == ek_len && (k3 ? tls_mlkem768_check_ek(body) : tls_mlkem512_check_ek(body));
+    } else {
+        result[0] = n == dk_len && (k3 ? tls_mlkem768_check_dk(body) : tls_mlkem512_check_dk(body));
+    }
+    *out_len = 1;
+    return ACVP_STATUS_OK;
+}
+
+/* Transcript-Hash over the concatenation of the first count messages. */
+static void tls13_transcript(uint8_t algorithm, const uint8_t *const msg[4],
+                             const size_t len[4], unsigned count, uint8_t *digest)
+{
+    struct tls_hash_context ctx;
+    tls_hash_context_init(&ctx, algorithm);
+    for (unsigned i = 0; i < count; i++)
+        tls_hash_update(&ctx, msg[i], len[i]);
+    tls_hash_digest(&ctx, digest);
+    tls_hash_clear(&ctx);
+}
+
+/* TLS-v1.3 KDF (RFC 8446 7.1). Request: hash (0 = SHA-256, 1 = SHA-384),
+ * flags (bit 0 psk present, bit 1 dhe present), then be16-prefixed psk, dhe,
+ * ClientHello, ServerHello, server Finished, client Finished. The handshake
+ * secret comes from tls_key_schedule_handshake_secret, the function the TLS
+ * handshake itself uses (so a 64-byte hybrid dhe exercises that path). */
+static uint8_t run_tls13_kdf(const uint8_t *in, size_t in_len, size_t *out_len)
+{
+    static const uint8_t zeros[48];
+    static uint8_t early[48], handshake[48], master[48], derived[48], th[48];
+    const uint8_t *field[6];
+    size_t flen[6], off = 2;
+    if (in_len < 2 + 12 || in[0] > 1 || in[1] > 3) return ACVP_STATUS_MALFORMED;
+    for (unsigned i = 0; i < 6; i++) {
+        if (off + 2 > in_len) return ACVP_STATUS_MALFORMED;
+        flen[i] = read_be16(in + off);
+        field[i] = in + off + 2;
+        off += 2 + flen[i];
+        if (off > in_len) return ACVP_STATUS_MALFORMED;
+    }
+    if (off != in_len) return ACVP_STATUS_MALFORMED;
+    uint8_t alg = in[0] ? TLS_HASH_SHA384 : TLS_HASH_SHA256;
+    size_t h = in[0] ? 48 : 32;
+    const uint8_t *psk = (in[1] & 1) ? field[0] : NULL;
+    const uint8_t *dhe = (in[1] & 2) ? field[1] : NULL;
+    const uint8_t *const *msg = field + 2;
+    const size_t *mlen = flen + 2;
+    uint8_t *out = result;
+    bool ok = tls_hkdf_extract(alg, NULL, 0, psk ? psk : zeros, psk ? flen[0] : h, early) &&
+              tls_key_schedule_handshake_secret(alg, psk, flen[0], dhe, flen[1], handshake);
+    tls13_transcript(alg, msg, mlen, 0, th);   /* Transcript-Hash("") */
+    ok = ok && tls_derive_secret(alg, handshake, h, "derived", 7, th, h, derived) &&
+         tls_hkdf_extract(alg, derived, h, zeros, h, master);
+    static const struct { uint8_t secret; uint8_t count; const char *label; } plan[8] = {
+        {0, 1, "c e traffic"}, {0, 1, "e exp master"},
+        {1, 2, "c hs traffic"}, {1, 2, "s hs traffic"},
+        {2, 3, "c ap traffic"}, {2, 3, "s ap traffic"},
+        {2, 3, "exp master"}, {2, 4, "res master"},
+    };
+    const uint8_t *secrets[3] = {early, handshake, master};
+    for (unsigned i = 0; i < 8 && ok; i++) {
+        tls13_transcript(alg, msg, mlen, plan[i].count, th);
+        ok = tls_derive_secret(alg, secrets[plan[i].secret], h, plan[i].label,
+                               strlen(plan[i].label), th, h, out);
+        out += h;
+    }
+    tls_secure_memzero(early, sizeof early);
+    tls_secure_memzero(handshake, sizeof handshake);
+    tls_secure_memzero(master, sizeof master);
+    if (!ok) return ACVP_STATUS_INTERNAL;
+    *out_len = 8 * h;
+    return ACVP_STATUS_OK;
+}
+
 static uint8_t dispatch(uint8_t operation, const uint8_t *payload,
                         size_t payload_len, size_t *result_len)
 {
@@ -673,11 +871,62 @@ static uint8_t dispatch(uint8_t operation, const uint8_t *payload,
         *result_len = 64;
         return ACVP_STATUS_OK;
 
+    case ACVP_OP_SHA3_256:
+        sha3(256, payload, payload_len, result);
+        *result_len = 32;
+        return ACVP_STATUS_OK;
+    case ACVP_OP_SHA3_512:
+        sha3(512, payload, payload_len, result);
+        *result_len = 64;
+        return ACVP_STATUS_OK;
+    case ACVP_OP_SHA3_256_MCT:
+        return run_sha3_mct(256, false, payload, payload_len, result_len);
+    case ACVP_OP_SHA3_512_MCT:
+        return run_sha3_mct(512, false, payload, payload_len, result_len);
+    case ACVP_OP_SHA3_256_MCT_ALT:
+        return run_sha3_mct(256, true, payload, payload_len, result_len);
+    case ACVP_OP_SHA3_512_MCT_ALT:
+        return run_sha3_mct(512, true, payload, payload_len, result_len);
+    case ACVP_OP_MLKEM_DECAPS:
+    case ACVP_OP_MLKEM_EK_CHECK:
+    case ACVP_OP_MLKEM_DK_CHECK:
+        return run_mlkem(operation, payload, payload_len, result_len);
+    case ACVP_OP_TLS13_KDF:
+        return run_tls13_kdf(payload, payload_len, result_len);
+    case ACVP_OP_SHAKE128:
+        return run_shake(true, payload, payload_len, result_len);
+    case ACVP_OP_SHAKE256:
+        return run_shake(false, payload, payload_len, result_len);
+
     case ACVP_OP_SHA2_512_MCT:
         if (payload_len != 64) return ACVP_STATUS_MALFORMED;
         if (!sha512_mct(payload, result)) return ACVP_STATUS_INTERNAL;
         *result_len = 64;
         return ACVP_STATUS_OK;
+
+    case ACVP_OP_HMAC_SHA3_256:
+    case ACVP_OP_HMAC_SHA3_512: {
+        /* Through the generic HMAC front end, so this also covers the
+         * SHA-3 hash front-end adapters (B = rate: 136 / 72 bytes). */
+        struct tls_hmac_context ctx;
+        bool wide = operation == ACVP_OP_HMAC_SHA3_512;
+        if (payload_len < 4) return ACVP_STATUS_MALFORMED;
+        size_t key_len = read_be16(payload);
+        size_t mac_len = read_be16(payload + 2);
+        if (!key_len || !mac_len || mac_len > (wide ? 64u : 32u) ||
+            key_len > payload_len - 4) return ACVP_STATUS_MALFORMED;
+        const uint8_t *key = payload + 4;
+        const uint8_t *message = key + key_len;
+        size_t message_len = payload_len - 4 - key_len;
+        if (!tls_hmac_context_init(&ctx, wide ? TLS_HASH_SHA3_512 : TLS_HASH_SHA3_256,
+                                   key, key_len))
+            return ACVP_STATUS_INTERNAL;
+        if (message_len) tls_hmac_update(&ctx, message, message_len);
+        tls_hmac_digest(&ctx, result);
+        tls_hmac_clear(&ctx);
+        *result_len = mac_len;
+        return ACVP_STATUS_OK;
+    }
 
     case ACVP_OP_HMAC_SHA2_512: {
         struct tls_hmac_context ctx;

@@ -152,6 +152,15 @@ struct altcp_tls_config *altcp_tls_create_config_client_2wayauth(const u8_t *ca,
  */
 int altcp_tls_configure_alpn_protocols(struct altcp_tls_config *conf, const char **protos);
 
+/* lwIP-CE: post-quantum hybrid key exchange (X25519MLKEM768 and
+ * SecP256r1MLKEM768, draft-ietf-tls-ecdhe-mlkem) is controlled only by the
+ * end user's "Enable Post-Quantum" setting in the lwIP-CE settings app (off by
+ * default). There is no application API for it: an application must not be
+ * able to weaken the key exchange the user chose. When on, the client sends
+ * an X25519MLKEM768 share first (ML-KEM-768 keygen, ~1.6 s, about 2.4 KB of
+ * heap per handshake, needs a 192-bit-strength RNG) and falls back to a
+ * classical group if the server asks; a server prefers a hybrid share. */
+
 /** @ingroup altcp_tls
  * Free an ALTCP_TLS configuration handle
  */

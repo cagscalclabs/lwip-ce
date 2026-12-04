@@ -98,6 +98,7 @@ typedef struct lwip_app_config {
     uint8_t ocsp_enabled;   /* check certificate revocation via OCSP */
     uint8_t usermem_enabled; /* also allocate from spare user RAM */
     uint8_t usermem_max_kb;  /* how much of it, in KiB */
+    uint8_t pq_enabled;      /* post-quantum hybrid TLS key exchange (ML-KEM) */
 } lwip_app_config_t;
 
 void lwip_app_config_defaults(lwip_app_config_t *cfg);

@@ -10,6 +10,10 @@ from pathlib import Path
 from typing import Any
 
 
+# Captures list primitives in XTIMING's run order. Reports from builds before
+# the post-quantum rows carry only the first LEGACY_COUNT entries; both
+# lengths are accepted and each primitive is summarized over the profiles
+# that measured it.
 PRIMITIVES = (
     "BYTES",
     "AESGCM-E",
@@ -25,7 +29,11 @@ PRIMITIVES = (
     "P384-KG",
     "P384-DH",
     "P384-SG",
+    "MLKEM768-D",
+    "HYB-FIN",
+    "SHA3-256",
 )
+LEGACY_COUNT = 14
 CLASSES = {"best", "worst", "random", "edge"}
 CONFIGURATION = {"c": 6, "c_rig": 4, "sigma_scale": 14826}
 
@@ -103,8 +111,10 @@ def validate_profile(path: Path, stored: Any) -> dict[str, Any]:
     if stored.get("configuration") != CONFIGURATION:
         raise ValueError(f"{path}: unsupported timing configuration")
     rows = stored.get("primitives")
-    if not isinstance(rows, list) or len(rows) != len(PRIMITIVES):
-        raise ValueError(f"{path}: expected {len(PRIMITIVES)} primitives")
+    if not isinstance(rows, list) or len(rows) not in (LEGACY_COUNT, len(PRIMITIVES)):
+        raise ValueError(
+            f"{path}: expected {LEGACY_COUNT} or {len(PRIMITIVES)} primitives"
+        )
 
     primitives: list[dict[str, Any]] = []
     for expected_name, row in zip(PRIMITIVES, rows):
@@ -131,12 +141,12 @@ def validate_profile(path: Path, stored: Any) -> dict[str, Any]:
     standard_passes = sum(row["robust"]["differential_pass"] for row in primitives)
     rigorous_passes = sum(row["rigorous"]["differential_pass"] for row in primitives)
     expected_summary = {
-        "primitives": len(PRIMITIVES),
+        "primitives": len(primitives),
         "samples_per_class": primitives[0]["samples"],
         "standard_passes": standard_passes,
-        "standard_failures": len(PRIMITIVES) - standard_passes,
+        "standard_failures": len(primitives) - standard_passes,
         "rigorous_passes": rigorous_passes,
-        "rigorous_failures": len(PRIMITIVES) - rigorous_passes,
+        "rigorous_failures": len(primitives) - rigorous_passes,
     }
     if any(row["samples"] != expected_summary["samples_per_class"] for row in primitives):
         raise ValueError(f"{path}: samples_per_class differs between primitives")
@@ -165,7 +175,7 @@ def load_profiles(stats_dir: Path) -> list[dict[str, Any]]:
 
 
 def summarize_scope(name: str, profiles: list[dict[str, Any]]) -> dict[str, Any]:
-    evaluations = len(profiles) * len(PRIMITIVES)
+    evaluations = sum(len(row["primitives"]) for row in profiles)
     standard_passes = sum(row["summary"]["standard_passes"] for row in profiles)
     rigorous_passes = sum(row["summary"]["rigorous_passes"] for row in profiles)
     return {
@@ -182,7 +192,9 @@ def summarize_scope(name: str, profiles: list[dict[str, Any]]) -> dict[str, Any]
 
 
 def summarize_primitive(name: str, profiles: list[dict[str, Any]]) -> dict[str, Any]:
-    rows = [profile["primitives"][PRIMITIVES.index(name)] for profile in profiles]
+    index = PRIMITIVES.index(name)
+    rows = [profile["primitives"][index] for profile in profiles
+            if index < len(profile["primitives"])]
     standard_passes = sum(row["robust"]["differential_pass"] for row in rows)
     rigorous_passes = sum(row["rigorous"]["differential_pass"] for row in rows)
     return {
@@ -203,6 +215,12 @@ def summarize_primitive(name: str, profiles: list[dict[str, Any]]) -> dict[str, 
     }
 
 
+def measured(profiles: list[dict[str, Any]]) -> list[str]:
+    """Primitives present in at least one of the profiles, in run order."""
+    count = max(len(profile["primitives"]) for profile in profiles)
+    return list(PRIMITIVES[:count])
+
+
 def build_report(profiles: list[dict[str, Any]]) -> dict[str, Any]:
     grouped: dict[str, list[dict[str, Any]]] = {}
     for profile in profiles:
@@ -216,14 +234,15 @@ def build_report(profiles: list[dict[str, Any]]) -> dict[str, Any]:
             summarize_scope(model, grouped[model])
             for model in sorted(grouped, key=str.casefold)
         ],
-        "primitives": [summarize_primitive(name, profiles) for name in PRIMITIVES],
+        "primitives": [summarize_primitive(name, profiles)
+                       for name in measured(profiles)],
         "models": [
             {
                 "model": model,
                 "profiles": len(grouped[model]),
                 "primitives": [
                     summarize_primitive(name, grouped[model])
-                    for name in PRIMITIVES
+                    for name in measured(grouped[model])
                 ],
             }
             for model in sorted(grouped, key=str.casefold)
@@ -366,7 +385,7 @@ def main() -> int:
     write_markdown(args.output_dir / "timing-statistics.md", report)
     print(
         f"wrote timing report for {len(profiles)} profiles and "
-        f"{len(profiles) * len(PRIMITIVES)} primitive evaluations to {args.output_dir}"
+        f"{sum(len(p['primitives']) for p in profiles)} primitive evaluations to {args.output_dir}"
     )
     return 0
 

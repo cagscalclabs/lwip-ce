@@ -4,6 +4,7 @@
 #include "../includes/bytes.h"
 #include "../includes/crypto_guard.h"
 #include "../includes/scratch.h"
+#include "sha512_internal.h"
 
 #define LWIP_DBG_FILE_ID LWIP_FILE_HASH
 #define LWIP_DBG_MODULE  LWIP_DBG_MOD_TLS
@@ -54,6 +55,46 @@ static void tls_sha512_digest_adapter(void *ctx, uint8_t *digest)
     tls_sha512_digest((struct tls_sha512_context *)ctx, digest);
 }
 
+static bool tls_sha3_256_init_adapter(void *ctx)
+{
+    return tls_sha3_256_init((struct tls_sha3_context *)ctx);
+}
+
+static bool tls_sha3_512_init_adapter(void *ctx)
+{
+    return tls_sha3_512_init((struct tls_sha3_context *)ctx);
+}
+
+static void tls_sha3_update_adapter(void *ctx, const uint8_t *data, size_t len)
+{
+    tls_keccak_absorb((struct tls_sha3_context *)ctx, data, len);
+}
+
+/* The front end's digest leaves the context usable, as SHA-2's does (the
+ * transcript hash relies on it), whereas tls_sha3_*_digest wipes its context.
+ * So squeeze a copy, held in the static digest scratch shared with SHA-512
+ * (sha512_internal.h): the adapter cannot report failure, so no heap. The
+ * front end owns the definition; sha512.c uses it through the header. */
+union tls_hash_state tls_hash_digest_scratch;
+
+static void tls_sha3_digest_copy(void *ctx, uint8_t *digest, size_t len)
+{
+    struct tls_sha3_context *copy = &tls_hash_digest_scratch.sha3;
+    memcpy(copy, ctx, sizeof *copy);
+    tls_keccak_squeeze(copy, digest, len);
+    tls_secure_memzero(&tls_hash_digest_scratch, sizeof tls_hash_digest_scratch);
+}
+
+static void tls_sha3_256_digest_adapter(void *ctx, uint8_t *digest)
+{
+    tls_sha3_digest_copy(ctx, digest, TLS_SHA3_256_DIGEST_LEN);
+}
+
+static void tls_sha3_512_digest_adapter(void *ctx, uint8_t *digest)
+{
+    tls_sha3_digest_copy(ctx, digest, TLS_SHA3_512_DIGEST_LEN);
+}
+
 bool tls_hash_context_init(struct tls_hash_context *ctx, uint8_t algorithm)
 {
     if (ctx == NULL)
@@ -84,6 +125,20 @@ bool tls_hash_context_init(struct tls_hash_context *ctx, uint8_t algorithm)
         ctx->init = tls_sha512_init_adapter;
         ctx->update = tls_sha512_update_adapter;
         ctx->digest = tls_sha512_digest_adapter;
+        break;
+    case TLS_HASH_SHA3_256:
+        ctx->digestlen = TLS_SHA3_256_DIGEST_LEN;
+        ctx->blocklen = TLS_SHA3_256_RATE;
+        ctx->init = tls_sha3_256_init_adapter;
+        ctx->update = tls_sha3_update_adapter;
+        ctx->digest = tls_sha3_256_digest_adapter;
+        break;
+    case TLS_HASH_SHA3_512:
+        ctx->digestlen = TLS_SHA3_512_DIGEST_LEN;
+        ctx->blocklen = TLS_SHA3_512_RATE;
+        ctx->init = tls_sha3_512_init_adapter;
+        ctx->update = tls_sha3_update_adapter;
+        ctx->digest = tls_sha3_512_digest_adapter;
         break; /*
     case TLS_SHA256_HW:
         ctx->digestlen = TLS_SHA256_DIGEST_LEN;

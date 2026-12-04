@@ -4,7 +4,8 @@
  * @brief Hash-independent HMAC construction.
  *
  * Supports every hash registered in `_hash_algorithms`: SHA-256 (32-byte
- * digest, 64-byte block), SHA-384 (48/128) and SHA-512 (64/128). The digest
+ * digest, 64-byte block), SHA-384 (48/128), SHA-512 (64/128), SHA3-256
+ * (32/136) and SHA3-512 (64/72); for SHA-3 the block is the rate. The digest
  * and block lengths are taken from the hash context, so no per-algorithm
  * code is required here.
  * @license: GNU GPL v3.0

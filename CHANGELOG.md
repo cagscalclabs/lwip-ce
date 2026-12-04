@@ -208,3 +208,12 @@ Users can now disable TLS completely through the app config wizard, for any unco
 
 - (Fix) Security: Wipe proxy credentials off heap.
 - (Fix) Cleanup: A failed `lwip_socket_set_proxy()` now fails without leaving a dangling state.
+
+## v3.4.0
+
+- Added SHA-3 (FIPS 202) under cryptography (`lwip/cryptography/sha3.h`): Keccak-f[1600] in eZ80 assembly, SHA3-256, SHA3-512, SHAKE128 and SHAKE256. The update, digest and squeeze functions return `false` on misuse (for example, adding input after output has started).
+- SHA3-256 and SHA3-512 are available through the generic hash front end as `TLS_HASH_SHA3_256` and `TLS_HASH_SHA3_512`, so HMAC, HKDF, PBKDF2 and MGF1 accept them too. The SHA-2 algorithms gain the alias names `TLS_HASH_SHA2_256`, `TLS_HASH_SHA2_384` and `TLS_HASH_SHA2_512`; the existing names keep working. TLS cipher suites are unchanged.
+- Added ML-KEM (FIPS 203) under cryptography (`lwip/cryptography/mlkem.h`): ML-KEM-512 and ML-KEM-768 key generation, encapsulation, decapsulation with implicit rejection, and the encapsulation/decapsulation key checks. ML-KEM-768 decapsulation takes about 2.4 s.
+- Added hybrid post-quantum key exchange for TLS 1.3 (draft-ietf-tls-ecdhe-mlkem-05): X25519MLKEM768 (0x11EC) and SecP256r1MLKEM768 (0x11EB), client and server, including HelloRetryRequest to and from the hybrid groups. SecP384r1MLKEM1024 is not supported.
+- New *Enable Post-Quantum* setting in the configuration wizard (off by default). When on, TLS connections offer the hybrid groups and send an X25519MLKEM768 share first; servers without hybrid support fall back to a classical group. Only the user controls this; applications cannot override it.
+- The TLS 1.3 key schedule's handshake-secret step is exported as `tls_key_schedule_handshake_secret()` (`lwip/cryptography/hkdf.h`).

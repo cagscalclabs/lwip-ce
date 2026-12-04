@@ -211,8 +211,13 @@ def run_suite(args: argparse.Namespace, suite: str, ns: NetworkNamespace) -> tup
     if suite == "tls" or (suite == "perf" and args.truststore_signer and args.convbin):
         child.extend(["--truststore-signer", str(args.truststore_signer.resolve()),
                       "--convbin", str(args.convbin.resolve())])
+    # server builds its "Enable Post-Quantum" lwIPCFG with convbin.
+    if suite == "server" and args.convbin:
+        child.extend(["--convbin", str(args.convbin.resolve())])
     if suite == "tls" and args.external_info:
         child.append("--external-info")
+    if suite in ("tls", "server") and args.require_pq:
+        child.append("--require-pq")
     try:
         run = subprocess.run(child, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              timeout=args.process_timeout)
@@ -253,6 +258,9 @@ def main() -> int:
     parser.add_argument("--truststore-signer", type=Path)
     parser.add_argument("--convbin", type=Path)
     parser.add_argument("--external-info", action="store_true")
+    parser.add_argument("--require-pq", action="store_true",
+                        help="fail (instead of skip) the hybrid ML-KEM checks when the "
+                             "host openssl lacks X25519MLKEM768/SecP256r1MLKEM768")
     args = parser.parse_args()
 
     rom = os.environ.get("CEBOX_ROM")

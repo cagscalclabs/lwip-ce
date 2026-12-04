@@ -259,6 +259,105 @@ def build_corpus(num: int = 16) -> tuple[list[dict], list[dict], dict]:
         c.group(p384_tests, testType="AFT", curve="P-384"),
     ], mode="CDH-Component")
 
+    # SHA3-256/512: AFT only; lengths straddle both rates (72, 136 bytes) so
+    # every pad10*1 case is hit, including the shared 0x86 pad byte at r-1.
+    # Standard MCT is supported by the adapter but omitted from this fast
+    # corpus: one seed is 100,000 permutations (~36 min on the calculator).
+    sha3_fixed = [0, 1, 71, 72, 73, 135, 136, 137, 143, 144, 167, 168, 169, 271, 272, 1024]
+    for alg in ("SHA3-256", "SHA3-512"):
+        lens = sha3_fixed[:num] + [c.rng.randrange(0, 1025) for _ in range(max(0, num - len(sha3_fixed)))]
+        tests = [c.test(len=n * 8, msg=(c.bytes(n).hex() if n else "00")) for n in lens]
+        c.vector(alg, "2.0", [c.group(tests, testType="AFT")])
+
+    # SHAKE-128/256 revision FIPS202 (what libacvp registers; no MCT): half
+    # AFT at the default output length, half VOT across rate boundaries. Every
+    # test carries outLen, as in FIPS202. Outputs fit one response frame.
+    shake_aft_lens = [0, 1, 135, 136, 167, 168, 169, 337]
+    shake_vot_bits = [8, 16, 1088, 1344, 1352, 2696, 8192, 16384]
+    for alg in ("SHAKE-128", "SHAKE-256"):
+        default_bits = 128 if alg == "SHAKE-128" else 256
+        aft = [c.test(len=n * 8, msg=(c.bytes(n).hex() if n else "00"), outLen=default_bits)
+               for n in (shake_aft_lens * num)[:half]]
+        vot = [c.test(len=128, msg=c.bytes(16).hex(), outLen=bits)
+               for bits in (shake_vot_bits * num)[:num - half]]
+        c.vector(alg, "FIPS202", [c.group(aft, testType="AFT"), c.group(vot, testType="VOT")])
+
+    # ML-KEM (FIPS 203) encapDecap: per parameter set, decapsulation of valid
+    # and tampered ciphertexts (implicit rejection) with expanded dks, and
+    # both key checks with valid and corrupted keys. Keys and ciphertexts come
+    # from the independent Python reference (mlkem_ref.py) with corpus seeds.
+    import mlkem_ref
+    per_set = max(4, num // 2)
+    groups = []
+    for name in ("ML-KEM-512", "ML-KEM-768"):
+        ek_len, dk_len, _ = mlkem_ref.sizes(name)
+        n_dec = per_set - 2 * (per_set // 4)
+        n_chk = per_set // 4
+        keys = [mlkem_ref.keygen(name, c.bytes(32), c.bytes(32)) for _ in range(max(n_dec, n_chk))]
+        dec = []
+        for i in range(n_dec):
+            ek, dk = keys[i]
+            ct, _ = mlkem_ref.encaps(name, ek, c.bytes(32))
+            if i % 2:
+                ct = bytearray(ct); ct[c.rng.randrange(len(ct))] ^= 1 << c.rng.randrange(8); ct = bytes(ct)
+            dec.append(c.test(dk=dk.hex().upper(), c=ct.hex().upper()))
+        groups.append(c.group(dec, testType="VAL", parameterSet=name, function="decapsulation",
+                              keyFormat="expanded"))
+        ekc = []
+        for i in range(n_chk):
+            ek = bytearray(keys[i][0])
+            if i % 2:          # coefficient 4095 >= q: fails the modulus check
+                ek[0] = 0xFF; ek[1] |= 0x0F
+            ekc.append(c.test(ek=bytes(ek).hex().upper()))
+        groups.append(c.group(ekc, testType="VAL", parameterSet=name, function="encapsulationKeyCheck"))
+        dkc = []
+        for i in range(n_chk):
+            dk = bytearray(keys[i][1])
+            if i % 2:          # corrupt H(ek): fails the hash check
+                dk[dk_len - 64] ^= 0x01
+            dkc.append(c.test(dk=bytes(dk).hex().upper()))
+        groups.append(c.group(dkc, testType="VAL", parameterSet=name, function="decapsulationKeyCheck"))
+    c.vector("ML-KEM", "FIPS203", groups, mode="encapDecap")
+
+    # TLS-v1.3 KDF (RFC 8446 7.1): the lwIP key schedule fed hybrid 64-byte
+    # (EC)DHE inputs (X25519MLKEM768 / SecP256r1MLKEM768 shared secrets) and
+    # classical 32-byte ones, with and without a PSK, for both hashes.
+    kdf_groups = []
+    plans = [("SHA2-256", "DHE", 64), ("SHA2-384", "DHE", 64),
+             ("SHA2-256", "PSK-DHE", 64), ("SHA2-256", "DHE", 32), ("SHA2-384", "PSK", 0)]
+    kdf_counts = [num // len(plans) + (i < num % len(plans)) for i in range(len(plans))]
+    for (alg, mode, dhe_len), count in zip(plans, kdf_counts):
+        size = 32 if alg == "SHA2-256" else 48
+        tests = []
+        for _ in range(count):
+            fields = {}
+            if "PSK" in mode:
+                fields["psk"] = c.bytes(size).hex().upper()
+            if "DHE" in mode:
+                fields["dhe"] = c.bytes(dhe_len).hex().upper()
+            for name in ("helloClientRandom", "helloServerRandom",
+                         "finishedClientRandom", "finishedServerRandom"):
+                fields[name] = c.bytes(c.rng.randrange(32, 129)).hex().upper()
+            tests.append(c.test(**fields))
+        kdf_groups.append(c.group(tests, testType="AFT", hmacAlg=alg, runningMode=mode))
+    c.vector("TLS-v1.3", "RFC8446", kdf_groups, mode="KDF")
+
+    # HMAC-SHA3-256/512: key lengths straddle both rates (72 and 136 bytes),
+    # so the hash-the-key path (key longer than B) is hit for each. Generated
+    # last so the earlier primitives' vectors are unchanged.
+    sha3_key_lengths = [1, 16, 32, 71, 72, 73, 135, 136, 137, 256]
+    for alg, max_mac in (("HMAC-SHA3-256", 32), ("HMAC-SHA3-512", 64)):
+        mac_lengths = [m for m in (4, 8, 16, 24, 32, 48, 64) if m <= max_mac]
+        tests = []
+        for i in range(num):
+            kl = sha3_key_lengths[i % len(sha3_key_lengths)]
+            ml = msg_lengths[(i * 3) % len(msg_lengths)]
+            tl = mac_lengths[i % len(mac_lengths)]
+            tests.append(c.test(key=c.bytes(kl).hex(), keyLen=kl * 8,
+                                msg=(c.bytes(ml).hex() if ml else ""), len=ml * 8,
+                                macLen=tl * 8))
+        c.vector(alg, "2.0", [c.group(tests, testType="AFT")])
+
     prompt = [{"acvVersion": "1.0"}, *c.vectors]
     deterministic = [{"acvVersion": "1.0"}, *[v for v in c.vectors if v["algorithm"] not in GENERATED_ALGORITHMS]]
     expected = process_document(deterministic, reference_backend)
@@ -269,6 +368,9 @@ def build_corpus(num: int = 16) -> tuple[list[dict], list[dict], dict]:
         "ACVP-AES-CBC": num, "ACVP-AES-GCM": num, "ACVP-AES-CCM": num,
         "PBKDF": num, "KDA": num, "RSA": num,
         "ECDSA": num, "DetECDSA": num, "XECDH": num, "KAS-ECC": num,
+        "SHA3-256": num, "SHA3-512": num, "SHAKE-128": num, "SHAKE-256": num,
+        "ML-KEM": 2 * max(4, num // 2), "TLS-v1.3": num,
+        "HMAC-SHA3-256": num, "HMAC-SHA3-512": num,
     }
     assert counts == expected_counts, f"vector counts mismatch: {counts} != {expected_counts}"
     c.oracle["counts"] = counts

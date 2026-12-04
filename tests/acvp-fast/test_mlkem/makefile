@@ -1,0 +1,4 @@
+NAME = AVMLKEM
+ACVP_ALGORITHM = ML-KEM
+ACVP_PRIMITIVE = 21
+include ../suite.mk

@@ -265,6 +265,13 @@ When the end user runs the lwIP-CE app directly on the calculator, a configurati
        invalid answer, aborts the connection. A certificate that names no
        OCSP responder is not checked, and some public CAs no longer run one. Needs a working network path to
        the responder over plain HTTP (port 80 unless the URL says otherwise).
+   * - Enable Post-Quantum
+     - Off by default. When on, TLS connections offer hybrid post-quantum key
+       exchange (X25519MLKEM768 and SecP256r1MLKEM768, ML-KEM-768 combined
+       with a classical curve) and send an X25519MLKEM768 key share first. A
+       server without hybrid support asks for a classical share instead.
+       The extra ML-KEM work adds about 2.5–4 s per handshake. Applications
+       cannot change this setting.
    * - Capture limit / Packet capture
      - Largest packet capture AppVar, and a viewer for captured packets.
 
