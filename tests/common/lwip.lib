@@ -527,3 +527,9 @@
 	export	tls_shake256_update
 	export	tls_shake256_squeeze
 	export	tls_sha3_clear
+	export	tls_mlkem512_keygen
+	export	tls_mlkem512_encaps
+	export	tls_mlkem512_decaps
+	export	tls_mlkem512_check_ek
+	export	tls_mlkem512_check_dk
+	export	tls_mlkem512_workspace_size

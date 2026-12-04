@@ -851,3 +851,9 @@ func,tls_shake256_init,cryptography,src/tls/includes/sha3.h,lwip/cryptography/sh
 func,tls_shake256_update,cryptography,src/tls/includes/sha3.h,lwip/cryptography/sha3.h
 func,tls_shake256_squeeze,cryptography,src/tls/includes/sha3.h,lwip/cryptography/sha3.h
 func,tls_sha3_clear,cryptography,src/tls/includes/sha3.h,lwip/cryptography/sha3.h
+func,tls_mlkem512_keygen,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
+func,tls_mlkem512_encaps,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
+func,tls_mlkem512_decaps,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
+func,tls_mlkem512_check_ek,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
+func,tls_mlkem512_check_dk,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
+func,tls_mlkem512_workspace_size,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h

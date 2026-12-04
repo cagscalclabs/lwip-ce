@@ -525,3 +525,9 @@ tls_shake256_init
 tls_shake256_update
 tls_shake256_squeeze
 tls_sha3_clear
+tls_mlkem512_keygen
+tls_mlkem512_encaps
+tls_mlkem512_decaps
+tls_mlkem512_check_ek
+tls_mlkem512_check_dk
+tls_mlkem512_workspace_size

@@ -156,6 +156,13 @@ SECTIONS
             KEEP(*(.crypto_scratch.x25519.*))
             _x25519_data_end = .;
         }
+        .crypto_scratch.mlkem
+        {
+            /* ML-KEM-512 workspace (mlkem.c). Like the members above it is
+             * transient: wiped before every public ML-KEM entry returns. */
+            KEEP(*(.crypto_scratch.mlkem))
+            KEEP(*(.crypto_scratch.mlkem.*))
+        }
     } >bss
 
     ___bss_high = .;
@@ -198,6 +205,10 @@ SECTIONS
     ASSERT(SIZEOF(.crypto_scratch.p384) >= SIZEOF(.crypto_scratch.rsa),
            "Error: largest crypto scratch overlay member must be first")
     ASSERT(SIZEOF(.crypto_scratch.p384) >= SIZEOF(.crypto_scratch.x25519),
+           "Error: largest crypto scratch overlay member must be first")
+    ASSERT(ADDR(.crypto_scratch.p384) == ADDR(.crypto_scratch.mlkem),
+           "Error: P-384 and ML-KEM scratch are not overlaid")
+    ASSERT(SIZEOF(.crypto_scratch.p384) >= SIZEOF(.crypto_scratch.mlkem),
            "Error: largest crypto scratch overlay member must be first")
 
     ASSERT(. <= BSSHEAP_HIGH, "Error: BSS exceed BSSHEAP_HIGH limit")
@@ -313,6 +324,16 @@ SECTIONS
             KEEP(*(.keccak.reloc.*))
             _keccak_reloc_run_end = .;
         }
+        .mlkem.reloc
+        {
+            /* ML-KEM NTT / inverse NTT / base-case multiply kernels (copied
+             * per call) followed by their scratch tail. */
+            _mlkem_reloc_run_start = .;
+            _mlkem_reloc_load_start = . + (LOADADDR(.mlkem.reloc) - ADDR(.mlkem.reloc));
+            KEEP(*(.mlkem.reloc))
+            KEEP(*(.mlkem.reloc.*))
+            _mlkem_reloc_run_end = .;
+        }
         .saferam.rng
         {
             /* Reserve the first 384 bytes for the SHA-256 compression loop.
@@ -339,6 +360,7 @@ SECTIONS
      * above (not here) so it is a relocatable/patched symbol, not an absolute
      * LOADADDR. See the comment there. */
     _x25519_reloc_len        = SIZEOF(.x25519.reloc);
+    ASSERT(SIZEOF(.mlkem.reloc) <= 0x400, "Error: ML-KEM overlay exceeds the 1 KiB cursorImage window")
     ASSERT(SIZEOF(.keccak.reloc) <= 0x400, "Error: Keccak overlay exceeds the 1 KiB cursorImage window")
 
     /* Back-compat aliases for the P-256 MAC-block copy loop in p256.s. */
