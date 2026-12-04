@@ -252,4 +252,28 @@ _vs = {"vsId": 2, "algorithm": "SHAKE-128", "revision": "FIPS202", "testGroups":
     {"tgId": 1, "testType": "AFT", "tests": [{"tcId": 1, "len": 24, "msg": "616263", "outLen": 200}]}]}
 assert process_document(_vs, reference_backend)["testGroups"][0]["tests"][0]["md"] == \
     _hl.shake_128(b"abc").digest(25).hex().upper()
+
+# Every registered SHA3/SHAKE message and output length must fit the calculator
+# transport (the offline corpus uses short messages, so check the registered
+# maxima directly, for the offline and the live registrations).
+from acvp_client import MAX_PAYLOAD
+def _framed_backend(operation, payload):
+    assert len(payload) <= MAX_PAYLOAD, (operation, len(payload))
+    out = reference_backend(operation, payload)
+    assert len(out) <= MAX_PAYLOAD, (operation, len(out))
+    return out
+for _caps_path in (HERE / "capabilities.json", HERE.parent.parent / "acvp-live" / "capabilities.json"):
+    _caps = json.loads(_caps_path.read_text())
+    _caps = _caps["algorithms"] if isinstance(_caps, dict) else _caps
+    for _cap in _caps:
+        _alg = _cap["algorithm"]
+        if _alg not in ("SHA3-256", "SHA3-512", "SHAKE-128", "SHAKE-256"):
+            continue
+        _msg = bytes(max(d["max"] for d in _cap["messageLength"]) // 8)
+        _test = {"tcId": 1, "len": len(_msg) * 8, "msg": _msg.hex() or "00"}
+        if _alg.startswith("SHAKE"):
+            _test["outLen"] = max(d["max"] for d in _cap["outputLen"])
+        _vs = {"vsId": 3, "algorithm": _alg, "revision": _cap["revision"], "testGroups": [
+            {"tgId": 1, "testType": "AFT", "tests": [_test]}]}
+        process_document(_vs, _framed_backend)
 print("ACVP host client self-test: PASS")

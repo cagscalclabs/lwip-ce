@@ -28,6 +28,9 @@
 #define ACVP_PORT 7200
 #define HEADER_LEN 12
 #define MAX_REQUEST 8192
+/* Requests may carry a short operation prefix (e.g. SHAKE's be16 output
+ * length) ahead of a message of up to MAX_REQUEST bytes. */
+#define REQUEST_PREFIX_MAX 16
 
 enum acvp_operation {
     ACVP_OP_STOP = 0,
@@ -175,7 +178,7 @@ static bool operation_allowed(uint8_t operation)
     }
 }
 
-static uint8_t request[MAX_REQUEST];
+static uint8_t request[MAX_REQUEST + REQUEST_PREFIX_MAX];
 static uint8_t result[MAX_REQUEST];
 static uint8_t p256_signing_key[32];
 static bool p256_signing_key_ready;

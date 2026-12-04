@@ -24,7 +24,7 @@ from typing import Protocol
 MAGIC_REQUEST = b"ACV1"
 MAGIC_RESPONSE = b"ACR1"
 HEADER = struct.Struct("!4sBBHI")
-MAX_PAYLOAD = 8192
+MAX_PAYLOAD = 8192 + 16  # message limit plus operation prefix (calc REQUEST_PREFIX_MAX)
 
 OP_STOP = 0
 OP_SHA2_256 = 1
