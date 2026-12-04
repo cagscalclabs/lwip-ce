@@ -11,7 +11,7 @@
 	.section .crypto_scratch.mlkem,"aw",@nobits
 	.global _tls_mlkem_ws
 _tls_mlkem_ws:
-	.space 2638		; MLKEM_WS_SIZE
+	.space 2766		; MLKEM_WS_SIZE
 
 ; ---------------------------------------------------------------------------
 ; NTT kernels (FIPS 203 Algorithms 9-12), run from the 0xE30800 overlay.
@@ -19,7 +19,7 @@ _tls_mlkem_ws:
 ;   void tls_mlkem_ntt(uint16_t f[256]);
 ;   void tls_mlkem_invntt(uint16_t f[256]);
 ;   void tls_mlkem_basemul_acc(uint16_t acc[256], const uint16_t a[256],
-;                              const uint16_t b[256]);
+;                              const uint8_t b[384]);   /* b 12-bit packed */
 ;
 ; Same contract as the C reference in mlkem.c: coefficients canonical in
 ; [0, q) in and out. Field multiply (m_fqmul):
@@ -432,12 +432,35 @@ m_basemul:
 	ld	a, 128
 	ld	(m_jcnt), a
 .Lbm:
+	; b is ByteEncode_12-packed: one 3-byte group per (b0, b1) pair,
+	; each reduced mod q (ByteDecode_12 semantics; dk is not range-checked)
+	ld	hl, 0
+	ld	l, (iy + 0)
+	ld	a, (iy + 1)
+	and	a, 0x0F
+	ld	h, a
+	call	m_csub
+	ld	(m_b0), hl
+	ld	hl, 0
+	ld	a, (iy + 1)
+	ld	l, (iy + 2)
+	add	hl, hl
+	add	hl, hl
+	add	hl, hl
+	add	hl, hl
+	rrca
+	rrca
+	rrca
+	rrca
+	and	a, 0x0F
+	or	a, l
+	ld	l, a
+	call	m_csub
+	ld	(m_b1), hl
 	ld	hl, 0
 	ld	l, (ix + 2)
 	ld	h, (ix + 3)
-	ld	de, 0
-	ld	e, (iy + 2)
-	ld	d, (iy + 3)
+	ld	de, (m_b1)
 	call	m_fqmul			; a1*b1
 	push	hl
 	ld	hl, (m_z)
@@ -453,9 +476,7 @@ m_basemul:
 	ld	hl, 0
 	ld	l, (ix + 0)
 	ld	h, (ix + 1)
-	ld	de, 0
-	ld	e, (iy + 0)
-	ld	d, (iy + 1)
+	ld	de, (m_b0)
 	call	m_fqmul			; a0*b0
 	ld	de, (m_t)
 	add	hl, de
@@ -464,17 +485,13 @@ m_basemul:
 	ld	hl, 0
 	ld	l, (ix + 0)
 	ld	h, (ix + 1)
-	ld	de, 0
-	ld	e, (iy + 2)
-	ld	d, (iy + 3)
+	ld	de, (m_b1)
 	call	m_fqmul			; a0*b1
 	ld	(m_t), hl
 	ld	hl, 0
 	ld	l, (ix + 2)
 	ld	h, (ix + 3)
-	ld	de, 0
-	ld	e, (iy + 0)
-	ld	d, (iy + 1)
+	ld	de, (m_b0)
 	call	m_fqmul			; a1*b0
 	ld	de, (m_t)
 	add	hl, de
@@ -482,6 +499,7 @@ m_basemul:
 	call	m_accum
 	ld	de, 4
 	add	ix, de
+	ld	de, 3
 	add	iy, de
 	ld	hl, m_jcnt
 	dec	(hl)
@@ -527,4 +545,6 @@ m_ma:	.space 3
 m_p:	.space 4
 m_tmp:	.space 4
 m_xh:	.space 1
+m_b0:	.space 3
+m_b1:	.space 3
 m_wipe_end:

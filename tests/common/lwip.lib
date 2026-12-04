@@ -533,3 +533,9 @@
 	export	tls_mlkem512_check_ek
 	export	tls_mlkem512_check_dk
 	export	tls_mlkem512_workspace_size
+	export	tls_mlkem768_keygen
+	export	tls_mlkem768_encaps
+	export	tls_mlkem768_decaps
+	export	tls_mlkem768_check_ek
+	export	tls_mlkem768_check_dk
+	export	tls_mlkem768_workspace_size

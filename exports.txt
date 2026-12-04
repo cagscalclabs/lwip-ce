@@ -531,3 +531,9 @@ tls_mlkem512_decaps
 tls_mlkem512_check_ek
 tls_mlkem512_check_dk
 tls_mlkem512_workspace_size
+tls_mlkem768_keygen
+tls_mlkem768_encaps
+tls_mlkem768_decaps
+tls_mlkem768_check_ek
+tls_mlkem768_check_dk
+tls_mlkem768_workspace_size

@@ -857,3 +857,9 @@ func,tls_mlkem512_decaps,cryptography,src/tls/includes/mlkem.h,lwip/cryptography
 func,tls_mlkem512_check_ek,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
 func,tls_mlkem512_check_dk,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
 func,tls_mlkem512_workspace_size,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
+func,tls_mlkem768_keygen,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
+func,tls_mlkem768_encaps,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
+func,tls_mlkem768_decaps,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
+func,tls_mlkem768_check_ek,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
+func,tls_mlkem768_check_dk,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
+func,tls_mlkem768_workspace_size,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
