@@ -11,8 +11,8 @@ from typing import Any
 
 
 # Captures list primitives in XTIMING's run order. Reports from builds before
-# the post-quantum rows carry only the first LEGACY_COUNT entries; both
-# lengths are accepted and each primitive is summarized over the profiles
+# the post-quantum rows carry only the first LEGACY_COUNT entries, and those
+# from before MLKEM512-D the first PQ768_COUNT; all three lengths are accepted and each primitive is summarized over the profiles
 # that measured it.
 PRIMITIVES = (
     "BYTES",
@@ -32,8 +32,11 @@ PRIMITIVES = (
     "MLKEM768-D",
     "HYB-FIN",
     "SHA3-256",
+    "MLKEM512-D",
 )
 LEGACY_COUNT = 14
+# Reports from before MLKEM512-D was appended carry the first 17 entries.
+PQ768_COUNT = 17
 CLASSES = {"best", "worst", "random", "edge"}
 CONFIGURATION = {"c": 6, "c_rig": 4, "sigma_scale": 14826}
 
@@ -111,9 +114,9 @@ def validate_profile(path: Path, stored: Any) -> dict[str, Any]:
     if stored.get("configuration") != CONFIGURATION:
         raise ValueError(f"{path}: unsupported timing configuration")
     rows = stored.get("primitives")
-    if not isinstance(rows, list) or len(rows) not in (LEGACY_COUNT, len(PRIMITIVES)):
+    if not isinstance(rows, list) or len(rows) not in (LEGACY_COUNT, PQ768_COUNT, len(PRIMITIVES)):
         raise ValueError(
-            f"{path}: expected {LEGACY_COUNT} or {len(PRIMITIVES)} primitives"
+            f"{path}: expected {LEGACY_COUNT}, {PQ768_COUNT} or {len(PRIMITIVES)} primitives"
         )
 
     primitives: list[dict[str, Any]] = []

@@ -53,8 +53,6 @@ extern bool tls_aes_verify_tag(struct tls_aes_context *ctx, const uint8_t *tag);
 #include <string.h>
 #include <limits.h>
 
-TLS_AUTOZERO_DECL_STRUCT(tls_aes_context)
-
 /* Keep the stage labels beside the code as breadcrumbs, but do not emit them.
  * TLS record and handshake paths are too frequent for the bounded persistent
  * log; failures below already emit a location-bearing ERROR event. */
@@ -1587,6 +1585,20 @@ static u8_t altcp_tls_ce_hybrid_mode(const struct altcp_tls_ce_config *config)
     return lwip_app_config_get()->pq_enabled ? TLS_HYBRID_PREFERRED : TLS_HYBRID_OFF;
 }
 
+/* Standalone ML-KEM groups (draft-ietf-tls-mlkem): likewise only the end
+ * user's per-group settings, off by default. On means ENABLED: the client
+ * advertises the group (reached through a HelloRetryRequest; ClientHello1
+ * still carries the classical or hybrid share) and the server accepts it. */
+static void altcp_tls_ce_apply_mlkem_policy(const struct altcp_tls_ce_config *config,
+                                            struct tls_handshake_context *ctx)
+{
+    const lwip_app_config_t *cfg = lwip_app_config_get();
+    ctx->mlkem512_mode = (config && (cfg->mlkem_groups & LWIP_CFG_MLKEM512))
+        ? TLS_HYBRID_ENABLED : TLS_HYBRID_OFF;
+    ctx->mlkem768_mode = (config && (cfg->mlkem_groups & LWIP_CFG_MLKEM768))
+        ? TLS_HYBRID_ENABLED : TLS_HYBRID_OFF;
+}
+
 static void altcp_tls_ce_apply_handshake_config(altcp_tls_ce_state_t *state)
 {
     struct altcp_tls_ce_config *config = (struct altcp_tls_ce_config *)state->conf;
@@ -1595,6 +1607,7 @@ static void altcp_tls_ce_apply_handshake_config(altcp_tls_ce_state_t *state)
     state->tls_ctx.alpn_protocols = config->alpn_protocols;
     state->tls_ctx.alpn_protocols_len = config->alpn_protocols_len;
     state->tls_ctx.hybrid_mode = altcp_tls_ce_hybrid_mode(config);
+    altcp_tls_ce_apply_mlkem_policy(config, &state->tls_ctx);
     state->tls_ctx.client_chain = config->client_chain;
     state->tls_ctx.client_chain_len = config->client_chain_len;
     state->tls_ctx.client_key = config->client_key;
@@ -2107,11 +2120,14 @@ static bool altcp_tls_ce_server_hello(struct altcp_pcb *conn, altcp_tls_ce_state
     struct tls_handshake_context *ctx = &state->tls_ctx;
     struct altcp_tls_ce_config *conf = (struct altcp_tls_ce_config *)state->conf;
     struct tls_traffic_keys *k = &ctx->keys;
-    /* Classical ServerHello fits in 128 bytes; a hybrid key share replaces
-     * the 32-byte X25519 share with up to 1153 bytes (SecP256r1MLKEM768). */
+    /* Classical ServerHello fits in 128 bytes; a KEM key share replaces
+     * the 32-byte X25519 share with up to 1153 bytes (SecP256r1MLKEM768;
+     * standalone MLKEM768 is 1088). */
     const u8_t hybrid_mode = altcp_tls_ce_hybrid_mode(conf);
+    const lwip_app_config_t *app_cfg = lwip_app_config_get();
+    const bool kem_on = hybrid_mode || (conf && app_cfg->mlkem_groups != 0);
     const size_t hello_cap = 5 + 128 +
-        (hybrid_mode ? TLS_HYBRID_SERVER_SHARE_MAX - 32 : 0);
+        (kem_on ? TLS_HYBRID_SERVER_SHARE_MAX - 32 : 0);
     uint8_t *hello;
     size_t hello_len = 0;
     bool ok;
@@ -2120,6 +2136,7 @@ static bool altcp_tls_ce_server_hello(struct altcp_pcb *conn, altcp_tls_ce_state
     if (conf && conf->server_chain && conf->server_chain_len > 0 && conf->server_key)
         tls_server_set_cert(ctx, conf->server_chain, conf->server_chain_len, conf->server_key);
     ctx->hybrid_mode = hybrid_mode;
+    altcp_tls_ce_apply_mlkem_policy(conf, ctx);
 
     hello = tls_scratch_alloc(hello_cap);
     if (!hello)

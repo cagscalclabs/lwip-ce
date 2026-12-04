@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <lwip/cryptography/hybrid.h>
+#include "../../../../src/tls/includes/hybrid.h" /* not in the public headers */
 #include <lwip/cryptography/x25519.h>
 #include <lwip/cryptography/p256.h>
 #include <lwip/cryptography/random.h>

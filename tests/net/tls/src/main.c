@@ -554,6 +554,20 @@ int main(void)
             return net_end();
         }
 
+        /* Booted with only the "Pure ML-KEM-768" and "Pure ML-KEM-512"
+         * settings on (hybrid off). They are ENABLED, not PREFERRED: CH1
+         * offers both groups but carries a classical share, so s_server,
+         * forced to one standalone group, must HRR to MLKEM768 (0x0201) or
+         * MLKEM512 (0x0200), and the 32-byte ML-KEM secret alone keys the
+         * session. X25519 must still work directly alongside them. */
+        if (!strcmp(test_mode, "mlkem"))
+        {
+            psk_matrix("gcm", "mlkem768", "TLS_AES_128_GCM_SHA256", "MLKEM768");
+            psk_matrix("gcm", "mlkem512", "TLS_AES_128_GCM_SHA256", "MLKEM512");
+            psk_matrix("gcm", "x25519", "TLS_AES_128_GCM_SHA256", "X25519");
+            return net_end();
+        }
+
         if (!strcmp(test_mode, "ocsp-good") ||
             !strcmp(test_mode, "ocsp-revoked"))
         {

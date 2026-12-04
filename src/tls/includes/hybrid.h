@@ -18,6 +18,14 @@
  *   The ECDH part comes first; points are uncompressed (0x04 || X || Y).
  * SecP384r1MLKEM1024 is not implemented.
  *
+ * The same module also carries the standalone (non-hybrid) ML-KEM groups of
+ * draft-ietf-tls-mlkem-11 (docs/mlkem-pure-compliance.md), which are the
+ * degenerate case with no ECDH part:
+ *   MLKEM512 (0x0200): client ek (800),  server ct (768),  secret ss (32)
+ *   MLKEM768 (0x0201): client ek (1184), server ct (1088), secret ss (32)
+ *   The 32-byte shared secret replaces the (EC)DHE secret in the key
+ *   schedule (draft Section 4.3). MLKEM1024 is not implemented.
+ *
  * The TLS handshake uses these through tls_handshake_context; they are also
  * exported so applications and tests can exercise the key shares directly.
  * Errors return the TLS alert the draft mandates, 0 on success.
@@ -48,7 +56,21 @@
 #define TLS_SECP256R1MLKEM768_SECRET_LEN        64      /**< 32 + 32 */
 #define TLS_SECP256R1MLKEM768_CLIENT_STATE_LEN  TLS_MLKEM768_DK_LEN
 
-/** Largest hybrid shares and secret, for buffer sizing. */
+/* draft-ietf-tls-mlkem-11 Section 4.1 / FIPS 203 Table 3. Off by default:
+ * the TLS layer offers them only when the end user's per-group settings
+ * enable them (tls_handshake_context.mlkem512_mode / mlkem768_mode). */
+#define TLS_NAMED_GROUP_MLKEM512        0x0200  /**< draft Section 6: 512 */
+#define TLS_NAMED_GROUP_MLKEM768        0x0201  /**< draft Section 6: 513 */
+#define TLS_MLKEM512_CLIENT_SHARE_LEN   TLS_MLKEM512_EK_LEN  /**< 800 */
+#define TLS_MLKEM512_SERVER_SHARE_LEN   TLS_MLKEM512_CT_LEN  /**< 768 */
+#define TLS_MLKEM768_CLIENT_SHARE_LEN   TLS_MLKEM768_EK_LEN  /**< 1184 */
+#define TLS_MLKEM768_SERVER_SHARE_LEN   TLS_MLKEM768_CT_LEN  /**< 1088 */
+#define TLS_MLKEM_GROUP_SECRET_LEN      32
+#define TLS_MLKEM512_CLIENT_STATE_LEN   TLS_MLKEM512_DK_LEN  /**< 1632 */
+#define TLS_MLKEM768_CLIENT_STATE_LEN   TLS_MLKEM768_DK_LEN  /**< 2400 */
+
+/** Largest hybrid shares and secret, for buffer sizing. The client state
+ *  bound also covers both standalone ML-KEM groups. */
 #define TLS_HYBRID_CLIENT_SHARE_MAX  TLS_SECP256R1MLKEM768_CLIENT_SHARE_LEN
 #define TLS_HYBRID_SERVER_SHARE_MAX  TLS_SECP256R1MLKEM768_SERVER_SHARE_LEN
 #define TLS_HYBRID_SECRET_LEN        64
@@ -70,6 +92,19 @@ enum tls_hybrid_mode {
      *  group (X25519MLKEM768 first) the client advertised without a share. */
     TLS_HYBRID_PREFERRED = 2
 };
+/* The standalone ML-KEM groups use the same three values per group
+ * (tls_handshake_context.mlkem512_mode / mlkem768_mode): OFF (default) never
+ * offers or accepts the group; ENABLED advertises it (client) and accepts a
+ * share for it (server); PREFERRED also sends its share in ClientHello1
+ * (client, unless a hybrid share is sent) or asks for it with a
+ * HelloRetryRequest when advertised without a share (server). */
+
+#if defined(TLS_HYBRID_GROUP_API) || defined(TLS_HYBRID_TEST)
+/* Per-group key-share functions. Not part of the library: the TLS state
+ * machine uses the group-generic forms below, and these are compiled only
+ * for test and benchmark programs, which build hybrid.c into themselves with
+ * TLS_HYBRID_GROUP_API (or TLS_HYBRID_TEST) defined. They were exported in
+ * v3.4.0 and removed from the dylib table afterwards. */
 
 /***************************************************************************
  * @brief Client: generate the ML-KEM-768 half of the key share.
@@ -128,14 +163,27 @@ uint8_t tls_secp256r1mlkem768_server_respond(uint8_t server_share[TLS_SECP256R1M
                                              const uint8_t *client_share, size_t client_share_len,
                                              const uint8_t p256_private[32],
                                              const uint8_t p256_public[65]);
+#endif /* TLS_HYBRID_GROUP_API || TLS_HYBRID_TEST */
 
 #ifdef TLS_HYBRID_INTERNAL
 /* Group-generic forms used by the TLS state machine (not exported). group
- * is a hybrid codepoint; ecdh_* are the X25519 (32-byte public) or P-256
- * (65-byte public) key pair matching it. */
-bool tls_hybrid_group_supported(uint16_t group);
-size_t tls_hybrid_client_share_len(uint16_t group);  /**< 0 if not hybrid */
-size_t tls_hybrid_server_share_len(uint16_t group);  /**< 0 if not hybrid */
+ * is a hybrid or standalone ML-KEM codepoint; ecdh_* are the X25519 (32-byte
+ * public) or P-256 (65-byte public) key pair matching a hybrid group, and
+ * are ignored (may be NULL) for a standalone ML-KEM group. */
+bool tls_hybrid_group_supported(uint16_t group);  /**< hybrid groups only */
+bool tls_mlkem_group_supported(uint16_t group);   /**< standalone ML-KEM only */
+bool tls_kem_group_supported(uint16_t group);     /**< either kind */
+size_t tls_hybrid_client_share_len(uint16_t group);  /**< 0 if not a KEM group */
+size_t tls_hybrid_server_share_len(uint16_t group);  /**< 0 if not a KEM group */
+size_t tls_kem_secret_len(uint16_t group);           /**< 64, 32, or 0 */
+/** ML-KEM parameter set the client state of group holds (512 or 768; 0 if
+ *  not a KEM group): a state is reusable across groups with the same set. */
+uint16_t tls_kem_mlkem_set(uint16_t group);
+/** RBG strength the group's ML-KEM key generation needs (FIPS 203 3.3). */
+uint16_t tls_kem_rng_strength(uint16_t group);
+/** Generate the client state (the ML-KEM decapsulation key, which embeds
+ *  ek) for group. state is TLS_HYBRID_CLIENT_STATE_LEN bytes. */
+bool tls_kem_client_keygen(uint16_t group, uint8_t state[TLS_HYBRID_CLIENT_STATE_LEN]);
 void tls_hybrid_client_share(uint16_t group, uint8_t *share, const uint8_t *state,
                              const uint8_t *ecdh_public);
 uint8_t tls_hybrid_client_finish(uint16_t group, uint8_t secret[TLS_HYBRID_SECRET_LEN],
@@ -158,6 +206,10 @@ bool tls_x25519mlkem768_handshake_secret_derand(uint8_t *handshake_secret, uint8
 bool tls_secp256r1mlkem768_handshake_secret_derand(uint8_t *handshake_secret, uint8_t hash_algorithm,
                                                    const uint8_t ecdh_ss[32],
                                                    const uint8_t mlkem_ss[32]);
+/* The same for a standalone ML-KEM group: the 32-byte ML-KEM ss is the
+ * whole (EC)DHE input (draft-ietf-tls-mlkem Section 4.3). */
+bool tls_mlkem_group_handshake_secret_derand(uint16_t group, uint8_t *handshake_secret,
+                                             uint8_t hash_algorithm, const uint8_t mlkem_ss[32]);
 #endif
 
 #endif

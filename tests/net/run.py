@@ -56,13 +56,22 @@ PSK = bytes(((i * 31) + (i >> 8)) & 0xFF for i in range(32))
 PSK_IDENTITY = "lwip-ce-nettest"
 CIPHERS = {"gcm": "TLS_AES_128_GCM_SHA256", "ccm": "TLS_AES_128_CCM_SHA256", "aes256": "TLS_AES_256_GCM_SHA384"}
 GROUPS = {"x25519": "X25519", "p256": "P-256", "p384": "P-384",
-          "x25519mlkem768": "X25519MLKEM768", "p256mlkem768": "SecP256r1MLKEM768"}
+          "x25519mlkem768": "X25519MLKEM768", "p256mlkem768": "SecP256r1MLKEM768",
+          "mlkem512": "MLKEM512", "mlkem768": "MLKEM768"}
 # Hybrid post-quantum groups (draft-ietf-tls-ecdhe-mlkem) need OpenSSL 3.5+.
 PQ_GROUPS = ("X25519MLKEM768", "SecP256r1MLKEM768")
+# Standalone ML-KEM groups (draft-ietf-tls-mlkem), also OpenSSL 3.5+. Matched
+# as KEM algorithm names: "MLKEM768" alone is a substring of the hybrid name.
+MLKEM_KEMS = ("ML-KEM-512", "ML-KEM-768")
 OPENSSL_GROUPS = {
     "x25519": "X25519",
     "x25519mlkem768": "X25519MLKEM768",
     "secp256r1mlkem768": "SecP256r1MLKEM768",
+    "mlkem512": "MLKEM512",
+    "mlkem768": "MLKEM768",
+    # s_server reports a standalone group as "Peer Temp Key: ML-KEM-768".
+    "ml-kem-512": "MLKEM512",
+    "ml-kem-768": "MLKEM768",
     "p-256": "P-256",
     "secp256r1": "P-256",
     "prime256v1": "P-256",
@@ -463,22 +472,37 @@ def local_server_context(tmp: Path, fixtures: dict[str, tuple[Path, Path]]):
     return ctx
 
 
+def openssl_kems() -> str:
+    try:
+        return subprocess.run(["openssl", "list", "-kem-algorithms"],
+                              capture_output=True, text=True, check=False).stdout
+    except OSError:
+        return ""
+
+
 def openssl_supports_pq() -> bool:
     """True when the host openssl offers both hybrid ML-KEM TLS groups."""
-    try:
-        out = subprocess.run(["openssl", "list", "-kem-algorithms"],
-                             capture_output=True, text=True, check=False).stdout
-    except OSError:
-        return False
+    out = openssl_kems()
     return all(group in out for group in PQ_GROUPS)
 
 
-def build_test_config(enabled: bool, output: Path, convbin: Path, pq: bool = False) -> None:
+def openssl_supports_mlkem() -> bool:
+    """True when the host openssl offers ML-KEM-512 and ML-KEM-768 (and so the
+    MLKEM512 / MLKEM768 TLS groups)."""
+    out = openssl_kems()
+    return all(re.search(r"(?<![\w-])" + re.escape(kem) + r"(?![\w-])", out) for kem in MLKEM_KEMS)
+
+
+def build_test_config(enabled: bool, output: Path, convbin: Path, pq: bool = False,
+                      mlkem: bool = False) -> None:
     """Package only the tagged settings consumed during bootstrap: OCSP (13)
-    and, when asked, Enable Post-Quantum (17)."""
+    and, when asked, Enable Post-Quantum (17) and the standalone groups Pure
+    ML-KEM-512 (18) and Pure ML-KEM-768 (19)."""
     settings = bytes((13, 1, int(enabled)))
     if pq:
         settings += bytes((17, 1, 1))
+    if mlkem:
+        settings += bytes((18, 1, 1, 19, 1, 1))
     payload = b"LWCF" + bytes((1, 8, len(settings), 0)) + settings
     raw = output.with_suffix(".bin")
     raw.write_bytes(payload)
@@ -1009,6 +1033,9 @@ class Control:
     def cmd_pq_peer(self) -> str:
         return "1" if openssl_supports_pq() else "0"
 
+    def cmd_mlkem_peer(self) -> str:
+        return "1" if openssl_supports_mlkem() else "0"
+
     def cmd_psk_client_badkey(self, port: str) -> str:
         return self.cmd_psk_client(port, "gcm", "x25519", bytes(32))
 
@@ -1452,8 +1479,8 @@ def main() -> int:
     ap.add_argument("--truststore-signer", type=Path,
                     help="production TRUSTSTORE_SIGNER key used to sign a runner-local test truststore")
     ap.add_argument("--require-pq", action="store_true",
-                    help="fail instead of skipping the hybrid ML-KEM checks when the host "
-                         "openssl lacks the groups or convbin is missing")
+                    help="fail instead of skipping the hybrid and standalone ML-KEM checks "
+                         "when the host openssl lacks the groups or convbin is missing")
     ap.add_argument("--convbin", type=Path, default=shutil.which("convbin"),
                     help="convbin executable used to package the temporary TLS truststore")
     args = ap.parse_args()
@@ -1473,6 +1500,9 @@ def main() -> int:
         if not openssl_supports_pq():
             ap.error("--require-pq: host openssl lacks " + "/".join(PQ_GROUPS)
                      + " (needs OpenSSL 3.5+)")
+        if not openssl_supports_mlkem():
+            ap.error("--require-pq: host openssl lacks " + "/".join(MLKEM_KEMS)
+                     + " (needs OpenSSL 3.5+)")
         if args.convbin is None or not Path(args.convbin).is_file():
             ap.error("--require-pq: convbin is needed to package the PQ lwIPCFG")
 
@@ -1486,7 +1516,11 @@ def main() -> int:
         config_off = tmp / "lwIPCFG-off.8xv"
         config_on = tmp / "lwIPCFG-on.8xv"
         config_pq = tmp / "lwIPCFG-pq.8xv"
+        config_mlkem = tmp / "lwIPCFG-mlkem.8xv"
+        config_server = tmp / "lwIPCFG-server.8xv"
         pq_peer = openssl_supports_pq()
+        mlkem_peer = openssl_supports_mlkem()
+        have_convbin = args.convbin is not None and Path(args.convbin).is_file()
         if local_trust:
             subprocess.run(
                 [sys.executable, str(HERE / "generate_test_truststore.py"),
@@ -1499,8 +1533,14 @@ def main() -> int:
             build_test_config(False, config_off, args.convbin)
             build_test_config(True, config_on, args.convbin)
         # The PQ pass needs only the lwIPCFG (PSK handshakes, no truststore).
-        if pq_peer and args.convbin is not None and Path(args.convbin).is_file():
+        if pq_peer and have_convbin:
             build_test_config(False, config_pq, args.convbin, pq=True)
+        # Standalone ML-KEM only, hybrid off: the pure groups must stand alone.
+        if mlkem_peer and have_convbin:
+            build_test_config(False, config_mlkem, args.convbin, mlkem=True)
+        # NETSRV runs its hybrid and standalone checks in one boot.
+        if (pq_peer or mlkem_peer) and have_convbin:
+            build_test_config(False, config_server, args.convbin, pq=pq_peer, mlkem=mlkem_peer)
         TLSBad.context = WebSocketTLS.context = local_server_context(tmp, fixtures)
         for server, port, handler in [
             (TCP6, 7001, Echo), (UDP6, 7002, UDPEcho), (TCP, 7004, WebSocketEcho), (TCP, 7005, TLSBad),
@@ -1530,11 +1570,12 @@ def main() -> int:
             # perf's WSS rate ramp needs the CA too, but only when a signer was given.
             truststore = local_truststore if suite == "tls" or (suite == "perf" and local_trust) else None
             config = config_off if suite == "tls" else None
-            if suite == "server" and config_pq.is_file():
-                # Hybrid key exchange has no API: NETSRV's hybrid checks need
-                # the "Enable Post-Quantum" setting on (built only when the
-                # host openssl supports the groups; otherwise they skip).
-                config = config_pq
+            if suite == "server" and config_server.is_file():
+                # Post-quantum key exchange has no API: NETSRV's hybrid and
+                # standalone ML-KEM checks need the "Enable Post-Quantum" and
+                # "Pure ML-KEM-512/768" settings on (each built only when the
+                # host openssl supports its groups; otherwise those checks skip).
+                config = config_server
             control.test_mode = "local"
             ok, text, values, probes = run_suite(
                 suite, bridge, args.timeout,
@@ -1587,6 +1628,26 @@ def main() -> int:
                               if not pq_peer else "no convbin to package lwIPCFG")
                     log(f"skipping NETTLS pq: {reason}")
                     informational.append(("tls-pq", False, f"skipped: {reason}"))
+
+                if config_mlkem.is_file():
+                    control.test_mode = "mlkem"
+                    log("running NETTLS mlkem with Pure ML-KEM-512/768 lwIPCFG (hybrid off)")
+                    ml_ok, ml_text, ml_values, ml_probes = run_suite(
+                        suite, bridge, args.timeout,
+                        run_name="tls-mlkem", truststore=None,
+                        config=config_mlkem,
+                    )
+                    metrics["tls_mlkem"] = ml_values
+                    endpoint_probes.extend({"suite": "tls-mlkem", **probe} for probe in ml_probes)
+                    suite_ok = suite_ok and ml_ok
+                    suite_text += ml_text
+                    print(ml_text, flush=True)
+                    time.sleep(3)
+                else:
+                    reason = ("openssl lacks ML-KEM-512/ML-KEM-768 (needs 3.5+)"
+                              if not mlkem_peer else "no convbin to package lwIPCFG")
+                    log(f"skipping NETTLS mlkem: {reason}")
+                    informational.append(("tls-mlkem", False, f"skipped: {reason}"))
 
             results.append((suite, suite_ok, suite_text))
 

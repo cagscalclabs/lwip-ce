@@ -1,6 +1,7 @@
 /* NETSRV: lwIP-CE as a TLS 1.3 server with an external PSK or certificate,
  * driven by openssl s_client from tests/net/run.py. Each cipher suite is
  * checked with a client that echoes a line through the calc. */
+#include <stdio.h>
 #include <string.h>
 
 #include <tice.h>
@@ -70,47 +71,68 @@ static void test_psk_server(void)
     altcp_tls_free_config(conf);
 }
 
-/* Hybrid post-quantum key exchange on the server side. There is no API for
- * it: the host boots this suite with an lwIPCFG whose "Enable Post-Quantum"
- * setting is on, and the server config must pick it up. s_client offers only
- * the hybrid group, so the calc must answer 0x11EC / 0x11EB with an ML-KEM
+/* Post-quantum key exchange on the server side. There is no API for it: the
+ * host boots this suite with an lwIPCFG whose post-quantum settings are on
+ * ("Enable Post-Quantum" for the hybrid groups, "Pure ML-KEM-768/512" for the
+ * standalone ones), and the server config must pick them up. s_client offers
+ * only the one group, so the calc must answer with that group's ML-KEM
  * ciphertext. Needs OpenSSL 3.5+ on the host; skipped (not failed) otherwise,
- * and then the host boots without the setting. */
-static void test_psk_server_pq(void)
+ * and then the host boots without the settings. */
+static void psk_server_kem(const char *peer_query, const char *kind,
+                           const char *const groups[2], const char *const names[2])
 {
     struct tls_psk_identity id = {0};
     struct altcp_tls_config *conf;
     struct altcp_pcb *l;
-    char reply[64];
+    char reply[64], cmd[48], label[80];
     err_t err;
-    if (!host_call("pq-peer", reply, sizeof(reply), 10000) || strcmp(reply, "1"))
+    if (!host_call(peer_query, reply, sizeof(reply), 10000) || strcmp(reply, "1"))
     {
-        note("  hybrid server checks skipped: host openssl lacks the ML-KEM groups");
+        note("  %s server checks skipped: host openssl lacks the groups", kind);
         return;
     }
     memcpy(id.identity, PSK_IDENTITY, strlen(PSK_IDENTITY));
     id.identity_len = strlen(PSK_IDENTITY);
     conf = altcp_tls_create_config_psk_server(psk, &id);
-    if (!check("hybrid PSK server config", conf != NULL)) return;
+    snprintf(label, sizeof(label), "%s PSK server config", kind);
+    if (!check(label, conf != NULL)) return;
     l = altcp_tls_new(conf, IPADDR_TYPE_V4);
-    if (check("hybrid TLS server bind", l && altcp_bind(l, IP_ANY_TYPE, PORT_PQ_SRV) == ERR_OK))
+    snprintf(label, sizeof(label), "%s TLS server bind", kind);
+    if (check(label, l && altcp_bind(l, IP_ANY_TYPE, PORT_PQ_SRV) == ERR_OK))
     {
         l = altcp_listen_with_backlog_and_err(l, 1, &err);
-        if (check("hybrid TLS server listen", l != NULL))
+        snprintf(label, sizeof(label), "%s TLS server listen", kind);
+        if (check(label, l != NULL))
         {
             altcp_accept(l, srv_accept);
-            server_peer = NULL;
-            check("s_client echo through calc TLS server (X25519MLKEM768)",
-                  host_call("psk-client 7105 gcm x25519mlkem768", reply, sizeof(reply), 180000) &&
-                      !strcmp(reply, "echo"));
-            server_peer = NULL;
-            check("s_client echo through calc TLS server (SecP256r1MLKEM768)",
-                  host_call("psk-client 7105 gcm p256mlkem768", reply, sizeof(reply), 180000) &&
-                      !strcmp(reply, "echo"));
-            check("hybrid TLS listener closes", altcp_close(l) == ERR_OK);
+            for (uint8_t i = 0; i < 2; i++)
+            {
+                server_peer = NULL;
+                snprintf(cmd, sizeof(cmd), "psk-client %u gcm %s", PORT_PQ_SRV, groups[i]);
+                snprintf(label, sizeof(label), "s_client echo through calc TLS server (%s)", names[i]);
+                check(label, host_call(cmd, reply, sizeof(reply), 180000) && !strcmp(reply, "echo"));
+            }
+            snprintf(label, sizeof(label), "%s TLS listener closes", kind);
+            check(label, altcp_close(l) == ERR_OK);
         }
     }
     altcp_tls_free_config(conf);
+}
+
+static void test_psk_server_pq(void)
+{
+    static const char *const groups[2] = {"x25519mlkem768", "p256mlkem768"};
+    static const char *const names[2] = {"X25519MLKEM768", "SecP256r1MLKEM768"};
+    psk_server_kem("pq-peer", "hybrid", groups, names);
+}
+
+/* Standalone ML-KEM (draft-ietf-tls-mlkem): s_client is forced to MLKEM768,
+ * then MLKEM512, with no classical group to fall back on. */
+static void test_psk_server_mlkem(void)
+{
+    static const char *const groups[2] = {"mlkem768", "mlkem512"};
+    static const char *const names[2] = {"MLKEM768", "MLKEM512"};
+    psk_server_kem("mlkem-peer", "ML-KEM", groups, names);
 }
 
 static void test_cert_server(void)
@@ -155,6 +177,7 @@ int main(void)
     {
         test_psk_server();
         test_psk_server_pq();
+        test_psk_server_mlkem();
         test_cert_server();
         test_still_alive();
     }

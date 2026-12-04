@@ -1,19 +1,21 @@
 /*
  * X25519MLKEM768 and SecP256r1MLKEM768 (draft-ietf-tls-ecdhe-mlkem-05,
- * docs/rfc/) key shares.
+ * docs/rfc/) and standalone MLKEM512 / MLKEM768 (draft-ietf-tls-mlkem-11,
+ * docs/mlkem-pure-compliance.md) key shares.
  *
- * Only the concatenations and checks live here; ML-KEM-768 is mlkem.c, X25519
- * the contrib library and P-256 p256.s. Both groups run through one
- * implementation driven by a small ROM descriptor (ECDH share length and
- * which half comes first). Nothing is allocated: callers own every buffer
- * (the TLS layer heap-allocates the 2400-byte client state for the life of
- * one handshake).
+ * Only the concatenations and checks live here; ML-KEM is mlkem.c, X25519
+ * the contrib library and P-256 p256.s. Every group runs through one
+ * implementation driven by a small ROM descriptor (ECDH share length, 0 for
+ * a standalone ML-KEM group; which half comes first; ML-KEM parameter set).
+ * Nothing is allocated: callers own every buffer (the TLS layer heap-
+ * allocates the client state for the life of one handshake).
  */
 #include <string.h>
 #define TLS_HYBRID_INTERNAL
 #include "../includes/hybrid.h"
 #include "../includes/hkdf.h"
 #include "../includes/bytes.h"
+#include "../includes/random.h"
 #include "../includes/p256.h"
 #include "../contrib/x25519/src/x25519.h"
 
@@ -21,17 +23,43 @@
 #define TLS_ALERT_ILLEGAL_PARAMETER 0x2F
 #define TLS_ALERT_INTERNAL_ERROR    0x50
 
-#define EK_OFFSET  (TLS_MLKEM768_DK_LEN - TLS_MLKEM768_EK_LEN - 64)  /* dk = dk_pke||ek||H||z */
+/* One ML-KEM parameter set (FIPS 203 Table 3) and its entry points. */
+struct mlkem_set {
+    uint16_t name;        /* 512 or 768 */
+    uint16_t ek_len, ct_len, dk_len;
+    uint16_t rng_strength;
+    bool (*keygen)(uint8_t *ek, uint8_t *dk);
+    bool (*encaps)(uint8_t *ct, uint8_t *ss, const uint8_t *ek);
+    bool (*decaps)(uint8_t *ss, const uint8_t *ct, const uint8_t *dk);
+    bool (*check_ek)(const uint8_t *ek);
+};
+
+enum { SET_512, SET_768 };
+
+static const struct mlkem_set mlkem_sets[] = {
+    [SET_512] = {512, TLS_MLKEM512_EK_LEN, TLS_MLKEM512_CT_LEN, TLS_MLKEM512_DK_LEN,
+                 TLS_RNG_STRENGTH_128, tls_mlkem512_keygen, tls_mlkem512_encaps,
+                 tls_mlkem512_decaps, tls_mlkem512_check_ek},
+    [SET_768] = {768, TLS_MLKEM768_EK_LEN, TLS_MLKEM768_CT_LEN, TLS_MLKEM768_DK_LEN,
+                 TLS_RNG_STRENGTH_192, tls_mlkem768_keygen, tls_mlkem768_encaps,
+                 tls_mlkem768_decaps, tls_mlkem768_check_ek},
+};
 
 struct hybrid_group {
     uint16_t group;
-    uint8_t ecdh_len;     /* ECDH public share: 32 (X25519) or 65 (P-256) */
+    uint8_t ecdh_len;     /* ECDH public share: 32 (X25519), 65 (P-256), 0 (none) */
     uint8_t mlkem_first;  /* X25519MLKEM768 puts ML-KEM first everywhere */
+    uint8_t set;          /* SET_512 / SET_768 */
 };
 
+/* Hybrid entries first: tls_hybrid_group_supported() covers exactly those. */
+#define HYBRID_GROUP_COUNT 2
 static const struct hybrid_group hybrid_groups[] = {
-    {TLS_NAMED_GROUP_X25519MLKEM768, 32, 1},
-    {TLS_NAMED_GROUP_SECP256R1MLKEM768, 65, 0},
+    {TLS_NAMED_GROUP_X25519MLKEM768, 32, 1, SET_768},
+    {TLS_NAMED_GROUP_SECP256R1MLKEM768, 65, 0, SET_768},
+    /* draft-ietf-tls-mlkem 4.2: the key_exchange is the bare ek / ct. */
+    {TLS_NAMED_GROUP_MLKEM768, 0, 1, SET_768},
+    {TLS_NAMED_GROUP_MLKEM512, 0, 1, SET_512},
 };
 
 static const struct hybrid_group *lookup(uint16_t group)
@@ -40,6 +68,22 @@ static const struct hybrid_group *lookup(uint16_t group)
         if (hybrid_groups[i].group == group)
             return &hybrid_groups[i];
     return NULL;
+}
+
+static const struct mlkem_set *set_of(const struct hybrid_group *g)
+{
+    return &mlkem_sets[g->set];
+}
+
+/* dk = dk_pke || ek || H(ek) || z (FIPS 203 Algorithm 16). */
+static size_t ek_offset(const struct mlkem_set *k)
+{
+    return (size_t)k->dk_len - k->ek_len - 64;
+}
+
+static size_t secret_len(const struct hybrid_group *g)
+{
+    return g->ecdh_len ? TLS_HYBRID_SECRET_LEN : TLS_MLKEM_GROUP_SECRET_LEN;
 }
 
 /* Offsets of the ML-KEM part and the ECDH part inside a share whose ML-KEM
@@ -56,44 +100,79 @@ static size_t ecdh_at(const struct hybrid_group *g, size_t mlkem_len)
 
 /* RFC 8446 7.4.2 ECDH. X25519 includes the all-zero check; P-256 validates
  * the uncompressed point (prefix, range, on the curve) and rejects the point
- * at infinity. */
+ * at infinity. A standalone ML-KEM group has no ECDH part. */
 static bool ecdh(const struct hybrid_group *g, uint8_t ss[32], const uint8_t *priv,
                  const uint8_t *peer)
 {
+    if (g->ecdh_len == 0)
+        return true;
     if (g->ecdh_len == 65)
         return tls_p256_secret(ss, priv, peer);
     return tls_x25519_secret(ss, priv, peer, NULL, NULL);
 }
 
-/* Section 4.3: ML-KEM ss || X25519 ss, or ECDH ss || ML-KEM ss for P-256. */
+/* Section 4.3: ML-KEM ss || X25519 ss, or ECDH ss || ML-KEM ss for P-256;
+ * draft-ietf-tls-mlkem 4.3: the ML-KEM ss alone for a standalone group. */
 static void combine(const struct hybrid_group *g, uint8_t secret[TLS_HYBRID_SECRET_LEN],
                     const uint8_t mlkem_ss[32], const uint8_t ecdh_ss[32])
 {
-    memmove(secret + (g->mlkem_first ? 32 : 0), ecdh_ss, 32);
+    if (g->ecdh_len)
+        memmove(secret + (g->mlkem_first ? 32 : 0), ecdh_ss, 32);
     memmove(secret + (g->mlkem_first ? 0 : 32), mlkem_ss, 32);
+}
+
+bool tls_kem_group_supported(uint16_t group)
+{
+    return lookup(group) != NULL;
 }
 
 bool tls_hybrid_group_supported(uint16_t group)
 {
-    return lookup(group) != NULL;
+    const struct hybrid_group *g = lookup(group);
+    return g != NULL && g < hybrid_groups + HYBRID_GROUP_COUNT;
+}
+
+bool tls_mlkem_group_supported(uint16_t group)
+{
+    const struct hybrid_group *g = lookup(group);
+    return g != NULL && g->ecdh_len == 0;
 }
 
 size_t tls_hybrid_client_share_len(uint16_t group)
 {
     const struct hybrid_group *g = lookup(group);
-    return g ? (size_t)g->ecdh_len + TLS_MLKEM768_EK_LEN : 0;
+    return g ? (size_t)g->ecdh_len + set_of(g)->ek_len : 0;
 }
 
 size_t tls_hybrid_server_share_len(uint16_t group)
 {
     const struct hybrid_group *g = lookup(group);
-    return g ? (size_t)g->ecdh_len + TLS_MLKEM768_CT_LEN : 0;
+    return g ? (size_t)g->ecdh_len + set_of(g)->ct_len : 0;
 }
 
-bool tls_x25519mlkem768_client_keygen(uint8_t state[TLS_X25519MLKEM768_CLIENT_STATE_LEN])
+size_t tls_kem_secret_len(uint16_t group)
 {
+    const struct hybrid_group *g = lookup(group);
+    return g ? secret_len(g) : 0;
+}
+
+uint16_t tls_kem_mlkem_set(uint16_t group)
+{
+    const struct hybrid_group *g = lookup(group);
+    return g ? set_of(g)->name : 0;
+}
+
+uint16_t tls_kem_rng_strength(uint16_t group)
+{
+    const struct hybrid_group *g = lookup(group);
+    return g ? set_of(g)->rng_strength : TLS_RNG_STRENGTH_192;
+}
+
+bool tls_kem_client_keygen(uint16_t group, uint8_t state[TLS_HYBRID_CLIENT_STATE_LEN])
+{
+    const struct hybrid_group *g = lookup(group);
     uint8_t ek[TLS_MLKEM768_EK_LEN];   /* not kept: it is also inside dk */
-    bool ok = state != NULL && tls_mlkem768_keygen(ek, state);
+    bool ok = g != NULL && state != NULL && set_of(g)->keygen(ek, state);
     tls_secure_memzero(ek, sizeof ek);
     return ok;
 }
@@ -102,11 +181,14 @@ void tls_hybrid_client_share(uint16_t group, uint8_t *share, const uint8_t *stat
                              const uint8_t *ecdh_public)
 {
     const struct hybrid_group *g = lookup(group);
-    if (!g || !share || !state || !ecdh_public)
+    if (!g || !share || !state || (g->ecdh_len && !ecdh_public))
         return;
-    /* Section 4.1: ek || X25519 share, or P-256 point || ek. */
-    memcpy(share + mlkem_at(g), state + EK_OFFSET, TLS_MLKEM768_EK_LEN);
-    memcpy(share + ecdh_at(g, TLS_MLKEM768_EK_LEN), ecdh_public, g->ecdh_len);
+    const struct mlkem_set *k = set_of(g);
+    /* Section 4.1: ek || X25519 share, or P-256 point || ek;
+     * draft-ietf-tls-mlkem 4.2: ek alone. */
+    memcpy(share + mlkem_at(g), state + ek_offset(k), k->ek_len);
+    if (g->ecdh_len)
+        memcpy(share + ecdh_at(g, k->ek_len), ecdh_public, g->ecdh_len);
 }
 
 uint8_t tls_hybrid_client_finish(uint16_t group, uint8_t secret[TLS_HYBRID_SECRET_LEN],
@@ -114,25 +196,28 @@ uint8_t tls_hybrid_client_finish(uint16_t group, uint8_t secret[TLS_HYBRID_SECRE
                                  const uint8_t *state, const uint8_t *ecdh_private)
 {
     const struct hybrid_group *g = lookup(group);
+    const struct mlkem_set *k = g ? set_of(g) : NULL;
     uint8_t alert = 0, ss_k[32], ss_e[32];
     if (secret == NULL)
         return TLS_ALERT_INTERNAL_ERROR;
-    if (!g || !state || !ecdh_private)
+    if (!g || !state || (g->ecdh_len && !ecdh_private))
         alert = TLS_ALERT_INTERNAL_ERROR;
-    /* Section 4.2: the ciphertext length must match the group. */
+    /* Section 4.2 (and draft-ietf-tls-mlkem 4.2): the ciphertext length must
+     * match the group's parameter set. */
     else if (server_share == NULL ||
-             server_share_len != (size_t)g->ecdh_len + TLS_MLKEM768_CT_LEN)
+             server_share_len != (size_t)g->ecdh_len + k->ct_len)
         alert = TLS_ALERT_ILLEGAL_PARAMETER;
     /* Sections 4.2 / 4.3: ECDH with all RFC 8446 validity checks. */
-    else if (!ecdh(g, ss_e, ecdh_private, server_share + ecdh_at(g, TLS_MLKEM768_CT_LEN)))
+    else if (!ecdh(g, ss_e, ecdh_private, server_share + ecdh_at(g, k->ct_len)))
         alert = TLS_ALERT_ILLEGAL_PARAMETER;
-    /* Any other decapsulation failure is internal_error. Decaps fails only
-     * on our own dk's hash check; a bad ciphertext yields the implicit-
-     * rejection key and the handshake then fails at Finished. */
-    else if (!tls_mlkem768_decaps(ss_k, server_share + mlkem_at(g), state))
+    /* Any other decapsulation failure is internal_error (draft-ietf-tls-
+     * mlkem 4.2 says the same). Decaps fails only on our own dk's hash
+     * check; a bad ciphertext yields the implicit-rejection key and the
+     * handshake then fails at Finished. */
+    else if (!k->decaps(ss_k, server_share + mlkem_at(g), state))
         alert = TLS_ALERT_INTERNAL_ERROR;
     if (alert)
-        tls_secure_memzero(secret, TLS_HYBRID_SECRET_LEN);
+        tls_secure_memzero(secret, g ? secret_len(g) : TLS_HYBRID_SECRET_LEN);
     else
         combine(g, secret, ss_k, ss_e);
     tls_secure_memzero(ss_k, sizeof ss_k);
@@ -149,34 +234,45 @@ uint8_t tls_hybrid_server_respond(uint16_t group, uint8_t *server_share,
     uint8_t alert = 0, ss_k[32], ss_e[32];
     if (!g || server_share == NULL || secret == NULL)
         return TLS_ALERT_INTERNAL_ERROR;
-    size_t out_len = (size_t)g->ecdh_len + TLS_MLKEM768_CT_LEN;
+    const struct mlkem_set *k = set_of(g);
+    size_t out_len = (size_t)g->ecdh_len + k->ct_len;
     const uint8_t *ek = NULL;
-    if (!ecdh_private || !ecdh_public)
+    if (g->ecdh_len && (!ecdh_private || !ecdh_public))
         alert = TLS_ALERT_INTERNAL_ERROR;
     else if (client_share == NULL ||
-             client_share_len != (size_t)g->ecdh_len + TLS_MLKEM768_EK_LEN)
+             client_share_len != (size_t)g->ecdh_len + k->ek_len)
         alert = TLS_ALERT_ILLEGAL_PARAMETER;
-    /* Section 4.2: FIPS 203 Section 7.2 check on the client's ek. */
-    else if (!tls_mlkem768_check_ek(ek = client_share + mlkem_at(g)))
+    /* Section 4.2 (and draft-ietf-tls-mlkem 4.2): FIPS 203 Section 7.2
+     * check on the client's ek. */
+    else if (!k->check_ek(ek = client_share + mlkem_at(g)))
         alert = TLS_ALERT_ILLEGAL_PARAMETER;
-    else if (!ecdh(g, ss_e, ecdh_private, client_share + ecdh_at(g, TLS_MLKEM768_EK_LEN)))
+    else if (!ecdh(g, ss_e, ecdh_private, client_share + ecdh_at(g, k->ek_len)))
         alert = TLS_ALERT_ILLEGAL_PARAMETER;
-    else if (!tls_mlkem768_encaps(server_share + mlkem_at(g), ss_k, ek))
+    /* Fresh 32-byte m from the DRBG on every call (mlkem.c encaps): the
+     * randomness, and so the ciphertext, is never reused. */
+    else if (!k->encaps(server_share + mlkem_at(g), ss_k, ek))
         alert = TLS_ALERT_INTERNAL_ERROR;
     if (alert) {
         tls_secure_memzero(server_share, out_len);
-        tls_secure_memzero(secret, TLS_HYBRID_SECRET_LEN);
+        tls_secure_memzero(secret, secret_len(g));
     } else {
         combine(g, secret, ss_k, ss_e);
         /* Section 4.2: ct || X25519 share, or P-256 point || ct. */
-        memcpy(server_share + ecdh_at(g, TLS_MLKEM768_CT_LEN), ecdh_public, g->ecdh_len);
+        if (g->ecdh_len)
+            memcpy(server_share + ecdh_at(g, k->ct_len), ecdh_public, g->ecdh_len);
     }
     tls_secure_memzero(ss_k, sizeof ss_k);
     tls_secure_memzero(ss_e, sizeof ss_e);
     return alert;
 }
 
-/* ---- per-group exported API ---------------------------------------------- */
+/* ---- per-group API: test and benchmark builds only (see hybrid.h) -------- */
+
+#if defined(TLS_HYBRID_GROUP_API) || defined(TLS_HYBRID_TEST)
+bool tls_x25519mlkem768_client_keygen(uint8_t state[TLS_X25519MLKEM768_CLIENT_STATE_LEN])
+{
+    return tls_kem_client_keygen(TLS_NAMED_GROUP_X25519MLKEM768, state);
+}
 
 void tls_x25519mlkem768_client_share(uint8_t share[TLS_X25519MLKEM768_CLIENT_SHARE_LEN],
                                      const uint8_t state[TLS_X25519MLKEM768_CLIENT_STATE_LEN],
@@ -230,6 +326,7 @@ uint8_t tls_secp256r1mlkem768_server_respond(uint8_t server_share[TLS_SECP256R1M
     return tls_hybrid_server_respond(TLS_NAMED_GROUP_SECP256R1MLKEM768, server_share, secret,
                                      client_share, client_share_len, p256_private, p256_public);
 }
+#endif /* TLS_HYBRID_GROUP_API || TLS_HYBRID_TEST */
 
 #ifdef TLS_HYBRID_TEST
 static bool handshake_secret_derand(uint16_t group, uint8_t *handshake_secret,
@@ -237,8 +334,9 @@ static bool handshake_secret_derand(uint16_t group, uint8_t *handshake_secret,
                                     const uint8_t ecdh_ss[32])
 {
     uint8_t secret[TLS_HYBRID_SECRET_LEN];
-    combine(lookup(group), secret, mlkem_ss, ecdh_ss);
-    bool ok = tls_key_schedule_handshake_secret(hash_algorithm, NULL, 0, secret, sizeof secret,
+    const struct hybrid_group *g = lookup(group);
+    combine(g, secret, mlkem_ss, ecdh_ss);
+    bool ok = tls_key_schedule_handshake_secret(hash_algorithm, NULL, 0, secret, secret_len(g),
                                                 handshake_secret);
     tls_secure_memzero(secret, sizeof secret);
     return ok;
@@ -258,5 +356,13 @@ bool tls_secp256r1mlkem768_handshake_secret_derand(uint8_t *handshake_secret, ui
 {
     return handshake_secret_derand(TLS_NAMED_GROUP_SECP256R1MLKEM768, handshake_secret,
                                    hash_algorithm, mlkem_ss, ecdh_ss);
+}
+
+bool tls_mlkem_group_handshake_secret_derand(uint16_t group, uint8_t *handshake_secret,
+                                             uint8_t hash_algorithm, const uint8_t mlkem_ss[32])
+{
+    if (!tls_mlkem_group_supported(group))
+        return false;
+    return handshake_secret_derand(group, handshake_secret, hash_algorithm, mlkem_ss, NULL);
 }
 #endif

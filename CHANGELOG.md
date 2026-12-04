@@ -217,3 +217,7 @@ Users can now disable TLS completely through the app config wizard, for any unco
 - Added hybrid post-quantum key exchange for TLS 1.3 (draft-ietf-tls-ecdhe-mlkem-05): X25519MLKEM768 (0x11EC) and SecP256r1MLKEM768 (0x11EB), client and server, including HelloRetryRequest to and from the hybrid groups. SecP384r1MLKEM1024 is not supported.
 - New *Enable Post-Quantum* setting in the configuration wizard (off by default). When on, TLS connections offer the hybrid groups and send an X25519MLKEM768 share first; servers without hybrid support fall back to a classical group. Only the user controls this; applications cannot override it.
 - The TLS 1.3 key schedule's handshake-secret step is exported as `tls_key_schedule_handshake_secret()` (`lwip/cryptography/hkdf.h`).
+
+## Unreleased
+
+- (Breaking, ABI) The seven per-group hybrid key-share functions exported in v3.4.0 have been removed from the library: `tls_x25519mlkem768_client_keygen`, `tls_x25519mlkem768_client_share`, `tls_x25519mlkem768_client_finish`, `tls_x25519mlkem768_server_respond`, `tls_secp256r1mlkem768_client_share`, `tls_secp256r1mlkem768_client_finish` and `tls_secp256r1mlkem768_server_respond`. `lwip/cryptography/hybrid.h` is no longer shipped. TLS negotiates the hybrid groups internally and never needed them; ML-KEM itself remains available through `lwip/cryptography/mlkem.h`. Because exports are looked up by position, `tls_key_schedule_handshake_secret()` moves to a new slot: programs built against v3.4.0 that call it, or any of the removed functions, must be rebuilt.

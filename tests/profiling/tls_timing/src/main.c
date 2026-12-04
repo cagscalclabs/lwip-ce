@@ -15,7 +15,7 @@
 #include <lwip/cryptography/p256.h>
 #include <lwip/cryptography/p384.h>
 #include <lwip/cryptography/mlkem.h>
-#include <lwip/cryptography/hybrid.h>
+#include "../../../../src/tls/includes/hybrid.h" /* not in the public headers */
 #include <lwip/cryptography/sha3.h>
 #include <lwip/cryptography/random.h>
 #include <lwip.h>
@@ -1049,7 +1049,8 @@ static uint32_t time_p256_sign(uint8_t input_class)
     return (uint32_t)(clock() - start);
 }
 
-/* --- Post-quantum: ML-KEM-768 decapsulation and the X25519MLKEM768 client
+/* --- Post-quantum: ML-KEM-768 and ML-KEM-512 decapsulation (the latter is
+ * also the standalone MLKEM512 group's client finish) and the X25519MLKEM768 client
  * finish (draft-ietf-tls-ecdhe-mlkem). The hybrid client state is the
  * ML-KEM-768 dk (ek at offset 1152), so one key pair and one server share
  * serve both primitives. The classes separate a valid ciphertext from
@@ -1066,6 +1067,11 @@ static uint8_t pq_test[TLS_X25519MLKEM768_SERVER_SHARE_LEN];
 static uint8_t pq_secret[TLS_X25519MLKEM768_SECRET_LEN];
 static uint8_t pq_cpriv[32], pq_cpub[32], pq_spriv[32], pq_spub[32];
 static bool pq_ready;
+/* ML-KEM-512 (also the standalone MLKEM512 TLS group, whose client finish
+ * is the length check plus this decapsulation): its own key pair and a valid
+ * ciphertext, classed the same way as ML-KEM-768. */
+static uint8_t pq512_ek[TLS_MLKEM512_EK_LEN], pq512_dk[TLS_MLKEM512_DK_LEN];
+static uint8_t pq512_ct[TLS_MLKEM512_CT_LEN];
 
 static bool pq_setup(void)
 {
@@ -1086,28 +1092,50 @@ static bool pq_setup(void)
     if (!tls_x25519mlkem768_client_keygen(pq_state))
         return false;
     tls_x25519mlkem768_client_share(pq_cshare, pq_state, pq_cpub);
+    if (!tls_mlkem512_keygen(pq512_ek, pq512_dk) ||
+        !tls_mlkem512_encaps(pq512_ct, pq_secret, pq512_ek))
+        return false;
     return tls_x25519mlkem768_server_respond(pq_sshare, pq_secret, pq_cshare,
                                              sizeof(pq_cshare), pq_spriv, pq_spub) == 0;
 }
 
-/* Ciphertext for the class in pq_test[0..CT_LEN) (rest copied unchanged). */
-static void pq_ciphertext(uint8_t input_class)
+/* Apply the class to the ct_len-byte ciphertext at the start of pq_test. */
+static void pq_classify(size_t ct_len, uint8_t input_class)
 {
-    memcpy(pq_test, pq_sshare, sizeof(pq_test));
     switch (input_class)
     {
     case TIMING_CLASS_WORST:
         pq_test[0] ^= 0x01;
         break;
     case TIMING_CLASS_RANDOM:
-        fill_pattern(pq_test, TLS_MLKEM768_CT_LEN, TIMING_CLASS_RANDOM);
+        fill_pattern(pq_test, ct_len, TIMING_CLASS_RANDOM);
         break;
     case TIMING_CLASS_EDGE:
-        pq_test[TLS_MLKEM768_CT_LEN - 1] ^= 0x01;
+        pq_test[ct_len - 1] ^= 0x01;
         break;
     default:
         break;
     }
+}
+
+/* Ciphertext for the class in pq_test[0..CT_LEN) (rest copied unchanged). */
+static void pq_ciphertext(uint8_t input_class)
+{
+    memcpy(pq_test, pq_sshare, sizeof(pq_test));
+    pq_classify(TLS_MLKEM768_CT_LEN, input_class);
+}
+
+static uint32_t time_mlkem512_decaps(uint8_t input_class)
+{
+    clock_t start;
+    bool ok;
+
+    memcpy(pq_test, pq512_ct, sizeof(pq512_ct));
+    pq_classify(TLS_MLKEM512_CT_LEN, input_class);
+    start = clock();
+    ok = tls_mlkem512_decaps(pq_secret, pq_test, pq512_dk);
+    timing_sink ^= (uint8_t)ok ^ pq_secret[0];
+    return (uint32_t)(clock() - start);
 }
 
 static uint32_t time_mlkem768_decaps(uint8_t input_class)
@@ -1411,6 +1439,7 @@ int main(void)
     struct primitive_result r_p384_sg;
     struct primitive_result r_mlkem_d;
     struct primitive_result r_hyb_fin;
+    struct primitive_result r_mlkem512_d;
     struct primitive_result r_sha3;
 
     if (!lwip_start())
@@ -1529,6 +1558,18 @@ int main(void)
 
     run_primitive("SHA3-256", time_sha3_256_case, TIMING_REPS_FAST, &r_sha3);
     show_result("SHA3-256", &r_sha3);
+
+    /* ML-KEM-512 (and so the standalone MLKEM512 group) is appended after
+     * SHA3-256 so 17-primitive captures stay a prefix of this report. */
+    if (pq_ready)
+    {
+        run_primitive("MLKEM512-D", time_mlkem512_decaps, TIMING_REPS_LOWREP, &r_mlkem512_d);
+        show_result("MLKEM512-D", &r_mlkem512_d);
+    }
+    else
+    {
+        timing_logf("tls_timing,error,pq_setup\n");
+    }
 
     timing_logf("tls_timing,end\n");
     timing_log_end();

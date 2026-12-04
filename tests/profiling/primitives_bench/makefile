@@ -7,10 +7,14 @@ BSSHEAP_LOW = 0xD072C6
 DESCRIPTION = "tls primitives bench"
 COMPRESSED = YES
 
-CFLAGS = -Wall -Wextra -Oz
-CXXFLAGS = -Wall -Wextra -Oz
+CFLAGS = -Wall -Wextra -Oz -DTLS_HYBRID_GROUP_API
+CXXFLAGS = -Wall -Wextra -Oz -DTLS_HYBRID_GROUP_API
 
 SOURCES = src/main.c
+
+# The per-group hybrid key-share functions are not exported by the dylib:
+# build hybrid.c in (its ML-KEM, X25519 and P-256 calls resolve to lwip.lib).
+EXTRA_C_SOURCES = ../../../src/tls/core/hybrid.c
 
 # ----------------------------
 

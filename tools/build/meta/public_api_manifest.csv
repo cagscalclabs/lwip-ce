@@ -863,11 +863,4 @@ func,tls_mlkem768_decaps,cryptography,src/tls/includes/mlkem.h,lwip/cryptography
 func,tls_mlkem768_check_ek,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
 func,tls_mlkem768_check_dk,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
 func,tls_mlkem768_workspace_size,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
-func,tls_x25519mlkem768_client_keygen,cryptography,src/tls/includes/hybrid.h,lwip/cryptography/hybrid.h
-func,tls_x25519mlkem768_client_share,cryptography,src/tls/includes/hybrid.h,lwip/cryptography/hybrid.h
-func,tls_x25519mlkem768_client_finish,cryptography,src/tls/includes/hybrid.h,lwip/cryptography/hybrid.h
-func,tls_x25519mlkem768_server_respond,cryptography,src/tls/includes/hybrid.h,lwip/cryptography/hybrid.h
-func,tls_secp256r1mlkem768_client_share,cryptography,src/tls/includes/hybrid.h,lwip/cryptography/hybrid.h
-func,tls_secp256r1mlkem768_client_finish,cryptography,src/tls/includes/hybrid.h,lwip/cryptography/hybrid.h
-func,tls_secp256r1mlkem768_server_respond,cryptography,src/tls/includes/hybrid.h,lwip/cryptography/hybrid.h
 func,tls_key_schedule_handshake_secret,cryptography,src/tls/includes/hkdf.h,lwip/cryptography/hkdf.h

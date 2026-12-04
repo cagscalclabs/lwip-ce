@@ -539,11 +539,4 @@
 	export	tls_mlkem768_check_ek
 	export	tls_mlkem768_check_dk
 	export	tls_mlkem768_workspace_size
-	export	tls_x25519mlkem768_client_keygen
-	export	tls_x25519mlkem768_client_share
-	export	tls_x25519mlkem768_client_finish
-	export	tls_x25519mlkem768_server_respond
-	export	tls_secp256r1mlkem768_client_share
-	export	tls_secp256r1mlkem768_client_finish
-	export	tls_secp256r1mlkem768_server_respond
 	export	tls_key_schedule_handshake_secret
