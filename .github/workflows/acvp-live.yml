@@ -3,6 +3,17 @@ name: ACVP Live Validation
 # Manual trigger only — not run in normal CI.
 on:
   workflow_dispatch:
+    inputs:
+      lwip_source:
+        description: >-
+          lwIP under test. "release" = the published release marked latest
+          (what ships). "branch" = the library CI built for the dispatched
+          commit (pre-release check; results do not describe a release).
+        type: choice
+        options:
+          - release
+          - branch
+        default: release
 
 concurrency:
   group: acvp-live-validation
@@ -13,6 +24,9 @@ jobs:
     name: NIST ACVP live validation
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: read   # branch mode downloads the Build workflow's artifact
 
     env:
       ACV_SERVER: demo.acvts.nist.gov
@@ -43,6 +57,7 @@ jobs:
             python3-cryptography unzip
 
       - name: Download lwIP release marked latest
+        if: inputs.lwip_source != 'branch'
         run: |
           mkdir -p "$RUNNER_TEMP/lwip-release" "$GITHUB_WORKSPACE/release"
           curl -fsSL \
@@ -52,6 +67,37 @@ jobs:
             -d "$RUNNER_TEMP/lwip-release"
           cp -r "$RUNNER_TEMP/lwip-release/lwip/." \
             "$GITHUB_WORKSPACE/release/"
+          echo "**lwIP under test:** latest published release" >> "$GITHUB_STEP_SUMMARY"
+
+      # The dispatched ref is only checked out; without this step the library
+      # would still come from the latest release. Reuse the lwip-latest
+      # artifact the Build workflow uploaded for this exact commit (same
+      # layout as the release zip's lwip/ folder) instead of rebuilding.
+      - name: Download lwIP built from the dispatched commit
+        if: inputs.lwip_source == 'branch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/release"
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml \
+            --commit "$GITHUB_SHA" --limit 20 \
+            --json databaseId,status --jq '.[] | select(.status == "completed") | .databaseId')
+          for run_id in $runs; do
+            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+                --name lwip-latest --dir "$GITHUB_WORKSPACE/release" 2>/dev/null \
+                && [ -f "$GITHUB_WORKSPACE/release/lwip.lib" ]; then
+              echo "Using lwip-latest from Build run $run_id for $GITHUB_SHA"
+              {
+                echo "**lwIP under test:** branch build of \`$GITHUB_SHA\` (Build run $run_id)."
+                echo "Pre-release check: these results do not describe a shipped release."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            rm -rf "$GITHUB_WORKSPACE/release" && mkdir -p "$GITHUB_WORKSPACE/release"
+          done
+          echo "::error::No completed Build run with an lwip-latest artifact for $GITHUB_SHA." \
+            "Push the commit (or open its pull request), wait for the Build workflow, then dispatch again."
+          exit 1
 
       - name: Download encrypted ROM into runner-local storage
         env:
@@ -120,7 +166,7 @@ jobs:
           rom-key: ${{ secrets.AES_ENCRYPT_KEY }}
           local-assets: "true"
 
-      - name: Build ACVPRUN against the installed latest release
+      - name: Build ACVPRUN against the installed lwIP
         run: |
           make -C tests/acvp-live clean
           make -C tests/acvp-live
