@@ -27,6 +27,8 @@
 #include <lwip/cryptography/x25519.h>
 #include <lwip/cryptography/sha3.h>
 #include <lwip/cryptography/mlkem.h>
+/* The group-generic key-share functions the TLS state machine calls. */
+#define TLS_HYBRID_INTERNAL
 #include "../../../../src/tls/includes/hybrid.h" /* not in the public headers */
 #include <lwip/cryptography/random.h>
 #include <lwip.h>
@@ -567,6 +569,51 @@ static void bench_hybrid(void)
     bench_sink += hs[0] + kem_ss2[0];
 }
 
+/* The standalone ML-KEM groups (draft-ietf-tls-mlkem), timed the same way
+ * through the group-generic functions the handshake calls: client keygen,
+ * server_respond (FIPS 203 7.2 ek check + encaps), client_finish (ct length
+ * check + decaps), then the handshake secret from the 32-byte secret. */
+static void bench_mlkem_groups(void)
+{
+    static const struct
+    {
+        uint16_t group;
+        const char *keygen, *respond, *finish;
+    } groups[] = {
+        {TLS_NAMED_GROUP_MLKEM768, "mlkem768_group_client_keygen", "mlkem768_group_server_respond",
+         "mlkem768_group_client_finish"},
+        {TLS_NAMED_GROUP_MLKEM512, "mlkem512_group_client_keygen", "mlkem512_group_server_respond",
+         "mlkem512_group_client_finish"},
+    };
+    uint8_t hs[32];
+    clock_t t0;
+    bool ok = false;
+    uint8_t a;
+
+    for (unsigned i = 0; i < sizeof groups / sizeof groups[0]; i++)
+    {
+        uint16_t g = groups[i].group;
+        t0 = clock();
+        ok = tls_kem_client_keygen(g, kem_dk);
+        bench_emit(groups[i].keygen, (uint32_t)(clock() - t0), ok ? 1u : 0u);
+        tls_hybrid_client_share(g, kem_share, kem_dk, NULL);
+        t0 = clock();
+        a = tls_hybrid_server_respond(g, kem_ct, kem_ss, kem_share,
+                                      tls_hybrid_client_share_len(g), NULL, NULL);
+        bench_emit(groups[i].respond, (uint32_t)(clock() - t0), ok && !a ? 1u : 0u);
+        t0 = clock();
+        a |= tls_hybrid_client_finish(g, kem_ss2, kem_ct, tls_hybrid_server_share_len(g),
+                                      kem_dk, NULL);
+        ok = ok && !a && !memcmp(kem_ss, kem_ss2, TLS_MLKEM_GROUP_SECRET_LEN);
+        bench_emit(groups[i].finish, (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    }
+    t0 = clock();
+    ok = ok && tls_key_schedule_handshake_secret(TLS_HASH_SHA256, NULL, 0, kem_ss2,
+                                                 TLS_MLKEM_GROUP_SECRET_LEN, hs);
+    bench_emit("tls13_handshake_secret_32", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    bench_sink += hs[0] + kem_ss2[0];
+}
+
 int main(void)
 {
     os_ClrHome();
@@ -603,6 +650,7 @@ int main(void)
     {
         bench_mlkem();
         bench_hybrid();
+        bench_mlkem_groups();
     }
     else
     {
