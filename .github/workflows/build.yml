@@ -229,6 +229,13 @@ jobs:
       needs.build.result == 'success'
     uses: ./.github/workflows/tests.yml
     secrets: inherit
+    # A called workflow gets at most these. The workflow defaults plus
+    # pull-requests: write for the RFC review's PR mode (tests.yml).
+    permissions:
+      contents: read
+      actions: write
+      security-events: write
+      pull-requests: write
 
   state:
     name: Collect pipeline state

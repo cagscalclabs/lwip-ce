@@ -19,7 +19,7 @@
  * SecP384r1MLKEM1024 is not implemented.
  *
  * The same module also carries the standalone (non-hybrid) ML-KEM groups of
- * draft-ietf-tls-mlkem-11 (docs/mlkem-pure-compliance.md), which are the
+ * draft-ietf-tls-mlkem-11 (see docs/tls-specifications.xml), which are the
  * degenerate case with no ECDH part:
  *   MLKEM512 (0x0200): client ek (800),  server ct (768),  secret ss (32)
  *   MLKEM768 (0x0201): client ek (1184), server ct (1088), secret ss (32)

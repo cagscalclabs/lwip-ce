@@ -1,7 +1,7 @@
 /*
  * X25519MLKEM768 and SecP256r1MLKEM768 (draft-ietf-tls-ecdhe-mlkem-05,
  * docs/rfc/) and standalone MLKEM512 / MLKEM768 (draft-ietf-tls-mlkem-11,
- * docs/mlkem-pure-compliance.md) key shares.
+ * compliance in docs/tls-specifications.xml) key shares.
  *
  * Only the concatenations and checks live here; ML-KEM is mlkem.c, X25519
  * the contrib library and P-256 p256.s. Every group runs through one

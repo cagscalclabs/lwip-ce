@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Standalone MLKEM512 / MLKEM768 host tests (draft-ietf-tls-mlkem-11,
-docs/mlkem-pure-compliance.md).
+compliance entries in docs/tls-specifications.xml).
 
 0. heap: hybrid.c and mlkem.c (the key-share / KEM layer) reference no
    allocator at all (nm on the compiled objects).
