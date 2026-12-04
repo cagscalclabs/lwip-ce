@@ -7,8 +7,8 @@ on:
       lwip_source:
         description: >-
           lwIP under test. "release" = the published release marked latest
-          (what ships). "branch" = the library CI built for the dispatched
-          commit (pre-release check; results do not describe a release).
+          (what ships). "branch" = build lwIP from the dispatched commit
+          (pre-release check; results do not describe a release).
         type: choice
         options:
           - release
@@ -24,9 +24,6 @@ jobs:
     name: NIST ACVP live validation
     runs-on: ubuntu-latest
     timeout-minutes: 360
-    permissions:
-      contents: read
-      actions: read   # branch mode downloads the Build workflow's artifact
 
     env:
       ACV_SERVER: demo.acvts.nist.gov
@@ -40,6 +37,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Branch mode builds lwIP, which needs the x25519 and app_tools
+          # submodules (as in build.yml).
+          submodules: ${{ inputs.lwip_source == 'branch' }}
 
       - name: Write client private key
         env:
@@ -69,35 +70,73 @@ jobs:
             "$GITHUB_WORKSPACE/release/"
           echo "**lwIP under test:** latest published release" >> "$GITHUB_STEP_SUMMARY"
 
-      # The dispatched ref is only checked out; without this step the library
-      # would still come from the latest release. Reuse the lwip-latest
-      # artifact the Build workflow uploaded for this exact commit (same
-      # layout as the release zip's lwip/ folder) instead of rebuilding.
-      - name: Download lwIP built from the dispatched commit
+      # Branch mode: build lwIP from the dispatched commit, the same way
+      # build.yml does, into release/ (the layout the release zip's lwip/
+      # folder has). The build uses its own CEdev under $RUNNER_TEMP so the
+      # emulator-env action's toolchain below is set up exactly as in release
+      # mode; that action then installs release/ and resets CEDEV and PATH.
+      - name: Load pinned CI dependency versions
+        if: inputs.lwip_source == 'branch'
+        id: ci_versions
+        run: grep -E '^[A-Z_]+=' .github/ci-versions.env >> "$GITHUB_OUTPUT"
+
+      - name: Install lwIP build dependencies
+        if: inputs.lwip_source == 'branch'
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            make tar curl unzip zip libxml2-utils unifdef python3 python3-clang libclang-dev
+
+      - name: Download CEdev for the lwIP build
+        if: inputs.lwip_source == 'branch'
+        run: |
+          mkdir -p "$RUNNER_TEMP/cedev-build"
+          curl -fsSL "https://github.com/CE-Programming/toolchain/releases/download/${{ steps.ci_versions.outputs.TOOLCHAIN_REF }}/CEdev-Linux.tar.gz" \
+            | tar xz -C "$RUNNER_TEMP/cedev-build"
+          echo "BUILD_CEDEV=$RUNNER_TEMP/cedev-build/CEdev" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/cedev-build/CEdev/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout fixed convbin branch
+        if: inputs.lwip_source == 'branch'
+        uses: actions/checkout@v4
+        with:
+          repository: mateoconlechuga/convbin
+          ref: R_Z80_BYTE012
+          path: ${{ github.workspace }}/convbin
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Build fixed convbin from source
+        if: inputs.lwip_source == 'branch'
+        run: |
+          make -C "$GITHUB_WORKSPACE/convbin" -j"$(nproc)"
+          cmake -E copy "$GITHUB_WORKSPACE/convbin/bin/convbin" "$BUILD_CEDEV/bin/convbin"
+
+      - uses: actions/setup-go@v5
+        if: inputs.lwip_source == 'branch'
+        with:
+          go-version: '1.26'
+
+      - name: Install ce-libify
+        if: inputs.lwip_source == 'branch'
+        uses: ./.github/actions/install-ce-libify
+        with:
+          ce-libify-ref: ${{ steps.ci_versions.outputs.CE_LIBIFY_REF }}
+          toolchain-ref: ${{ steps.ci_versions.outputs.TOOLCHAIN_REF }}
+          cedev: ${{ env.BUILD_CEDEV }}
+
+      - name: Build lwIP from the dispatched commit
         if: inputs.lwip_source == 'branch'
         env:
-          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
+          CEDEV="$BUILD_CEDEV" make dylib-release
+          test -f build/lwip.lib && test -f build/lwip.8xv && test -d build/lwip
           mkdir -p "$GITHUB_WORKSPACE/release"
-          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml \
-            --commit "$GITHUB_SHA" --limit 20 \
-            --json databaseId,status --jq '.[] | select(.status == "completed") | .databaseId')
-          for run_id in $runs; do
-            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
-                --name lwip-latest --dir "$GITHUB_WORKSPACE/release" 2>/dev/null \
-                && [ -f "$GITHUB_WORKSPACE/release/lwip.lib" ]; then
-              echo "Using lwip-latest from Build run $run_id for $GITHUB_SHA"
-              {
-                echo "**lwIP under test:** branch build of \`$GITHUB_SHA\` (Build run $run_id)."
-                echo "Pre-release check: these results do not describe a shipped release."
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            rm -rf "$GITHUB_WORKSPACE/release" && mkdir -p "$GITHUB_WORKSPACE/release"
-          done
-          echo "::error::No completed Build run with an lwip-latest artifact for $GITHUB_SHA." \
-            "Push the commit (or open its pull request), wait for the Build workflow, then dispatch again."
-          exit 1
+          cp -R build/. "$GITHUB_WORKSPACE/release/"
+          {
+            echo "**lwIP under test:** built from \`$GITHUB_SHA\` ($REF_NAME)."
+            echo "Pre-release check: these results do not describe a shipped release."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Download encrypted ROM into runner-local storage
         env:
