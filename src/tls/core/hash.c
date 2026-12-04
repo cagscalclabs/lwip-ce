@@ -73,7 +73,10 @@ static void tls_sha3_update_adapter(void *ctx, const uint8_t *data, size_t len)
 /* The front end's digest leaves the context usable, as SHA-2's does (the
  * transcript hash relies on it), whereas tls_sha3_*_digest wipes its context.
  * So squeeze a copy, held in the static digest scratch shared with SHA-512
- * (sha512_internal.h): the adapter cannot report failure, so no heap. */
+ * (sha512_internal.h): the adapter cannot report failure, so no heap. The
+ * front end owns the definition; sha512.c uses it through the header. */
+union tls_hash_state tls_hash_digest_scratch;
+
 static void tls_sha3_digest_copy(void *ctx, uint8_t *digest, size_t len)
 {
     struct tls_sha3_context *copy = &tls_hash_digest_scratch.sha3;

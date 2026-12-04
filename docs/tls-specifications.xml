@@ -201,13 +201,6 @@
   </requirement>
   <requirement>
     <ref>FIPS 198-1</ref>
-    <section>4 (HMAC with SHA-3: block size B is the rate)</section>
-    <location>src/tls/core/hash.c: tls_hash_context_init, tls_sha3_digest_copy; src/tls/core/hmac.c: tls_hmac_context_init, tls_hmac_digest; src/tls/includes/hash.h: TLS_HASH_MAX_BLOCK_LEN - HMAC-SHA3-256/512</location>
-    <grade>COMPLIANT</grade>
-    <note>The front end registers SHA3-256 with B = 136 and SHA3-512 with B = 72 (the rate), as NIST requires for HMAC with SHA-3, so keys longer than B are hashed first and shorter keys are zero-padded to B. TLS_HASH_MAX_BLOCK_LEN is raised to 136 to fit. The front-end digest squeezes a copy held in the static digest scratch shared with SHA-512, so the context stays usable (as for SHA-2) and the copy is wiped. Evidence: tests/unit/tls_hash test 14 (short key and a key longer than both rates, plus HKDF-SHA3-256) and acvp-fast HMAC-SHA3-256/512 AFT.</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 198-1</ref>
     <section>4 (key of any length; error handling)</section>
     <location>src/tls/core/hmac.c: tls_hmac_context_init - zero-length key, unchecked init</location>
     <grade>COMPLIANT</grade>
@@ -233,90 +226,6 @@
         <note></note>
       </reviewed-by>
     </reviews>
-  </requirement>
-  <requirement>
-    <ref>FIPS 202</ref>
-    <section>3 / 3.2 (Keccak-p[1600,24] step mappings and round constants)</section>
-    <location>src/tls/core/primitives/keccak.s: _tls_keccak_f1600, _keccak_rhopi, _keccak_rc - Keccak-f[1600] permutation</location>
-    <grade>COMPLIANT</grade>
-    <note>24 rounds of theta, rho, pi, chi, iota; rotation offsets and round constants are flash tables. No branch or address depends on state data, so it runs in constant time. Runs from the 0xE30800 overlay (not reentrant). The k_wipe_start..k_wipe_end scratch is zeroed before return. Evidence: tests/acvp-fast/test_sha3 and the ACVP SHA3/SHAKE vectors.</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 202</ref>
-    <section>4 / 5.1 / B.2 (sponge construction, pad10*1 with domain-separation suffix)</section>
-    <location>src/tls/core/sha3.c: tls_keccak_init, tls_keccak_absorb, keccak_pad, tls_keccak_squeeze - sponge and padding</location>
-    <grade>COMPLIANT</grade>
-    <note>init rejects a NULL context, a rate of 0 or of 200 bytes or more, and a zero suffix byte, then zeroes the context. keccak_pad XORs the suffix byte at the absorb position and 0x80 at rate-1 (both into the same byte when one block remains), which is the byte-oriented pad10*1 of B.2. The suffix is 0x06 for SHA-3 and 0x1F for SHAKE. Absorbing after squeezing has started is rejected, and every update, digest and squeeze wrapper returns that failure (false) to the caller, as do NULL or wiped contexts. Evidence: tests/host/mlkem sha3_misuse.</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 202</ref>
-    <section>6.1 (SHA3-256, SHA3-512)</section>
-    <location>src/tls/core/sha3.c: tls_sha3_256_init, tls_sha3_256_update, tls_sha3_256_digest, tls_sha3_512_init, tls_sha3_512_update, tls_sha3_512_digest, sha3_digest - fixed-length hash functions</location>
-    <grade>COMPLIANT</grade>
-    <note>Rates 136 (c = 512) and 72 (c = 1024) bytes with suffix 0x06. The digest truncates the squeeze to 32 or 64 bytes and wipes the context afterwards. SHA3-224 and SHA3-384 are not implemented (not required by ML-KEM). Evidence: tests/acvp-fast/test_sha3 and ACVP SHA3-256/512 AFT/MCT/LDT.</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 202</ref>
-    <section>6.2 (SHAKE128, SHAKE256 extendable-output functions)</section>
-    <location>src/tls/core/sha3.c: tls_shake128_init, tls_shake128_update, tls_shake128_squeeze, tls_shake256_init, tls_shake256_update, tls_shake256_squeeze, tls_sha3_clear - XOFs</location>
-    <grade>COMPLIANT</grade>
-    <note>Rates 168 (c = 256) and 136 (c = 512) bytes with suffix 0x1F. Squeeze can be called repeatedly for any output length; the permutation runs lazily when a block is used up. The context holds absorbed data, so callers must wipe it: tls_sha3_clear is provided, digests wipe it themselves, and ML-KEM keeps its XOF context in the workspace wiped by wipe_ws. Evidence: ACVP SHAKE-128/256 AFT/MCT/VOT.</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 203</ref>
-    <section>3.3 (approved RBG with required security strength)</section>
-    <location>src/tls/core/mlkem.c: mlkem_random, keygen, encaps - randomness for d, z and m</location>
-    <grade>COMPLIANT</grade>
-    <note>All randomness comes from tls_random_bytes_ex with the parameter set's strength (128 for ML-KEM-512, 192 for ML-KEM-768); failure aborts the operation. This depends on the DRBG and entropy-source entries (NIST SP 800-90A/B/C) being compliant.</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 203</ref>
-    <section>3.3 (destruction of intermediate values)</section>
-    <location>src/tls/core/mlkem.c: wipe_ws, keygen, check_ek, check_dk, encaps, decaps; src/tls/core/primitives/mlkem.s: m_wipe_start..m_wipe_end - intermediate wiping</location>
-    <grade>COMPLIANT</grade>
-    <note>The workspace (seeds, sampled polynomials, m', K', K-bar, r) is a static BSS block wiped with tls_secure_memzero at the end of every keygen, encaps and decaps, including failure paths. Seeds d || z are wiped after keygen, and the hash in check_dk is wiped. The NTT overlay scratch is zeroed before return. Callers wrap keygen in tls_crypto_guard.</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 203</ref>
-    <section>3.3 / 6 (derandomized internal interfaces not exposed)</section>
-    <location>src/tls/core/mlkem.c: keygen_derand, encaps_derand (TLS_MLKEM_TEST only) - internal-function exposure</location>
-    <grade>COMPLIANT</grade>
-    <note>ML-KEM.KeyGen_internal and Encaps_internal with caller-supplied seeds are compiled only under TLS_MLKEM_TEST, for ACVP and host vector tests. The release library exports only the randomized KeyGen, Encaps and Decaps plus the key checks.</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 203</ref>
-    <section>5 / Algorithms 13-15 (K-PKE.KeyGen, K-PKE.Encrypt, K-PKE.Decrypt)</section>
-    <location>src/tls/core/mlkem.c: kpke_keygen, kpke_encrypt, kpke_decrypt, sample_ntt, cbd, prf, encode12, decode12, encode_compressed, decompress_poly; src/tls/core/primitives/mlkem.s: NTT, inverse NTT, basemul kernels (Algorithms 9-12) - K-PKE</location>
-    <grade>COMPLIANT</grade>
-    <note>SampleNTT (Algorithm 7) uses rejection sampling on SHAKE128(rho || j || i), which works on public data only. SamplePolyCBD (Algorithm 8) and PRF (SHAKE256) handle secrets in constant time. Compress/Decompress and ByteEncode/ByteDecode follow 4.2.1. A-hat is regenerated from rho, not stored. NTT kernels have no data-dependent branches. Evidence: NIST ACVP ML-KEM keyGen/encapDecap vectors on host (tests/host) and on calc (tests/acvp-fast/test_mlkem, acvp-live 60/60).</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 203</ref>
-    <section>6.1 / 7.1 / Algorithms 16, 19 (ML-KEM.KeyGen)</section>
-    <location>src/tls/core/mlkem.c: keygen, keygen_internal, hash_g, hash_h - key generation</location>
-    <grade>COMPLIANT</grade>
-    <note>(rho, sigma) = G(d || k), with the k domain-separation byte added in the final FIPS 203. dk = dk_PKE || ek || H(ek) || z. ek and dk lengths are fixed by the API array types (800/1632 and 1184/2400 bytes). Evidence: ACVP ML-KEM keyGen AFT.</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 203</ref>
-    <section>6.2 / 7.2 / Algorithms 17, 20 (ML-KEM.Encaps with encapsulation-key check)</section>
-    <location>src/tls/core/mlkem.c: encaps, encaps_internal, check_ek; src/tls/core/hybrid.c: tls_hybrid_server_respond - encapsulation and ek modulus check</location>
-    <grade>COMPLIANT</grade>
-    <note>(K, r) = G(m || H(ek)). The 7.2 modulus check (ByteEncode12(ByteDecode12(ek)) == ek) is done by checking that no decoded coefficient is &gt;= q, which is equivalent. On failure ct and K are zeroed and false is returned. The 7.2 type (length) check is the fixed-size API array; at the TLS boundary hybrid.c checks the wire length first. Evidence: ACVP encapDecap AFT and encapsulationKeyCheck vectors.</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 203</ref>
-    <section>6.3 / 7.3 / Algorithms 18, 21 (ML-KEM.Decaps with implicit rejection and decapsulation-key check)</section>
-    <location>src/tls/core/mlkem.c: decaps, check_dk, sink_put - decapsulation</location>
-    <grade>COMPLIANT</grade>
-    <note>The 7.3 hash check (H(ek) stored in dk) uses tls_bytes_compare. K-bar = J(z || c) through SHAKE256. The re-encrypted c' is compared as it is generated, OR-accumulated without early exit, and K or K-bar is chosen with a constant-time mask, so a bad ciphertext returns the implicit-rejection key and never an error. The ciphertext type check is the fixed-size array; hybrid.c checks the wire length. Evidence: ACVP encapDecap VAL and decapsulationKeyCheck vectors, plus XTIMING MLKEM768-D (valid vs. three rejection classes, medians within 1 tick).</note>
-  </requirement>
-  <requirement>
-    <ref>FIPS 203</ref>
-    <section>8 / Table 2 (approved parameter sets)</section>
-    <location>src/tls/core/mlkem.c: MLKEM_PARAMS mlkem512, mlkem768, MLKEM_ETA2 - parameter sets</location>
-    <grade>COMPLIANT</grade>
-    <note>ML-KEM-512: k=2, eta1=3, du=10, dv=4, RBG strength 128. ML-KEM-768: k=3, eta1=2, du=10, dv=4, RBG strength 192. eta2=2, n=256, q=3329. ML-KEM-1024 is not implemented. TLS uses only ML-KEM-768.</note>
   </requirement>
   <requirement>
     <ref>ISO/IEC 19790</ref>
@@ -1449,13 +1358,6 @@
   </requirement>
   <requirement>
     <ref>Project policy</ref>
-    <section>Hybrid post-quantum key exchange controlled only by the user setting</section>
-    <location>src/apps/altcp_tls/altcp_tls_ce.c: altcp_tls_ce_hybrid_mode; src/core/app_config.c: LWIP_CFG_ID_PQ_ENABLED; src/main.c: ROW_PQ_ENABLED - PQ policy source</location>
-    <grade>COMPLIANT</grade>
-    <note>Hybrid groups are offered (TLS_HYBRID_PREFERRED) only when the user turns on "Enable Post-Quantum" (lwIPCFG id 17, default off). No public API lets an application enable, disable, or reorder hybrid key exchange, so an application cannot weaken the user's choice. When it is off, the ClientHello is classical only.</note>
-  </requirement>
-  <requirement>
-    <ref>Project policy</ref>
     <section>Overlay 0xE30800 relocated-code hygiene</section>
     <location>build-tools/meta/linker_script_lwip.ld: OVERLAY 0xE30800; src/tls/contrib/x25519/src/x25519.s: _x25519_reloc_run_start..end; src/tls/core/primitives/rsa.s: scrub - cursorImage relocated-code residue</location>
     <grade>COMPLIANT</grade>
@@ -1466,13 +1368,6 @@
         <person>Anthony Cagliano</person>
       </reviewed-by>
     </reviews>
-  </requirement>
-  <requirement>
-    <ref>Project policy</ref>
-    <section>Overlay 0xE30800 relocated-code hygiene (Keccak, ML-KEM NTT)</section>
-    <location>src/tls/core/primitives/keccak.s: .keccak.reloc, k_wipe_start..k_wipe_end; src/tls/core/primitives/mlkem.s: .mlkem.reloc, m_wipe_start..m_wipe_end - overlay residue for the new users</location>
-    <grade>COMPLIANT</grade>
-    <note>Both new overlay users zero their writable scratch tail before returning. They are not reentrant and must not overlap another overlay user, which matches the existing users. Keccak state lives in the caller's context, and the ML-KEM workspace is in the .crypto_scratch.mlkem nobits BSS member, wiped by wipe_ws.</note>
   </requirement>
   <requirement>
     <ref>Project policy</ref>
@@ -3432,68 +3327,5 @@
         <person>Anthony Cagliano</person>
       </reviewed-by>
     </reviews>
-  </requirement>
-  <requirement>
-    <ref>draft-ietf-tls-ecdhe-mlkem-05</ref>
-    <section>3 / 4.1 (client key_share layout and ephemeral keys)</section>
-    <location>src/tls/core/hybrid.c: tls_hybrid_client_share, tls_x25519mlkem768_client_keygen; src/tls/core/handshake.c: tls_handshake_keyshares_step, tls_send_client_hello - client share construction</location>
-    <grade>COMPLIANT</grade>
-    <note>X25519MLKEM768: ek (1184) || X25519 public key (32) = 1216 bytes. SecP256r1MLKEM768: uncompressed P-256 point (65) || ek (1184) = 1249 bytes. A new ML-KEM-768 key pair is made for each handshake. The state is wiped and freed after client_finish (tls_recv_server_hello), when an HRR moves to a non-hybrid group (tls_send_client_hello), and in tls_handshake_cleanup. Hybrid shares are offered only when the user setting is on (see Project policy).</note>
-  </requirement>
-  <requirement>
-    <ref>draft-ietf-tls-ecdhe-mlkem-05</ref>
-    <section>4.1 / 6 (SecP384r1MLKEM1024)</section>
-    <location>src/tls/core/hybrid.c: hybrid_groups - group table</location>
-    <grade>NOT-APPLICABLE</grade>
-    <note>Not implemented on purpose. ML-KEM-1024 is not built, and P-384 alone is already too slow on the eZ80 for an interactive handshake. The group is never offered or accepted.</note>
-  </requirement>
-  <requirement>
-    <ref>draft-ietf-tls-ecdhe-mlkem-05</ref>
-    <section>4.2 (client: ciphertext length check)</section>
-    <location>src/tls/core/hybrid.c: tls_hybrid_client_finish; src/tls/core/handshake.c: tls_recv_server_hello - server share length</location>
-    <grade>COMPLIANT</grade>
-    <note>A server share whose length is not ecdh_len + 1088 (1120 / 1153) makes the client abort with illegal_parameter (0x2F) before decapsulation. The secret buffer is zeroed on every failure.</note>
-  </requirement>
-  <requirement>
-    <ref>draft-ietf-tls-ecdhe-mlkem-05</ref>
-    <section>4.2 (client: other decapsulation failure)</section>
-    <location>src/tls/core/hybrid.c: tls_hybrid_client_finish - decaps failure alert</location>
-    <grade>COMPLIANT</grade>
-    <note>A tls_mlkem768_decaps failure gives internal_error (0x50). Decaps can fail only on the client's own dk hash check, so the wire cannot trigger it. A wrong but correctly sized ciphertext produces the implicit-rejection key, and the handshake then fails at Finished (decrypt_error), as the draft expects.</note>
-  </requirement>
-  <requirement>
-    <ref>draft-ietf-tls-ecdhe-mlkem-05</ref>
-    <section>4.2 (server: encapsulation key check)</section>
-    <location>src/tls/core/hybrid.c: tls_hybrid_server_respond; src/tls/core/mlkem.c: check_ek; src/tls/core/handshake.c: tls_server_recv_client_hello - client ek validation</location>
-    <grade>COMPLIANT</grade>
-    <note>The client share length must be ecdh_len + 1184 (1216 / 1249), and the ek must pass the FIPS 203 7.2 modulus check. Otherwise the server aborts with illegal_parameter (0x2F). An encaps failure after the check gives internal_error (0x50). Output buffers are zeroed on failure. Evidence: tests/host/tls_hybrid negative cases and NETSRV against OpenSSL 3.5 psk-client.</note>
-  </requirement>
-  <requirement>
-    <ref>draft-ietf-tls-ecdhe-mlkem-05</ref>
-    <section>4.2 (server key_share layout)</section>
-    <location>src/tls/core/hybrid.c: tls_hybrid_server_respond; src/tls/core/handshake.c: tls_server_recv_client_hello - server share construction</location>
-    <grade>COMPLIANT</grade>
-    <note>X25519MLKEM768: ct (1088) || X25519 public key (32) = 1120 bytes. SecP256r1MLKEM768: P-256 point (65) || ct (1088) = 1153 bytes. A fresh ephemeral ECDH key and fresh encapsulation randomness are used per handshake.</note>
-  </requirement>
-  <requirement>
-    <ref>draft-ietf-tls-ecdhe-mlkem-05</ref>
-    <section>4.2 / 4.3 (ECDH share validation)</section>
-    <location>src/tls/core/hybrid.c: ecdh; src/tls/contrib/x25519/src/x25519.s: _tls_x25519_secret; src/tls/core/primitives/p256.s: tls_p256_secret - classical component</location>
-    <grade>COMPLIANT</grade>
-    <note>X25519 follows RFC 8446 7.4.2 / RFC 7748 6.1, including the all-zero shared secret check. P-256 requires the 0x04 prefix, coordinates below p, and an on-curve point, and rejects the point at infinity; the shared secret is the 32-byte x-coordinate. Any failure gives illegal_parameter (0x2F) on both client and server.</note>
-  </requirement>
-  <requirement>
-    <ref>draft-ietf-tls-ecdhe-mlkem-05</ref>
-    <section>4.3 (shared secret construction)</section>
-    <location>src/tls/core/hybrid.c: combine; src/tls/core/hkdf.c: tls_key_schedule_handshake_secret; src/tls/core/handshake.c: tls_recv_server_hello - concatenated secret into the key schedule</location>
-    <grade>COMPLIANT</grade>
-    <note>X25519MLKEM768: ML-KEM ss (32) || X25519 ss (32). SecP256r1MLKEM768: ECDH ss (32) || ML-KEM ss (32). The 64-byte value is the (EC)DHE input to HKDF-Extract (ecdhe_len = 64 when hybrid_negotiated) and is wiped right after the handshake secret is derived. The component secrets are wiped in hybrid.c. Evidence: tests/unit/tls_hybrid handshake_secret_derand KATs and interop with OpenSSL 3.5 (NETTLS pq 20/20).</note>
-  </requirement>
-  <requirement>
-    <ref>draft-ietf-tls-ecdhe-mlkem-05</ref>
-    <section>6 (NamedGroup codepoints)</section>
-    <location>src/tls/includes/hybrid.h; src/tls/core/hybrid.c: hybrid_groups; tests/net/run.py: GROUPS - codepoints</location>
-    <grade>COMPLIANT</grade>
-    <note>X25519MLKEM768 = 0x11EC and SecP256r1MLKEM768 = 0x11EB, matching the IANA TLS Supported Groups registry. Interop checked against OpenSSL 3.5 in both client and server roles.</note>
   </requirement>
 </tls-specifications>
