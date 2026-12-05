@@ -19,6 +19,9 @@
 #include "../includes/p256.h"
 #include "../contrib/x25519/src/x25519.h"
 
+extern bool tls_mlkem768_keygen_seeded(uint8_t ek[TLS_MLKEM768_EK_LEN],
+                                       uint8_t dk[TLS_MLKEM768_DK_LEN], uint8_t seed[64]);
+
 /* RFC 8446 6.2 alert descriptions. */
 #define TLS_ALERT_ILLEGAL_PARAMETER 0x2F
 #define TLS_ALERT_INTERNAL_ERROR    0x50
@@ -172,7 +175,16 @@ bool tls_kem_client_keygen(uint16_t group, uint8_t state[TLS_HYBRID_CLIENT_STATE
 {
     const struct hybrid_group *g = lookup(group);
     uint8_t ek[TLS_MLKEM768_EK_LEN];   /* not kept: it is also inside dk */
-    bool ok = g != NULL && state != NULL && set_of(g)->keygen(ek, state);
+    bool ok = false;
+    if (g && state) {
+        const struct mlkem_set *k = set_of(g);
+        if (k->name == 768)
+            ok = tls_mlkem768_keygen_seeded(ek, state, state + k->dk_len);
+        else if (k->name == 512)
+            ok = tls_mlkem512_keygen_seeded(ek, state, state + k->dk_len);
+        else
+            ok = k->keygen(ek, state);
+    }
     tls_secure_memzero(ek, sizeof ek);
     return ok;
 }
@@ -197,24 +209,49 @@ uint8_t tls_hybrid_client_finish(uint16_t group, uint8_t secret[TLS_HYBRID_SECRE
 {
     const struct hybrid_group *g = lookup(group);
     const struct mlkem_set *k = g ? set_of(g) : NULL;
-    uint8_t alert = 0, ss_k[32], ss_e[32];
     if (secret == NULL)
         return TLS_ALERT_INTERNAL_ERROR;
     if (!g || !state || (g->ecdh_len && !ecdh_private))
-        alert = TLS_ALERT_INTERNAL_ERROR;
+    {
+        tls_secure_memzero(secret, g ? secret_len(g) : TLS_HYBRID_SECRET_LEN);
+        return TLS_ALERT_INTERNAL_ERROR;
+    }
     /* Section 4.2 (and draft-ietf-tls-mlkem 4.2): the ciphertext length must
      * match the group's parameter set. */
     else if (server_share == NULL ||
              server_share_len != (size_t)g->ecdh_len + k->ct_len)
+    {
+        tls_secure_memzero(secret, secret_len(g));
+        return TLS_ALERT_ILLEGAL_PARAMETER;
+    }
+    return tls_hybrid_client_finish_parts(group, secret,
+        server_share + mlkem_at(g),
+        g->ecdh_len ? server_share + ecdh_at(g, k->ct_len) : NULL,
+        state, ecdh_private, NULL);
+}
+
+uint8_t tls_hybrid_client_finish_parts(uint16_t group, uint8_t secret[TLS_HYBRID_SECRET_LEN],
+                                      const uint8_t *kem_ciphertext,
+                                      const uint8_t *ecdh_peer,
+                                      const uint8_t *state,
+                                      const uint8_t *ecdh_private,
+                                      const uint8_t *offloaded_mlkem_secret)
+{
+    const struct hybrid_group *g = lookup(group);
+    const struct mlkem_set *k = g ? set_of(g) : NULL;
+    uint8_t ss_k[32] = {0}, ss_e[32] = {0};
+    uint8_t alert = 0;
+
+    if (!secret)
+        return TLS_ALERT_INTERNAL_ERROR;
+    if (!g || !state || !kem_ciphertext || (g->ecdh_len && (!ecdh_private || !ecdh_peer)))
+        alert = TLS_ALERT_INTERNAL_ERROR;
+    else if (g->ecdh_len && !ecdh(g, ss_e, ecdh_private, ecdh_peer))
         alert = TLS_ALERT_ILLEGAL_PARAMETER;
-    /* Sections 4.2 / 4.3: ECDH with all RFC 8446 validity checks. */
-    else if (!ecdh(g, ss_e, ecdh_private, server_share + ecdh_at(g, k->ct_len)))
-        alert = TLS_ALERT_ILLEGAL_PARAMETER;
-    /* Any other decapsulation failure is internal_error (draft-ietf-tls-
-     * mlkem 4.2 says the same). Decaps fails only on our own dk's hash
-     * check; a bad ciphertext yields the implicit-rejection key and the
-     * handshake then fails at Finished. */
-    else if (!k->decaps(ss_k, server_share + mlkem_at(g), state))
+    else if (offloaded_mlkem_secret)
+        memcpy(ss_k, offloaded_mlkem_secret, sizeof ss_k);
+    /* A failed bridge job falls back to this FIPS 203 local decapsulation. */
+    else if (!k->decaps(ss_k, kem_ciphertext, state))
         alert = TLS_ALERT_INTERNAL_ERROR;
     if (alert)
         tls_secure_memzero(secret, g ? secret_len(g) : TLS_HYBRID_SECRET_LEN);

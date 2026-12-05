@@ -36,6 +36,7 @@
 #include "hash.h"
 #include "aes.h"
 #include "key.h"
+#include "mlkem.h"
 #include "x509.h"
 #include "tls-alpn.h"
 #include "lwip/logging.h"
@@ -333,7 +334,11 @@ extern "C"
          * still waiting for the bridge's verdict. */
         uint16_t ecdhe_job;
         uint16_t p256_job;
+        uint16_t mlkem_job;
+        uint16_t mlkem_pending_group;
         uint8_t ecdhe_peer[65];
+        uint8_t mlkem_pending_ct[TLS_MLKEM768_CT_LEN];
+        uint8_t mlkem_pending_secret[32];
         struct tls_deferred_verify *deferred;
 
         /* P-256 (secp256r1) ephemeral key pair for ECDHE */

@@ -130,6 +130,10 @@ answer within two seconds, or cannot decide (for example, an unusual key), the
 calculator runs that operation itself. With an older bridge firmware, or with
 another USB Ethernet adapter, nothing is offloaded.
 
+The current ESP32 firmware advertises only its implemented classical
+operations. ML-KEM and ML-DSA operations remain local on the calculator until
+the firmware has a provider for those exact parameter sets.
+
 The key exchange's ephemeral private key and the random bytes cross the USB
 cable to and from the bridge, so the bridge is part of the trusted hardware.
 

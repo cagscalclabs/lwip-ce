@@ -48,13 +48,13 @@
 #define TLS_X25519MLKEM768_SECRET_LEN        64      /**< 32 + 32 */
 /** Client-side state kept between ClientHello and ServerHello: the ML-KEM-768
  *  decapsulation key (it embeds the encapsulation key sent in the share). */
-#define TLS_X25519MLKEM768_CLIENT_STATE_LEN  TLS_MLKEM768_DK_LEN
+#define TLS_X25519MLKEM768_CLIENT_STATE_LEN  (TLS_MLKEM768_DK_LEN + 64)
 
 #define TLS_NAMED_GROUP_SECP256R1MLKEM768       0x11EB  /**< draft Section 6: 4587 */
 #define TLS_SECP256R1MLKEM768_CLIENT_SHARE_LEN  1249    /**< 65 + 1184 */
 #define TLS_SECP256R1MLKEM768_SERVER_SHARE_LEN  1153    /**< 65 + 1088 */
 #define TLS_SECP256R1MLKEM768_SECRET_LEN        64      /**< 32 + 32 */
-#define TLS_SECP256R1MLKEM768_CLIENT_STATE_LEN  TLS_MLKEM768_DK_LEN
+#define TLS_SECP256R1MLKEM768_CLIENT_STATE_LEN  (TLS_MLKEM768_DK_LEN + 64)
 
 /* draft-ietf-tls-mlkem-11 Section 4.1 / FIPS 203 Table 3. Off by default:
  * the TLS layer offers them only when the end user's per-group settings
@@ -66,15 +66,17 @@
 #define TLS_MLKEM768_CLIENT_SHARE_LEN   TLS_MLKEM768_EK_LEN  /**< 1184 */
 #define TLS_MLKEM768_SERVER_SHARE_LEN   TLS_MLKEM768_CT_LEN  /**< 1088 */
 #define TLS_MLKEM_GROUP_SECRET_LEN      32
-#define TLS_MLKEM512_CLIENT_STATE_LEN   TLS_MLKEM512_DK_LEN  /**< 1632 */
-#define TLS_MLKEM768_CLIENT_STATE_LEN   TLS_MLKEM768_DK_LEN  /**< 2400 */
+#define TLS_MLKEM512_CLIENT_STATE_LEN   (TLS_MLKEM512_DK_LEN + 64) /**< DK + FIPS 203 seed */
+#define TLS_MLKEM512_SEED_OFFSET        TLS_MLKEM512_DK_LEN
+#define TLS_MLKEM768_CLIENT_STATE_LEN   (TLS_MLKEM768_DK_LEN + 64) /**< DK + FIPS 203 seed */
+#define TLS_MLKEM768_SEED_OFFSET        TLS_MLKEM768_DK_LEN
 
 /** Largest hybrid shares and secret, for buffer sizing. The client state
  *  bound also covers both standalone ML-KEM groups. */
 #define TLS_HYBRID_CLIENT_SHARE_MAX  TLS_SECP256R1MLKEM768_CLIENT_SHARE_LEN
 #define TLS_HYBRID_SERVER_SHARE_MAX  TLS_SECP256R1MLKEM768_SERVER_SHARE_LEN
 #define TLS_HYBRID_SECRET_LEN        64
-#define TLS_HYBRID_CLIENT_STATE_LEN  TLS_MLKEM768_DK_LEN
+#define TLS_HYBRID_CLIENT_STATE_LEN  TLS_MLKEM768_CLIENT_STATE_LEN
 
 /** Hybrid key-exchange policy (tls_handshake_context.hybrid_mode). */
 enum tls_hybrid_mode {
@@ -189,6 +191,12 @@ void tls_hybrid_client_share(uint16_t group, uint8_t *share, const uint8_t *stat
 uint8_t tls_hybrid_client_finish(uint16_t group, uint8_t secret[TLS_HYBRID_SECRET_LEN],
                                  const uint8_t *server_share, size_t server_share_len,
                                  const uint8_t *state, const uint8_t *ecdh_private);
+uint8_t tls_hybrid_client_finish_parts(uint16_t group, uint8_t secret[TLS_HYBRID_SECRET_LEN],
+                                      const uint8_t *kem_ciphertext,
+                                      const uint8_t *ecdh_peer,
+                                      const uint8_t *state,
+                                      const uint8_t *ecdh_private,
+                                      const uint8_t *offloaded_mlkem_secret);
 uint8_t tls_hybrid_server_respond(uint16_t group, uint8_t *server_share,
                                   uint8_t secret[TLS_HYBRID_SECRET_LEN],
                                   const uint8_t *client_share, size_t client_share_len,

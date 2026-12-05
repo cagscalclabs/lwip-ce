@@ -280,6 +280,75 @@ lwip_crypto_job_t lwip_crypto_random(uint8_t *out, uint8_t len)
     return send(job, p);
 }
 
+lwip_crypto_job_t lwip_crypto_mldsa44_verify(const uint8_t public_key[1312],
+                                              const uint8_t signature[2420],
+                                              const uint8_t *message, size_t message_len)
+{
+    struct pbuf *p;
+    job_t *job;
+    uint8_t *body;
+    size_t body_len = 3734 + message_len;
+
+    if (!public_key || !signature || (!message && message_len) ||
+        message_len > CTL_MLDSA44_MAX_MESSAGE || body_len > LWIP_WIFI_CONTROL_FRAME_MAX - CTL_HEADER)
+        return 0;
+    job = start(CTL_CAP_MLDSA44, CTL_OP_MLDSA44_VERIFY, (uint16_t)body_len, &p);
+    if (!job)
+        return 0;
+    job->out = NULL;
+    job->out_len = 0;
+    body = (uint8_t *)p->payload + CTL_HEADER;
+    memcpy(body, public_key, 1312);
+    memcpy(body + 1312, signature, 2420);
+    body[3732] = (uint8_t)message_len;
+    body[3733] = (uint8_t)(message_len >> 8);
+    if (message_len)
+        memcpy(body + 3734, message, message_len);
+    return send(job, p);
+}
+
+lwip_crypto_job_t lwip_crypto_mlkem512_decaps(const uint8_t seed[64],
+                                              const uint8_t ciphertext[768],
+                                              uint8_t shared_secret[32])
+{
+    struct pbuf *p;
+    job_t *job;
+    uint8_t *body;
+
+    if (!seed || !ciphertext || !shared_secret)
+        return 0;
+    job = start(CTL_CAP_MLKEM, CTL_OP_MLKEM512_DECAPS, 64 + 768, &p);
+    if (!job)
+        return 0;
+    job->out = shared_secret;
+    job->out_len = 32;
+    body = (uint8_t *)p->payload + CTL_HEADER;
+    memcpy(body, seed, 64);
+    memcpy(body + 64, ciphertext, 768);
+    return send(job, p);
+}
+
+lwip_crypto_job_t lwip_crypto_mlkem768_decaps(const uint8_t seed[64],
+                                              const uint8_t ciphertext[1088],
+                                              uint8_t shared_secret[32])
+{
+    struct pbuf *p;
+    job_t *job;
+    uint8_t *body;
+
+    if (!seed || !ciphertext || !shared_secret)
+        return 0;
+    job = start(CTL_CAP_MLKEM, CTL_OP_MLKEM768_DECAPS, 64 + 1088, &p);
+    if (!job)
+        return 0;
+    job->out = shared_secret;
+    job->out_len = 32;
+    body = (uint8_t *)p->payload + CTL_HEADER;
+    memcpy(body, seed, 64);
+    memcpy(body + 64, ciphertext, 1088);
+    return send(job, p);
+}
+
 uint8_t lwip_crypto_caps(void)
 {
     return g_caps;
@@ -337,7 +406,8 @@ static void on_info(const uint8_t *header, struct pbuf *p)
         pbuf_copy_partial(p, &caps, 1, CTL_HEADER) != 1)
         return;
     if (cfg->crypto_offload)
-        wanted |= CTL_CAP_X25519 | CTL_CAP_RSA | CTL_CAP_P256 | CTL_CAP_P384 | CTL_CAP_SHA512;
+        wanted |= CTL_CAP_X25519 | CTL_CAP_RSA | CTL_CAP_P256 | CTL_CAP_P384 | CTL_CAP_SHA512 |
+                  CTL_CAP_MLKEM | CTL_CAP_MLDSA44;
     if (cfg->bridge_rng)
         wanted |= CTL_CAP_RANDOM;
     g_caps = caps & wanted;
@@ -376,7 +446,7 @@ bool lwip_crypto_reply(const uint8_t *header, struct pbuf *p)
     uint8_t op = header[15] & (uint8_t)~CTL_REPLY;
 
     if (header[14] != CTL_VERSION || !(header[15] & CTL_REPLY) || op < CTL_OP_INFO ||
-        op > CTL_OP_SHA)
+        op > CTL_OP_MLDSA44_VERIFY)
         return false;
 
     /* Other Info requests are a program's, waiting in wifi.c. */

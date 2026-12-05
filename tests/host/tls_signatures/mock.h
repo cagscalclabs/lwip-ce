@@ -140,6 +140,8 @@ typedef enum { LWIP_CRYPTO_PENDING, LWIP_CRYPTO_OK, LWIP_CRYPTO_REJECTED,
                LWIP_CRYPTO_FAILED } lwip_crypto_status_t;
 #define CTL_RSA_PKCS1_SHA256 1
 #define CTL_RSA_PSS_SHA256 2
+#define LWIP_CRYPTO_MLDSA44_MAX_MESSAGE 4096u
+#define CTL_CAP_MLKEM 0x40
 static lwip_crypto_job_t lwip_crypto_x25519(const uint8_t *s, const uint8_t *p, uint8_t *o) { return 0; }
 static lwip_crypto_job_t lwip_crypto_p256(const uint8_t *s, const uint8_t *p, uint8_t *o) { return 0; }
 static lwip_crypto_job_t lwip_crypto_p256_verify(const uint8_t *d, const uint8_t *p, const uint8_t *rs) { return 0; }
@@ -150,6 +152,16 @@ static unsigned rsa_offload_calls;
 static lwip_crypto_job_t lwip_crypto_rsa_verify(uint8_t a, const uint8_t *d, const uint8_t *m, size_t ml,
                                                 const uint8_t *e, size_t el, const uint8_t *s)
 { rsa_offload_calls++; return 0; }
+static lwip_crypto_job_t lwip_crypto_mldsa44_verify(const uint8_t *pk, const uint8_t *sig,
+                                                    const uint8_t *message, size_t message_len)
+{ (void)pk; (void)sig; (void)message; (void)message_len; return 0; }
+static uint8_t lwip_crypto_caps(void) { return 0; }
+static lwip_crypto_job_t lwip_crypto_mlkem512_decaps(const uint8_t *seed,
+                                                      const uint8_t *ct, uint8_t *ss)
+{ (void)seed; (void)ct; (void)ss; return 0; }
+static lwip_crypto_job_t lwip_crypto_mlkem768_decaps(const uint8_t *seed,
+                                                      const uint8_t *ct, uint8_t *ss)
+{ (void)seed; (void)ct; (void)ss; return 0; }
 static void lwip_crypto_cancel(lwip_crypto_job_t job) {}
 static void lwip_crypto_reseed(void) {}
 static uint32_t lwip_sntp_read_rtc_raw(void) { return 1700000000; }

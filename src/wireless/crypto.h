@@ -18,6 +18,7 @@
 struct pbuf;
 
 typedef uint16_t lwip_crypto_job_t;
+#define LWIP_CRYPTO_MLDSA44_MAX_MESSAGE 4096u
 
 typedef enum
 {
@@ -56,6 +57,19 @@ lwip_crypto_job_t lwip_crypto_sha(uint8_t alg, const uint8_t *data, size_t len, 
 
 /* len (at most CTL_RANDOM_MAX) bytes from the bridge TRNG into out. */
 lwip_crypto_job_t lwip_crypto_random(uint8_t *out, uint8_t len);
+
+/* ML-DSA-44 verification of a message with an empty context. */
+lwip_crypto_job_t lwip_crypto_mldsa44_verify(const uint8_t public_key[1312],
+                                              const uint8_t signature[2420],
+                                              const uint8_t *message, size_t message_len);
+
+/* ML-KEM-512/768 decapsulation from FIPS 203 d || z seed and ciphertext. */
+lwip_crypto_job_t lwip_crypto_mlkem512_decaps(const uint8_t seed[64],
+                                              const uint8_t ciphertext[768],
+                                              uint8_t shared_secret[32]);
+lwip_crypto_job_t lwip_crypto_mlkem768_decaps(const uint8_t seed[64],
+                                              const uint8_t ciphertext[1088],
+                                              uint8_t shared_secret[32]);
 
 /* CTL_CAP_* the bridge offers and the settings allow; 0 before it answers. */
 uint8_t lwip_crypto_caps(void);

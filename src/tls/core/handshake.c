@@ -1030,6 +1030,8 @@ struct tls_deferred_verify
     lwip_crypto_job_t job;
     tls_alg_t alg;
     uint8_t alert;
+    bool mldsa_message;
+    size_t message_len;
     uint8_t digest[TLS_SHA384_DIGEST_LEN];
     size_t sig_len;
     struct tls_key key; /* modulus and exponent point into data */
@@ -1216,6 +1218,46 @@ static bool tls_verify_deferred(struct tls_handshake_context *ctx, tls_alg_t alg
     return true;
 }
 
+static bool tls_verify_mldsa44_deferred(struct tls_handshake_context *ctx,
+                                        const uint8_t *pub, const uint8_t *sig,
+                                        size_t sig_len, const uint8_t *message,
+                                        size_t message_len, uint8_t alert)
+{
+    struct tls_deferred_verify *d;
+    lwip_crypto_job_t job;
+    size_t size;
+
+    if (!ctx || !pub || !sig || sig_len != TLS_MLDSA44_SIG_LEN || !message ||
+        message_len > LWIP_CRYPTO_MLDSA44_MAX_MESSAGE)
+        return false;
+    job = lwip_crypto_mldsa44_verify(pub, sig, message, message_len);
+    if (!job)
+        return false;
+    size = sizeof(*d) + sig_len + TLS_MLDSA44_PK_LEN + message_len;
+    d = (struct tls_deferred_verify *)mem_buffer_custom_malloc(size);
+    if (!d)
+    {
+        lwip_crypto_cancel(job);
+        return false;
+    }
+    mem_stats_tls_direct_add(size, size);
+    memset(d, 0, sizeof(*d));
+    d->size = size;
+    d->job = job;
+    d->alert = alert;
+    d->mldsa_message = true;
+    d->message_len = message_len;
+    d->sig_len = sig_len;
+    d->key.type = TLS_KEY_TYPE_MLDSA44;
+    d->key.mldsa.pub = d->data + sig_len;
+    memcpy(d->data, sig, sig_len);
+    memcpy(d->data + sig_len, pub, TLS_MLDSA44_PK_LEN);
+    memcpy(d->data + sig_len + TLS_MLDSA44_PK_LEN, message, message_len);
+    d->next = ctx->deferred;
+    ctx->deferred = d;
+    return true;
+}
+
 /* Bind the certificate's signature scheme to a compatible issuer key.
  * The issuer's key algorithm does not choose the child's signature padding. */
 static tls_key_op_result_t tls_cert_verify_digest(struct tls_handshake_context *ctx,
@@ -1267,12 +1309,18 @@ static tls_key_op_result_t tls_cert_verify_pending_link(
         return TLS_KEY_OP_INVALID;
 
     /* Pure ML-DSA-44 over the retained tbsCertificate, empty context (RFC
-     * 9881). Verified locally: the Wi-Fi bridge has no ML-DSA operation.
-     * tls_key_verify checks the issuer is an ML-DSA-44 key. */
+     * 9881). Keep a local fallback when the bridge lacks the operation or
+     * the certificate's TBS exceeds the bounded ACM request size. */
     if (w->pending_sig_alg == TLS_ALG_MLDSA44)
     {
         if (!w->pending_tbs)
             return TLS_KEY_OP_INVALID;
+        if (offload && issuer->type == TLS_KEY_TYPE_MLDSA44 && issuer->mldsa.pub &&
+            w->pending_sig_len == TLS_MLDSA44_SIG_LEN &&
+            tls_verify_mldsa44_deferred(ctx, issuer->mldsa.pub, w->pending_sig,
+                                        w->pending_sig_len, w->pending_tbs,
+                                        w->pending_tbs_len, TLS_ALERT_BAD_CERTIFICATE))
+            return TLS_KEY_OP_OK;
         return tls_key_verify(w->pending_tbs, w->pending_tbs_len, w->pending_sig,
                               w->pending_sig_len, issuer, TLS_ALG_MLDSA44) == TLS_KEY_OP_OK
             ? TLS_KEY_OP_OK : TLS_KEY_OP_INVALID;
@@ -4864,9 +4912,39 @@ bool tls_recv_server_hello(
                 bool p256_half = group == TLS_NAMED_GROUP_SECP256R1MLKEM768;
                 lwip_crypto_cancel(ctx->p256_job);
                 ctx->p256_job = 0;
+                size_t ct_offset = p256_half ? 65u : 0u;
+                const uint8_t *server_share = data + offset + 4;
+                if (lwip_crypto_caps() & CTL_CAP_MLKEM)
+                {
+                    uint16_t kem = tls_kem_mlkem_set(group);
+                    size_t ct_len = kem == 512 ? TLS_MLKEM512_CT_LEN :
+                                                   TLS_MLKEM768_CT_LEN;
+                    const uint8_t *seed = ctx->hybrid_state +
+                        (kem == 512 ? TLS_MLKEM512_SEED_OFFSET : TLS_MLKEM768_SEED_OFFSET);
+                    if (kem == 512)
+                        ctx->mlkem_job = lwip_crypto_mlkem512_decaps(
+                            seed, server_share + ct_offset, ctx->mlkem_pending_secret);
+                    else if (kem == 768)
+                        ctx->mlkem_job = lwip_crypto_mlkem768_decaps(
+                            seed, server_share + ct_offset, ctx->mlkem_pending_secret);
+                    if (ctx->mlkem_job)
+                    {
+                        ctx->mlkem_pending_group = group;
+                        memcpy(ctx->mlkem_pending_ct, server_share + ct_offset,
+                               ct_len);
+                        if (p256_half)
+                            memcpy(ctx->ecdhe_peer, server_share, 65);
+                        else if (group == TLS_NAMED_GROUP_X25519MLKEM768)
+                            memcpy(ctx->ecdhe_peer,
+                                   server_share + TLS_MLKEM768_CT_LEN, 32);
+                        ctx->hybrid_negotiated = tls_hybrid_group_supported(group);
+                        ctx->mlkem_negotiated = !ctx->hybrid_negotiated;
+                        break;
+                    }
+                }
                 tls_crypto_guard_enable();
                 hy_alert = tls_hybrid_client_finish(
-                    group, ctx->ecdhe_shared, data + offset + 4, ke_len,
+                    group, ctx->ecdhe_shared, server_share, ke_len,
                     ctx->hybrid_state, p256_half ? ctx->p256_private : ctx->ecdhe_private);
                 tls_crypto_guard_disable();
                 tls_kem_state_free(ctx);
@@ -5906,9 +5984,10 @@ static bool tls_certverify_mldsa44(struct tls_handshake_context *ctx,
     static const uint8_t spaces[64] = {[0 ... 63] = 0x20};
     static const uint8_t zero = 0;
     struct {
-        struct tls_mldsa44_verify_ctx v;
         uint8_t transcript[TLS_HASH_MAX_DIGEST_LEN];
+        uint8_t message[64 + sizeof(ctx_label) - 1 + 1 + TLS_HASH_MAX_DIGEST_LEN];
     } *cv;
+    size_t message_len;
     bool ok;
 
     if (!ctx || !ctx->mldsa_enabled || ctx->leaf_pubkey.type != TLS_KEY_TYPE_MLDSA44 ||
@@ -5925,16 +6004,20 @@ static bool tls_certverify_mldsa44(struct tls_handshake_context *ctx,
         ERROR_CODE(LWIP_E0326, 0x88);
         return false;
     }
-    ok = transcript_hash_digest(ctx->transcript_hash, cv->transcript) &&
-         tls_mldsa44_verify_init(&cv->v, ctx->leaf_pubkey.mldsa.pub, TLS_MLDSA44_PK_LEN,
-                                 NULL, 0) &&
-         tls_mldsa44_verify_update(&cv->v, spaces, sizeof(spaces)) &&
-         tls_mldsa44_verify_update(&cv->v, (const uint8_t *)ctx_label,
-                                   sizeof(ctx_label) - 1) &&
-         tls_mldsa44_verify_update(&cv->v, &zero, 1) &&
-         tls_mldsa44_verify_update(&cv->v, cv->transcript, ctx->hash_len);
-    /* final() wipes the context either way; a failed update poisons it. */
-    ok = tls_mldsa44_verify_final(&cv->v, sig, sig_len) && ok;
+    ok = transcript_hash_digest(ctx->transcript_hash, cv->transcript);
+    if (ok)
+    {
+        memcpy(cv->message, spaces, sizeof(spaces));
+        memcpy(cv->message + sizeof(spaces), ctx_label, sizeof(ctx_label) - 1);
+        cv->message[sizeof(spaces) + sizeof(ctx_label) - 1] = zero;
+        memcpy(cv->message + sizeof(spaces) + sizeof(ctx_label), cv->transcript, ctx->hash_len);
+        message_len = sizeof(spaces) + sizeof(ctx_label) + ctx->hash_len;
+        ok = tls_verify_mldsa44_deferred(ctx, ctx->leaf_pubkey.mldsa.pub, sig, sig_len,
+                                         cv->message, message_len, TLS_ALERT_DECRYPT_ERROR);
+        if (!ok)
+            ok = tls_mldsa44_verify(ctx->leaf_pubkey.mldsa.pub, TLS_MLDSA44_PK_LEN,
+                                    sig, sig_len, NULL, 0, cv->message, message_len);
+    }
     tls_scratch_free(cv, sizeof(*cv));
     return ok;
 }
@@ -8614,6 +8697,39 @@ int tls_offload_settle(struct tls_handshake_context *ctx)
         return settled;
     }
 
+    if (ctx->mlkem_job)
+    {
+        lwip_crypto_status_t status = lwip_crypto_take(ctx->mlkem_job);
+        bool has_ecdh = tls_kem_secret_len(ctx->mlkem_pending_group) == TLS_HYBRID_SECRET_LEN;
+        bool p256_half = ctx->mlkem_pending_group == TLS_NAMED_GROUP_SECP256R1MLKEM768;
+        const uint8_t *priv = has_ecdh ? (p256_half ? ctx->p256_private : ctx->ecdhe_private) : NULL;
+        const uint8_t *peer = has_ecdh ? ctx->ecdhe_peer : NULL;
+        uint8_t alert;
+
+        if (status == LWIP_CRYPTO_PENDING)
+            return 0;
+        ctx->mlkem_job = 0;
+        tls_crypto_guard_enable();
+        alert = tls_hybrid_client_finish_parts(
+            ctx->mlkem_pending_group, ctx->ecdhe_shared,
+            ctx->mlkem_pending_ct, peer, ctx->hybrid_state,
+            priv,
+            status == LWIP_CRYPTO_OK ? ctx->mlkem_pending_secret : NULL);
+        tls_crypto_guard_disable();
+        tls_kem_state_free(ctx);
+        tls_secure_memzero(ctx->p256_private, sizeof(ctx->p256_private));
+        tls_secure_memzero(ctx->ecdhe_private, sizeof(ctx->ecdhe_private));
+        tls_secure_memzero(ctx->mlkem_pending_ct, sizeof(ctx->mlkem_pending_ct));
+        tls_secure_memzero(ctx->mlkem_pending_secret, sizeof(ctx->mlkem_pending_secret));
+        ctx->mlkem_pending_group = 0;
+        if (alert)
+        {
+            tls_send_alert(ctx, TLS_ALERT_LEVEL_FATAL, alert);
+            ctx->state = TLS_STATE_ERROR;
+            return -1;
+        }
+    }
+
     while (ctx->deferred)
     {
         struct tls_deferred_verify *d = ctx->deferred;
@@ -8626,9 +8742,18 @@ int tls_offload_settle(struct tls_handshake_context *ctx)
             return 0;
         }
         d->job = 0;
-        ok = status == LWIP_CRYPTO_OK ||
-             (status == LWIP_CRYPTO_FAILED &&
-              tls_x509_signature_verify_digest(d->digest, d->data, d->sig_len, &d->key, d->alg) == TLS_KEY_OP_OK);
+        ok = status == LWIP_CRYPTO_OK;
+        if (status == LWIP_CRYPTO_FAILED)
+        {
+            if (d->mldsa_message)
+                ok = tls_mldsa44_verify(d->key.mldsa.pub, TLS_MLDSA44_PK_LEN,
+                                        d->data, d->sig_len, NULL, 0,
+                                        d->data + d->sig_len + TLS_MLDSA44_PK_LEN,
+                                        d->message_len);
+            else
+                ok = tls_x509_signature_verify_digest(d->digest, d->data, d->sig_len,
+                                                       &d->key, d->alg) == TLS_KEY_OP_OK;
+        }
         ctx->deferred = d->next;
         tls_deferred_free(d);
         if (!ok)
@@ -8659,6 +8784,7 @@ void tls_handshake_cleanup(struct tls_handshake_context *ctx)
 
     lwip_crypto_cancel(ctx->ecdhe_job);
     lwip_crypto_cancel(ctx->p256_job);
+    lwip_crypto_cancel(ctx->mlkem_job);
     while (ctx->deferred)
     {
         struct tls_deferred_verify *d = ctx->deferred;

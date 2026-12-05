@@ -669,6 +669,45 @@ static bool api_keygen(const struct mlkem_params *p, uint8_t *ek, uint8_t *dk)
     return ok;
 }
 
+/* The TLS state keeps the FIPS 203 d || z seed alongside the expanded
+ * decapsulation key. A bridge can then use the seed-based PyCA API, while the
+ * calculator retains the expanded key for local fallback. */
+bool tls_mlkem512_keygen_seeded(uint8_t ek[TLS_MLKEM512_EK_LEN],
+                               uint8_t dk[TLS_MLKEM512_DK_LEN], uint8_t seed[64])
+{
+    bool ok = ek != NULL && dk != NULL && seed != NULL && ws_acquire();
+    if (ok) {
+        ok = mlkem_random(&mlkem512, seed, 64);
+        if (ok)
+            keygen_internal(&mlkem512, ek, dk, seed, seed + 32);
+        ws_release();
+    }
+    if (!ok) {
+        if (ek) memset(ek, 0, TLS_MLKEM512_EK_LEN);
+        if (dk) memset(dk, 0, TLS_MLKEM512_DK_LEN);
+        if (seed) tls_secure_memzero(seed, 64);
+    }
+    return ok;
+}
+
+bool tls_mlkem768_keygen_seeded(uint8_t ek[TLS_MLKEM768_EK_LEN],
+                               uint8_t dk[TLS_MLKEM768_DK_LEN], uint8_t seed[64])
+{
+    bool ok = ek != NULL && dk != NULL && seed != NULL && ws_acquire();
+    if (ok) {
+        ok = mlkem_random(&mlkem768, seed, 64);
+        if (ok)
+            keygen_internal(&mlkem768, ek, dk, seed, seed + 32);
+        ws_release();
+    }
+    if (!ok) {
+        if (ek) memset(ek, 0, TLS_MLKEM768_EK_LEN);
+        if (dk) memset(dk, 0, TLS_MLKEM768_DK_LEN);
+        if (seed) tls_secure_memzero(seed, 64);
+    }
+    return ok;
+}
+
 static bool api_encaps(const struct mlkem_params *p, uint8_t *ct, uint8_t *ss, const uint8_t *ek)
 {
     if (ct == NULL || ss == NULL)

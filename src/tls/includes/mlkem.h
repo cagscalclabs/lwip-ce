@@ -37,6 +37,10 @@
  */
 bool tls_mlkem512_keygen(uint8_t ek[TLS_MLKEM512_EK_LEN],
                          uint8_t dk[TLS_MLKEM512_DK_LEN]);
+/* TLS keeps the FIPS 203 d || z seed for optional host decapsulation;
+ * the expanded dk remains available for local fallback. */
+bool tls_mlkem512_keygen_seeded(uint8_t ek[TLS_MLKEM512_EK_LEN],
+                                uint8_t dk[TLS_MLKEM512_DK_LEN], uint8_t seed[64]);
 
 /***************************************************************************
  * @brief ML-KEM.Encaps (FIPS 203 Algorithm 20).

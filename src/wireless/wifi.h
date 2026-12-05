@@ -23,9 +23,13 @@
 #define LWIP_WIFI_CAP_P256 0x08
 #define LWIP_WIFI_CAP_P384 0x10
 #define LWIP_WIFI_CAP_SHA512 0x20
+#define LWIP_WIFI_CAP_MLKEM 0x40 /* ML-KEM-512 and ML-KEM-768 */
+#define LWIP_WIFI_CAP_MLDSA44 0x80
 #define LWIP_WIFI_RANDOM_MAX 64
 #define LWIP_WIFI_VERSION_MAX 32
 #define LWIP_WIFI_SHA_MAX 1024
+/* Control frames can exceed Ethernet MTU for ML-DSA certificate verification. */
+#define LWIP_WIFI_CONTROL_FRAME_MAX 8192
 
 typedef enum
 {

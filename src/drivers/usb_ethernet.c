@@ -27,6 +27,7 @@
 #include "lwip/mem.h"
 #include "lwip/dhcp.h"
 #include "lwip/prot/dhcp.h"
+#include "wireless/wifi_proto.h"
 #include "usb_ethernet.h" /* Communications Data Class header file */
 #include "pcap.h"
 #include "lwip-imports.h" /* fn_imports_table / usb_fn dispatch table */
@@ -78,6 +79,23 @@ static void log_usb_transfer_status(usb_transfer_status_t status)
 #define ETH_RX_RING_INIT_SIZE 512u
 #define ETH_RX_RING_MAX_SIZE 2048u
 #define ETH_RX_RING_STEP_SIZE 512u
+
+/* The MTU still applies to ordinary Ethernet traffic. The private crypto
+ * control protocol may carry an ML-DSA certificate verification request up
+ * to its separately bounded frame limit. */
+static bool usb_eth_frame_size_ok(const struct pbuf *p)
+{
+    uint8_t header[CTL_HEADER];
+
+    if (p->tot_len <= ETHERNET_MTU)
+        return true;
+    if (p->tot_len > LWIP_WIFI_CONTROL_FRAME_MAX || p->tot_len < CTL_HEADER ||
+        pbuf_copy_partial(p, header, CTL_HEADER, 0) != CTL_HEADER)
+        return false;
+    return header[12] == (CTL_ETHERTYPE >> 8) &&
+           header[13] == (CTL_ETHERTYPE & 0xff) &&
+           header[14] == CTL_VERSION && header[15] == CTL_OP_MLDSA44_VERIFY;
+}
 #define ETH_RX_DRAIN_INTERVAL_MS 10u
 #define ETH_RX_SCHED_INTERVAL_MS 20u
 #define ETH_RX_DRAIN_BUDGET 8u
@@ -1078,7 +1096,7 @@ static err_t ecm_bulk_transmit(struct netif *netif, struct pbuf *p)
     eth_device_t *dev = (eth_device_t *)netif->state;
     if (eth_is_shutting_down(dev))
         LWIP_TRACE_RETURN(LWIP_E00FD, ERR_IF);
-    if (p->tot_len > ETHERNET_MTU)
+    if (!usb_eth_frame_size_ok(p))
         LWIP_TRACE_RETURN(LWIP_E00FE, ERR_MEM);
     /* Device mode: prepend a 2-byte big-endian length prefix so the host's
      * ACM/tty driver can reassemble frames from the byte stream. */
@@ -1365,7 +1383,7 @@ static err_t ncm_bulk_transmit(struct netif *netif, struct pbuf *p)
     if (eth_is_shutting_down(dev) || dev->dead)
         LWIP_TRACE_RETURN(LWIP_E0103, ERR_IF);
     uint16_t offset_ndp = get_next_offset(NCM_NTH_LEN, dev->class.ncm.ntb_params.wNdpInAlignment, 0);
-    if (p->tot_len > ETHERNET_MTU)
+    if (!usb_eth_frame_size_ok(p))
         LWIP_TRACE_RETURN(LWIP_E0104, ERR_MEM);
 
     /* Size the NTB to the actual datagram, not the MTU. A 40-byte TCP ACK

@@ -50,6 +50,7 @@ VID, PID = 0x16C0, 0x05E1
 
 ETH_HDR = 14
 ETH_MAX = 1514
+CTL_FRAME_MAX = 8192
 USB_MPS = 64     # bulk max packet size
 LOG = logging.getLogger("lwip-acm-bridge")
 CLEANUP_ERRORS = 0
@@ -132,13 +133,16 @@ CTL_CAP_X25519 = 0x01
 CTL_CAP_RSA = 0x02
 CTL_CAP_RANDOM = 0x04
 CTL_CAP_P256 = 0x08
-CTL_CRYPTO_CAPS = (CTL_CAP_X25519 | CTL_CAP_RSA |
-                   CTL_CAP_RANDOM | CTL_CAP_P256)
+CTL_CAP_P384 = 0x10
+CTL_CAP_SHA512 = 0x20
+CTL_CAP_MLKEM = 0x40
+CTL_CAP_MLDSA44 = 0x80
 CTL_OP_NAMES = {
     1: "STATUS", 2: "LIST", 3: "SCAN", 4: "SAVE", 5: "FORGET",
     6: "ENABLE", 7: "PREFER", 8: "CONNECT", 9: "DISCONNECT", 10: "INFO",
     11: "X25519", 12: "RSA_VERIFY", 13: "RANDOM", 14: "P256",
-    15: "ECDSA_VERIFY",
+    15: "ECDSA_VERIFY", 19: "MLKEM768_ENCAPS", 20: "MLKEM768_DECAPS",
+    21: "MLDSA44_VERIFY", 22: "MLKEM512_ENCAPS", 23: "MLKEM512_DECAPS",
 }
 
 
@@ -168,7 +172,7 @@ class LengthPrefixReassembler:
         self.buf += chunk
         while len(self.buf) >= 2:
             n = (self.buf[0] << 8) | self.buf[1]
-            if n < ETH_HDR or n > ETH_MAX:
+            if n < ETH_HDR or n > CTL_FRAME_MAX:
                 del self.buf[0]
                 continue
             if len(self.buf) < 2 + n:
@@ -577,12 +581,44 @@ class CryptoResponder:
         self.rsa = rsa
         self.utils = utils
         self.x25519 = x25519
+        self.mldsa44 = None
+        self.mlkem512 = None
+        self.mlkem768 = None
+        caps = CTL_CAP_X25519 | CTL_CAP_RSA | CTL_CAP_RANDOM | CTL_CAP_P256
+        try:
+            from cryptography.hazmat.primitives.asymmetric import mldsa
+            if (hasattr(mldsa, "MLDSA44PublicKey") and
+                    hasattr(mldsa.MLDSA44PublicKey, "from_public_bytes")):
+                self.mldsa44 = mldsa
+                caps |= CTL_CAP_MLDSA44
+        except (ImportError, AttributeError):
+            pass
+        try:
+            from cryptography.hazmat.primitives.asymmetric import mlkem
+            private512 = getattr(mlkem, "MLKEM512PrivateKey", None)
+            public512 = getattr(mlkem, "MLKEM512PublicKey", None)
+            if (private512 and public512 and hasattr(private512, "from_seed_bytes") and
+                    hasattr(private512, "decapsulate") and hasattr(public512, "from_public_bytes") and
+                    hasattr(public512, "encapsulate")):
+                self.mlkem512 = mlkem
+            private = getattr(mlkem, "MLKEM768PrivateKey", None)
+            public = getattr(mlkem, "MLKEM768PublicKey", None)
+            if (private and public and hasattr(private, "from_seed_bytes") and
+                    hasattr(private, "decapsulate") and hasattr(public, "from_public_bytes") and
+                    hasattr(public, "encapsulate")):
+                self.mlkem768 = mlkem
+                self.mlkem768 = mlkem
+            if self.mlkem512 is not None or self.mlkem768 is not None:
+                caps |= CTL_CAP_MLKEM
+        except (ImportError, AttributeError):
+            pass
+        self.caps = caps
 
     def _compute(self, op: int, body: bytes) -> tuple[int, bytes]:
         if op == 10:  # INFO
             if body:
                 return CTL_ST_BAD_REQUEST, b""
-            return CTL_ST_OK, bytes((CTL_CRYPTO_CAPS, len(self.VERSION))) + self.VERSION
+            return CTL_ST_OK, bytes((self.caps, len(self.VERSION))) + self.VERSION
 
         if op == 11:  # X25519
             if len(body) != 64:
@@ -656,12 +692,66 @@ class CryptoResponder:
                 return CTL_ST_BAD_REQUEST, b""
             return CTL_ST_OK, b""
 
+        if op == 19:  # ML-KEM-768 encapsulate: ek -> ciphertext || shared secret
+            if self.mlkem768 is None or len(body) != 1184:
+                return CTL_ST_BAD_REQUEST, b""
+            try:
+                shared, ciphertext = self.mlkem768.MLKEM768PublicKey.from_public_bytes(
+                    body).encapsulate()
+            except ValueError:
+                return CTL_ST_BAD_REQUEST, b""
+            return CTL_ST_OK, ciphertext + shared
+
+        if op == 20:  # ML-KEM-768 decapsulate: seed || ciphertext -> shared secret
+            if self.mlkem768 is None or len(body) != 64 + 1088:
+                return CTL_ST_BAD_REQUEST, b""
+            try:
+                private = self.mlkem768.MLKEM768PrivateKey.from_seed_bytes(body[:64])
+                return CTL_ST_OK, private.decapsulate(body[64:])
+            except ValueError:
+                return CTL_ST_BAD_REQUEST, b""
+
+        if op == 22:  # ML-KEM-512 encapsulate: ek -> ciphertext || shared secret
+            if self.mlkem512 is None or len(body) != 800:
+                return CTL_ST_BAD_REQUEST, b""
+            try:
+                shared, ciphertext = self.mlkem512.MLKEM512PublicKey.from_public_bytes(
+                    body).encapsulate()
+            except ValueError:
+                return CTL_ST_BAD_REQUEST, b""
+            return CTL_ST_OK, ciphertext + shared
+
+        if op == 23:  # ML-KEM-512 decapsulate: seed || ciphertext -> shared secret
+            if self.mlkem512 is None or len(body) != 64 + 768:
+                return CTL_ST_BAD_REQUEST, b""
+            try:
+                private = self.mlkem512.MLKEM512PrivateKey.from_seed_bytes(body[:64])
+                return CTL_ST_OK, private.decapsulate(body[64:])
+            except ValueError:
+                return CTL_ST_BAD_REQUEST, b""
+
+        if op == 21:  # ML-DSA-44 verify: public key || signature || msg_len(le16) || message
+            if self.mldsa44 is None or len(body) < 1312 + 2420 + 2:
+                return CTL_ST_BAD_REQUEST, b""
+            msg_len = body[3732] | (body[3733] << 8)
+            if msg_len > 4096 or len(body) != 3734 + msg_len:
+                return CTL_ST_BAD_REQUEST, b""
+            try:
+                public = self.mldsa44.MLDSA44PublicKey.from_public_bytes(body[:1312])
+                public.verify(body[1312:3732], body[3734:], context=b"")
+            except self.InvalidSignature:
+                return CTL_ST_REJECTED, b""
+            except ValueError:
+                return CTL_ST_BAD_REQUEST, b""
+            return CTL_ST_OK, b""
+
         return CTL_ST_BAD_REQUEST, b""
 
     def handle(self, frame: bytes, host_mac: bytes) -> bytes | None:
-        if (len(frame) < CTL_HEADER or frame[12:14] != b"\x88\xb5" or
+        if (len(frame) < CTL_HEADER or len(frame) > CTL_FRAME_MAX or
+                frame[12:14] != b"\x88\xb5" or
                 frame[14] != CTL_VERSION or frame[15] & CTL_REPLY or
-                frame[15] not in (10, 11, 12, 13, 14, 15)):
+                frame[15] not in (10, 11, 12, 13, 14, 15, 19, 20, 21)):
             return None
         status, body = self._compute(frame[15], frame[CTL_HEADER:])
         header = bytes((CTL_VERSION, frame[15] | CTL_REPLY, frame[16], status))
@@ -1578,6 +1668,9 @@ def run_bridge(link, net: "MiniNet", host, seconds: float,
                         link.write_frame(reply)
                         if debug:
                             LOG.debug("-> control frame bytes=%d", len(reply))
+                        continue
+                    if len(frame) > ETH_MAX:
+                        LOG.warning("dropping oversized non-crypto frame (%d bytes)", len(frame))
                         continue
                     reply = net.handle(frame)      # DHCP (+ ARP on macOS)
                     if reply:

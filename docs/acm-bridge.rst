@@ -204,9 +204,13 @@ Crypto offload and secrets
 
 .. warning::
 
-   ``--accelerate-crypto`` routes X25519 and P-256 operations through the
-   host. Ephemeral private scalars and shared secrets pass through host
-   process memory and are not guaranteed to be wiped (Python's immutable
+   ``--accelerate-crypto`` routes X25519 and P-256 operations, ML-KEM-512/768
+   decapsulation, and ML-DSA-44 signature verification through the host when
+   the installed ``python3-cryptography`` provides the required APIs. The ACM
+   capability byte has one bit for the ML-KEM family; an unsupported
+   parameter-set opcode is rejected and computed locally by the calculator.
+   Ephemeral private scalars, the ML-KEM private seed, and shared secrets pass
+   through host process memory and are not guaranteed to be wiped (Python's immutable
    bytes/int objects and the interpreter's copying prevent this). Core dumps
    are disabled while the flag is active, but swap and a privileged local
    attacker are not mitigated. If your threat model includes a compromised or
@@ -214,7 +218,9 @@ Crypto offload and secrets
 
 These values are never logged, written to disk, or forwarded to the network.
 Without the flag, the bridge drops crypto requests and the calculator does all
-key operations itself.
+key operations itself. If the installed cryptography library lacks the
+requested ML-KEM parameter-set API or ML-DSA-44, the bridge rejects that
+operation and the calculator runs it locally.
 
 What the bridge does to limit exposure:
 
