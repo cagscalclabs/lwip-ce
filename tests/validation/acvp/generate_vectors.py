@@ -358,10 +358,51 @@ def build_corpus(num: int = 16) -> tuple[list[dict], list[dict], dict]:
                                 macLen=tl * 8))
         c.vector(alg, "2.0", [c.group(tests, testType="AFT")])
 
+    # ML-DSA-44 (FIPS 204): keyGen from corpus seeds, and pure sigVer through
+    # the external interface (context strings 0..255 bytes). Signatures come
+    # from the independent Python reference (mldsa_ref.py, deterministic
+    # signer); half are then broken: a flipped signature byte, a changed
+    # message, a different context, or a hint list that is out of order.
+    # Messages stay well under the calculator's 8 KiB request frame. Generated
+    # last so the earlier primitives' vectors are unchanged.
+    import mldsa_ref
+    half_dsa = max(2, num // 2)
+    kg = [c.test(seed=c.bytes(32).hex().upper()) for _ in range(half_dsa)]
+    c.vector("ML-DSA", "FIPS204", [c.group(kg, testType="AFT", parameterSet="ML-DSA-44")],
+             mode="keyGen")
+    sv = []
+    msg_lens = [0, 1, 32, 135, 136, 137, 1000, 4096]
+    ctx_lens = [0, 0, 1, 16, 255, 0, 64, 0]
+    for i in range(num - half_dsa):
+        pk, sk = mldsa_ref.keygen(c.bytes(32))
+        msg = c.bytes(msg_lens[i % len(msg_lens)])
+        ctx = c.bytes(ctx_lens[i % len(ctx_lens)])
+        sig = bytearray(mldsa_ref.sign(sk, msg, ctx))
+        kind = i % 8
+        if kind == 1:
+            sig[c.rng.randrange(len(sig))] ^= 1 << c.rng.randrange(8)
+        elif kind == 3:
+            msg = msg + b"\x00"
+        elif kind == 5:
+            ctx = bytes([len(ctx) & 0xFF]) + ctx[:254]
+        elif kind == 7:            # hint positions must strictly increase
+            h = mldsa_ref.SIG_LEN - mldsa_ref.OMEGA - mldsa_ref.K
+            if sig[h + mldsa_ref.OMEGA] >= 2:
+                sig[h], sig[h + 1] = sig[h + 1], sig[h]
+            else:
+                sig[0] ^= 1
+        sv.append(c.test(pk=pk.hex().upper(), message=msg.hex().upper(),
+                         context=ctx.hex().upper(), signature=bytes(sig).hex().upper()))
+    c.vector("ML-DSA", "FIPS204", [c.group(sv, testType="AFT", parameterSet="ML-DSA-44",
+                                           signatureInterface="external", preHash="pure")],
+             mode="sigVer")
+
     prompt = [{"acvVersion": "1.0"}, *c.vectors]
     deterministic = [{"acvVersion": "1.0"}, *[v for v in c.vectors if v["algorithm"] not in GENERATED_ALGORITHMS]]
     expected = process_document(deterministic, reference_backend)
-    counts = {v["algorithm"]: sum(len(g["tests"]) for g in v["testGroups"]) for v in c.vectors}
+    counts: dict[str, int] = {}
+    for v in c.vectors:  # an algorithm may span several vector sets (ML-DSA modes)
+        counts[v["algorithm"]] = counts.get(v["algorithm"], 0) + sum(len(g["tests"]) for g in v["testGroups"])
     expected_counts = {
         "SHA2-256": num, "SHA2-384": num, "SHA2-512": num,
         "HMAC-SHA2-256": num, "HMAC-SHA2-384": num, "HMAC-SHA2-512": num,
@@ -370,7 +411,7 @@ def build_corpus(num: int = 16) -> tuple[list[dict], list[dict], dict]:
         "ECDSA": num, "DetECDSA": num, "XECDH": num, "KAS-ECC": num,
         "SHA3-256": num, "SHA3-512": num, "SHAKE-128": num, "SHAKE-256": num,
         "ML-KEM": 2 * max(4, num // 2), "TLS-v1.3": num,
-        "HMAC-SHA3-256": num, "HMAC-SHA3-512": num,
+        "HMAC-SHA3-256": num, "HMAC-SHA3-512": num, "ML-DSA": num,
     }
     assert counts == expected_counts, f"vector counts mismatch: {counts} != {expected_counts}"
     c.oracle["counts"] = counts

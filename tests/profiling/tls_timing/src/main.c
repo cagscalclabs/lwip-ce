@@ -15,6 +15,7 @@
 #include <lwip/cryptography/p256.h>
 #include <lwip/cryptography/p384.h>
 #include <lwip/cryptography/mlkem.h>
+#include <lwip/cryptography/mldsa.h>
 #include "../../../../src/tls/includes/hybrid.h" /* not in the public headers */
 #include <lwip/cryptography/sha3.h>
 #include <lwip/cryptography/random.h>
@@ -1163,6 +1164,65 @@ static uint32_t time_hybrid_finish(uint8_t input_class)
     return (uint32_t)(clock() - start);
 }
 
+/* --- Post-quantum: ML-DSA-44 signing (FIPS 204, hedged) ---
+ * Signing repeats a rejection loop until a candidate passes the bounds
+ * checks, with fresh randomness each call, so the iteration count, and with
+ * it the total time, varies from run to run by design. FIPS 204 allows this:
+ * the count depends only on rejected candidates, which are never output. The
+ * MAD baseline absorbs that spread, so this row checks that the key and the
+ * message do not shift the distribution:
+ *   best   key A (seed 00..00), fixed 32-byte message
+ *   worst  key B (seed FF..FF), the same message
+ *   random key A, random message bytes
+ *   edge   key A, the fixed message with its last byte flipped
+ * Verification takes only public inputs and is not timed here.
+ *
+ * Opt-in (build with -DTLS_TIMING_MLDSA): one signature takes minutes on the
+ * calculator, so the 136 signatures of a full sweep take many hours. */
+#ifdef TLS_TIMING_MLDSA
+static uint8_t dsa_sk_a[TLS_MLDSA44_SK_LEN], dsa_sk_b[TLS_MLDSA44_SK_LEN];
+static uint8_t dsa_sig[TLS_MLDSA44_SIG_LEN], dsa_msg[32];
+static bool dsa_ready;
+
+static bool dsa_setup(void)
+{
+    static uint8_t pk[TLS_MLDSA44_PK_LEN];
+    uint8_t seed[TLS_MLDSA44_SEED_LEN];
+    bool ok;
+
+    memset(seed, 0x00, sizeof(seed));
+    ok = tls_mldsa44_keygen_internal(pk, dsa_sk_a, seed);
+    memset(seed, 0xFF, sizeof(seed));
+    ok = ok && tls_mldsa44_keygen_internal(pk, dsa_sk_b, seed);
+    return ok;
+}
+
+static uint32_t time_mldsa44_sign(uint8_t input_class)
+{
+    static const uint8_t ctx[] = "timing";
+    const uint8_t *sk = dsa_sk_a;
+    clock_t start;
+    bool ok;
+
+    fill_pattern(dsa_msg, sizeof(dsa_msg), TIMING_CLASS_BEST);
+    switch (input_class)
+    {
+    case TIMING_CLASS_WORST:  sk = dsa_sk_b; break;
+    case TIMING_CLASS_RANDOM: fill_pattern(dsa_msg, sizeof(dsa_msg), TIMING_CLASS_RANDOM); break;
+    case TIMING_CLASS_EDGE:   dsa_msg[sizeof(dsa_msg) - 1] ^= 0x01; break;
+    default:                  break;
+    }
+
+    start = clock();
+    ok = tls_mldsa44_sign(dsa_sig, sk, TLS_MLDSA44_SK_LEN, dsa_msg, sizeof(dsa_msg),
+                          ctx, sizeof(ctx) - 1u);
+    timing_sink ^= (uint8_t)ok ^ dsa_sig[0];
+    if (!ok)
+        dsa_ready = false;
+    return (uint32_t)(clock() - start);
+}
+#endif /* TLS_TIMING_MLDSA */
+
 /* SHA3-256 over two rate blocks (272 bytes) of class-patterned data. */
 static uint32_t time_sha3_256_case(uint8_t input_class)
 {
@@ -1441,6 +1501,9 @@ int main(void)
     struct primitive_result r_hyb_fin;
     struct primitive_result r_mlkem512_d;
     struct primitive_result r_sha3;
+#ifdef TLS_TIMING_MLDSA
+    struct primitive_result r_mldsa_sg;
+#endif
 
     if (!lwip_start())
     {
@@ -1570,6 +1633,21 @@ int main(void)
     {
         timing_logf("tls_timing,error,pq_setup\n");
     }
+
+#ifdef TLS_TIMING_MLDSA
+    /* ML-DSA-44 signing (opt-in), appended last so 18-primitive captures stay
+     * a prefix. Hedged signing needs the RNG at 128-bit strength. */
+    dsa_ready = tls_rng_available_strength() >= TLS_RNG_STRENGTH_128 && dsa_setup();
+    if (dsa_ready)
+    {
+        run_primitive("MLDSA44-SG", time_mldsa44_sign, TIMING_REPS_LOWREP, &r_mldsa_sg);
+        show_result("MLDSA44-SG", &r_mldsa_sg);
+    }
+    if (!dsa_ready)
+    {
+        timing_logf("tls_timing,error,mldsa_setup\n");
+    }
+#endif
 
     timing_logf("tls_timing,end\n");
     timing_log_end();

@@ -50,6 +50,8 @@ UNITS = (
     AcvpUnit("test_tls13_kdf", "TLS-v1.3", "KDF", "AVTLSKDF"),
     AcvpUnit("test_hmac_sha3_256", "HMAC-SHA3-256", None, "AVHS3256"),
     AcvpUnit("test_hmac_sha3_512", "HMAC-SHA3-512", None, "AVHS3512"),
+    AcvpUnit("test_mldsa_keygen", "ML-DSA", "keyGen", "AVMLDKG"),
+    AcvpUnit("test_mldsa_sigver", "ML-DSA", "sigVer", "AVMLDSV"),
 )
 
 

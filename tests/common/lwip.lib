@@ -540,3 +540,14 @@
 	export	tls_mlkem768_check_dk
 	export	tls_mlkem768_workspace_size
 	export	tls_key_schedule_handshake_secret
+	export	tls_mldsa44_keygen
+	export	tls_mldsa44_keygen_internal
+	export	tls_mldsa44_sign_init
+	export	tls_mldsa44_sign_update
+	export	tls_mldsa44_sign_final
+	export	tls_mldsa44_sign
+	export	tls_mldsa44_verify_init
+	export	tls_mldsa44_verify_update
+	export	tls_mldsa44_verify_final
+	export	tls_mldsa44_verify
+	export	tls_mldsa44_workspace_size

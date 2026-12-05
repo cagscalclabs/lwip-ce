@@ -18,6 +18,10 @@ COMPRESSED = NO
 # os_GetKey() after the first primitive (BYTES) and CI sees only that one
 # result. Omit this define for interactive/manual runs on real hardware.
 CFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN -DTLS_HYBRID_GROUP_API
+# MLDSA=1 adds the opt-in MLDSA44-SG row (many hours; see README.md).
+ifeq ($(MLDSA),1)
+CFLAGS += -DTLS_TIMING_MLDSA
+endif
 CXXFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN -DTLS_HYBRID_GROUP_API
 
 SOURCES = src/main.c

@@ -41,10 +41,25 @@ Current primitives, in run order (the name is the capture label):
   classes as `MLKEM768-D`. It is also the cost of the standalone MLKEM512 TLS
   group's client finish (a length check, then this decapsulation); the
   standalone MLKEM768 group's finish is `MLKEM768-D`.
+- `MLDSA44-SG`: hedged ML-DSA-44 signing (`tls_mldsa44_sign`, 32-byte
+  message). The classes are key A with a fixed message (`best`), key B with
+  the same message (`worst`), key A with a random message (`random`), and key
+  A with the message's last byte flipped (`edge`). Signing loops until a
+  candidate passes its bounds checks, with fresh randomness each call, so its
+  time varies by design (FIPS 204 allows this: the loop count depends only on
+  rejected candidates). The MAD baseline absorbs that spread, so the row
+  checks that the key and the message do not shift the distribution.
+  Verification takes only public inputs and is not timed.
+  This row is opt-in: one signature takes several minutes on the calculator,
+  so its 136 signatures take many hours. Build it with
+  `make -C tests/profiling/tls_timing clean` followed by
+  `make -C tests/profiling/tls_timing MLDSA=1`.
+  Default builds produce 18 rows.
 
-The post-quantum rows are appended after `P384-SG`, and `MLKEM512-D` after
-`SHA3-256`, so reports captured before they existed (14 or 17 primitives) are
-a prefix of current ones (18).
+The post-quantum rows are appended after `P384-SG`, `MLKEM512-D` after
+`SHA3-256`, and `MLDSA44-SG` last, so reports captured before they existed
+(14, 17 or 18 primitives) are a prefix of the 19-row reports that the
+`TLS_TIMING_MLDSA` build produces.
 `tools/summarize_timing_stats.py` accepts both and summarizes each primitive
 over the profiles that measured it.
 

@@ -101,5 +101,7 @@ shared block for those workspaces up front (`src/tls/core/crypto_ws.c`).
 9,806 B of eZ80 code plus the 1,024 B `zetas` table (`-Oz`, from
 `z80-none-elf-size -A`). Each function has its own section and the link
 uses `--gc-sections`. So a build that references only verification links
-about 5.0 KB of code plus the table, and drops keygen and sign. Nothing
-references ML-DSA in the current image, so none of it is linked yet.
+about 5.0 KB of code plus the table, and drops keygen and sign. The library
+exports keygen, sign and verify (`lwip/cryptography/mldsa.h`), so all of it is
+linked: 11,298 B of `.text` and `.rodata` in `obj/src/tls/core/mldsa.c.o` as
+of the 4.0.0 build.

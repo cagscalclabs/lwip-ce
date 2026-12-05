@@ -27,6 +27,12 @@ Implemented ACVP adapters:
 - RSA PSS and PKCS#1 v1.5 signature verification with SHA2-256 and e=65537
 - P-256 ECDSA verification, deterministic ECDSA generation, and CDH component
 - X25519 shared-secret computation (`XECDH` SSC)
+- `ML-DSA` revision FIPS204 for ML-DSA-44: `keyGen` from a 32-byte seed, and
+  `sigVer` through the external, pure interface with contexts up to 255 bytes.
+  `sigGen` is not registered: the shipping library signs only in hedged mode
+  (fresh randomness), so ACVP's deterministic sigGen answers cannot be
+  reproduced. Expected answers come from the pure-Python FIPS 204 reference in
+  `mldsa_ref.py`, which needs no `cryptography` support for ML-DSA
 
 The exact length and mode bounds are in `capabilities.json`. All private-key
 generation for ACVP asymmetric AFTs occurs inside the calculator service using
@@ -35,7 +41,7 @@ advertised: the production RNG intentionally has no API for injecting ACVP's
 deterministic entropy, nonce, and reseed strings.
 
 `fixtures/prompt.json` remains a small parser smoke test. The workflow uses
-`generate_vectors.py` to build a 320-vector self-test corpus (16 vectors per
+`generate_vectors.py` to build a 400-vector self-test corpus (16 vectors per
 primitive by default; pass `--samples N` to change). Formal NIST validation
 runs separately via the live ACVP workflow in `tests/acvp-live/`. It covers MCT,
 both cipher directions, valid and invalid authentication/signature cases,

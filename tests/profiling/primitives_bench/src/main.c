@@ -27,6 +27,7 @@
 #include <lwip/cryptography/x25519.h>
 #include <lwip/cryptography/sha3.h>
 #include <lwip/cryptography/mlkem.h>
+#include <lwip/cryptography/mldsa.h>
 /* The group-generic key-share functions the TLS state machine calls. */
 #define TLS_HYBRID_INTERNAL
 #include "../../../../src/tls/includes/hybrid.h" /* not in the public headers */
@@ -515,6 +516,40 @@ static void bench_mlkem(void)
     bench_sink += kem_ss[0] + kem_ss2[0];
 }
 
+/* --- ML-DSA-44 (FIPS 204) ------------------------------------------------- */
+
+static uint8_t dsa_pk[TLS_MLDSA44_PK_LEN], dsa_sk[TLS_MLDSA44_SK_LEN], dsa_sig[TLS_MLDSA44_SIG_LEN];
+
+/* keygen draws xi at 192-bit strength, so it runs after bench_rng_192 like
+ * ML-KEM. Signing is hedged: its rejection loop runs a random number of
+ * times (4.25 on average for ML-DSA-44), so one signature's time varies from
+ * run to run. It is timed once, since one signature takes minutes on the
+ * calculator. verify_bad flips one signature byte and must reject (aux 1 =
+ * rejected as expected). */
+static void bench_mldsa(void)
+{
+    static const uint8_t ctx[] = "bench";
+    clock_t t0;
+    bool ok;
+
+    t0 = clock();
+    ok = tls_mldsa44_keygen(dsa_pk, dsa_sk);
+    bench_emit("mldsa44_keygen", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    t0 = clock();
+    ok = ok && tls_mldsa44_sign(dsa_sig, dsa_sk, sizeof(dsa_sk), bench_buf, 32u, ctx, sizeof(ctx) - 1u);
+    bench_emit("mldsa44_sign_32", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    t0 = clock();
+    ok = ok && tls_mldsa44_verify(dsa_pk, sizeof(dsa_pk), dsa_sig, sizeof(dsa_sig),
+                                  ctx, sizeof(ctx) - 1u, bench_buf, 32u);
+    bench_emit("mldsa44_verify_32", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    dsa_sig[0] ^= 1u;
+    t0 = clock();
+    ok = ok && !tls_mldsa44_verify(dsa_pk, sizeof(dsa_pk), dsa_sig, sizeof(dsa_sig),
+                                   ctx, sizeof(ctx) - 1u, bench_buf, 32u);
+    bench_emit("mldsa44_verify_bad", (uint32_t)(clock() - t0), ok ? 1u : 0u);
+    bench_sink += dsa_pk[0] + dsa_sig[1];
+}
+
 /* One full hybrid exchange per group, timed per step: client keygen (ML-KEM
  * half), server_respond (ECDH + ek check + encaps), client_finish (ECDH +
  * decaps), and the TLS 1.3 handshake secret from the 64-byte secret. The
@@ -651,6 +686,7 @@ int main(void)
         bench_mlkem();
         bench_hybrid();
         bench_mlkem_groups();
+        bench_mldsa();
     }
     else
     {

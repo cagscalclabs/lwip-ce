@@ -538,3 +538,14 @@ tls_mlkem768_check_ek
 tls_mlkem768_check_dk
 tls_mlkem768_workspace_size
 tls_key_schedule_handshake_secret
+tls_mldsa44_keygen
+tls_mldsa44_keygen_internal
+tls_mldsa44_sign_init
+tls_mldsa44_sign_update
+tls_mldsa44_sign_final
+tls_mldsa44_sign
+tls_mldsa44_verify_init
+tls_mldsa44_verify_update
+tls_mldsa44_verify_final
+tls_mldsa44_verify
+tls_mldsa44_workspace_size

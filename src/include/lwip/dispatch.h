@@ -38,12 +38,11 @@ extern "C" {
  *  enable bit. Add new entries here and in the dispatcher table in
  *  dispatch.c. */
 typedef enum {
-    /* Reserved/unused: RX frames are now delivered directly to lwIP from the
-     * USB RX completion (see eth_rx_deliver in usb_ethernet.c), and the
-     * overflow ring is drained by a self-limiting sys_timeout rather than a
-     * per-tick dispatcher. Slot kept (not removed) to avoid renumbering the
-     * dispatcher table; it stays inert because nothing attaches to it. */
-    LWIP_DISPATCH_ETH_RX_DRAIN = 0,
+    /* TLS crypto-workspace reservation retry. This slot was the Ethernet RX
+     * drain, which became unused once RX frames were delivered directly from
+     * the USB RX completion (eth_rx_deliver in usb_ethernet.c); reusing it
+     * keeps the dispatcher table, which lives in lwIP's BSS, from growing. */
+    LWIP_DISPATCH_TLS_WS_RETRY = 0,
     LWIP_DISPATCH_ETH_RX_SCHEDULE,
     LWIP_DISPATCH_TLS_RNG_REQUEST,
     LWIP_DISPATCH_TLS_RNG_HEALTHCHECK,
@@ -53,7 +52,6 @@ typedef enum {
     LWIP_DISPATCH_TLS_OCSP_JOB,     /**< deferred TLS OCSP lookup */
     LWIP_DISPATCH_TLS_KEYSHARE,     /**< staged pre-connect TLS key generation */
     LWIP_DISPATCH_PCAP_FLUSH,       /**< periodic PCAP staging-buffer flush */
-    LWIP_DISPATCH_TLS_WS_RETRY,     /**< TLS crypto-workspace reservation retry */
     LWIP_DISPATCH_COUNT
 } lwip_dispatch_id_t;
 
