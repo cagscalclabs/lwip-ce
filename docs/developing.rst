@@ -12,9 +12,11 @@ Set the BSSHEAP Constraint
 
     .. code-block:: text
 
-        BSSHEAP_LOW = 0xD072C6
+        BSSHEAP_LOW = 0xD06AC6
 
-    lwIP-CE reserves an 8 KiB window at the bottom of the default ``BSSHEAP_LOW``. Without this line, your program's BSS and lwIP-CE's reserved memory will overlap and cause unpredictable failures. See :doc:`technical-details` for why this window exists.
+    lwIP-CE reserves a 6 KiB window at the bottom of the default ``BSSHEAP_LOW``. Without this line, your program's BSS and lwIP-CE's reserved memory will overlap and cause unpredictable failures. See :doc:`technical-details` for why this window exists.
+
+    lwIP-CE 3.4.0 and earlier reserved 8 KiB and required ``BSSHEAP_LOW = 0xD072C6``. That older value still works with 4.0.0; it only leaves 2 KiB of your heap unused. A program built with ``0xD06AC6`` must not run with lwIP-CE 3.4.0 or earlier installed, because their 8 KiB window would overlap your BSS. A program linked against the 4.0.0 library is protected: libload refuses to load it with an older lwIP-CE installed.
 
 Release Contents
 ~~~~~~~~~~~~~~~~

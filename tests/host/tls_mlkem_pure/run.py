@@ -2,8 +2,9 @@
 """Standalone MLKEM512 / MLKEM768 host tests (draft-ietf-tls-mlkem-11,
 compliance entries in docs/tls-specifications.xml).
 
-0. heap: hybrid.c and mlkem.c (the key-share / KEM layer) reference no
-   allocator at all (nm on the compiled objects).
+0. heap: hybrid.c references no allocator; mlkem.c references none either,
+   and takes its one-shot per-call workspace through tls_crypto_ws_acquire/
+   tls_crypto_ws_release (nm on the compiled objects).
 1. prim: the key shares and key schedule, built from the real hybrid.c,
    mlkem.c, sha3.c, hkdf.c, hmac.c and hash.c with the portable shims of
    tests/host/tls_hybrid and tests/host/mlkem. Expected handshake secrets are
@@ -68,6 +69,12 @@ with tempfile.TemporaryDirectory() as tmp:
                         str(src / "tls/core" / name), "-o", str(obj)], check=True)
         undefined = subprocess.run(["nm", "-u", str(obj)], check=True, capture_output=True, text=True).stdout.split()
         heap = [s for s in undefined if forbidden.search(s.lstrip("_"))]
+        if name == "mlkem.c":
+            ws = {"tls_crypto_ws_acquire", "tls_crypto_ws_release"}
+            assert not heap, f"mlkem.c allocator use: {heap}"
+            assert ws <= {s.lstrip("_") for s in undefined}, "mlkem.c does not use the crypto workspace"
+            print(f"heap calls in {name}: none; one-shot workspace via {sorted(ws)}")
+            continue
         print(f"heap calls in {name}: {len(heap)} {heap if heap else ''}".rstrip())
         assert not heap, f"{name} references an allocator: {heap}"
 
@@ -76,7 +83,8 @@ with tempfile.TemporaryDirectory() as tmp:
     prim = tmp / "prim"
     subprocess.run(CFLAGS + ["-DTLS_HYBRID_TEST", str(here / "prim.c"), str(hybrid_tests / "shims.c"),
                              str(src / "tls/core/hkdf.c"), str(src / "tls/core/hmac.c"),
-                             str(src / "tls/core/hash.c"), "-o", str(prim)] + KEM, check=True)
+                             str(src / "tls/core/hash.c"), str(root / "tests/host/mlkem/heap_shim.c"),
+                             "-o", str(prim)] + KEM, check=True)
     subprocess.run([str(prim), rfc8446_handshake_secret(hashlib.sha256, k).hex(),
                     rfc8446_handshake_secret(hashlib.sha384, k).hex()], check=True)
 
@@ -139,6 +147,6 @@ with tempfile.TemporaryDirectory() as tmp:
     state_flags = [f for f in CFLAGS if not f.startswith("-I")]
     subprocess.run(state_flags + inc + ["-Wno-unused-parameter", "-Wno-unused-variable",
                                         "-Wno-unused-but-set-variable", "-Wno-sign-compare", str(harness)]
-                   + KEM + ["-o", str(state)], check=True)
+                   + KEM + [str(root / "tests/host/mlkem/heap_shim.c"), "-o", str(state)], check=True)
     subprocess.run([str(state)], check=True)
 print("TLS standalone ML-KEM host tests: PASS")

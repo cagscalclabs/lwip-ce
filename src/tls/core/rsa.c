@@ -286,6 +286,29 @@ cleanup:
 }
 
 void powmod_exp_u24(uint16_t size, uint8_t *restrict base, uint24_t exp, const uint8_t *restrict mod);
+
+/* One past the end of powmod's working area (acc and tmp, 2*size bytes,
+ * growing down from here). primitives/rsa.s reads it; it is set only for
+ * the duration of a powmod call. */
+uint8_t *tls_powmod_ws_end;
+
+/* Takes powmod's working area (tls_crypto_ws_acquire); false if it is
+ * unavailable. */
+static bool rsa_powmod_acquire(size_t mod_len)
+{
+    uint8_t *ws = tls_crypto_ws_acquire(2 * mod_len);
+    if (!ws)
+        return false;
+    tls_powmod_ws_end = ws + 2 * mod_len;
+    return true;
+}
+
+/* Wipes and returns powmod's working area. */
+static void rsa_powmod_release(size_t mod_len)
+{
+    tls_crypto_ws_release(tls_powmod_ws_end - 2 * mod_len, 2 * mod_len);
+    tls_powmod_ws_end = NULL;
+}
 #define RSA_PUBLIC_EXP 65537
 // CRYPTO_FN
 bool tls_rsa_encrypt(const uint8_t *inbuf, size_t in_len, uint8_t *outbuf,
@@ -323,6 +346,13 @@ bool tls_rsa_encrypt(const uint8_t *inbuf, size_t in_len, uint8_t *outbuf,
     bool ok = false;
     size_t spos = 0;
 
+    /* Take the working area first, so a heap failure can never leave the
+     * OAEP-encoded plaintext in outbuf. */
+    if (!rsa_powmod_acquire(key->mod_len))
+    {
+        ERROR(LWIP_E031D);
+        return false;
+    }
     while (key->modulus[spos] == 0)
     {
         outbuf[spos++] = 0;
@@ -330,9 +360,9 @@ bool tls_rsa_encrypt(const uint8_t *inbuf, size_t in_len, uint8_t *outbuf,
     if (!tls_rsa_encode_oaep(inbuf, in_len, &outbuf[spos], key->mod_len - spos, NULL, hash_alg))
         goto cleanup;
     powmod_exp_u24((uint16_t)key->mod_len, outbuf, exp, key->modulus);
-    tls_secure_memzero(__tls_scratch_end - 2 * key->mod_len, 2 * key->mod_len);
     ok = true;
 cleanup:
+    rsa_powmod_release(key->mod_len);
     return ok;
 }
 
@@ -386,10 +416,15 @@ bool tls_rsa_decrypt_signature(const uint8_t *signature,
         return false;
     }
 
+    if (!rsa_powmod_acquire(key->mod_len))
+    {
+        ERROR(LWIP_E031E);
+        return false;
+    }
     memcpy(outbuf, signature, key->mod_len);
     RSA_TRACE("decsig: pre-powmod");
     powmod_exp_u24((uint16_t)key->mod_len, outbuf, exp, key->modulus);
-    tls_secure_memzero(__tls_scratch_end - 2 * key->mod_len, 2 * key->mod_len);
+    rsa_powmod_release(key->mod_len);
     ok = true;
     RSA_TRACE("decsig: post-powmod");
     return ok;
@@ -536,7 +571,11 @@ bool tls_rsa_pkcs1_v15_sha256_verify(const uint8_t *sig, size_t sig_len,
         return false;
     }
 
-    em = __rsa_transient;
+    em = tls_scratch_alloc(key->mod_len);
+    if (!em)
+    {
+        return false;
+    }
     if (!tls_rsa_decrypt_signature(sig, sig_len, em, key))
     {
         goto cleanup;
@@ -573,6 +612,6 @@ bool tls_rsa_pkcs1_v15_sha256_verify(const uint8_t *sig, size_t sig_len,
     ok = true;
 
 cleanup:
-    tls_secure_memzero(em, key->mod_len);
+    tls_scratch_free(em, key->mod_len);
     return ok;
 }

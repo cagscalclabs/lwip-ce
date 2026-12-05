@@ -60,15 +60,28 @@ extern bool tls_aes_verify_tag(struct tls_aes_context *ctx, const uint8_t *tag);
 
 /* Fatal TLS connection termination must always leave a traceback entry at the
  * actual decision site.  Do not call altcp_abort() directly for an error path;
- * reserve direct calls for explicitly documented teardown/ownership cleanup. */
+ * reserve direct calls for explicitly documented teardown/ownership cleanup.
+ *
+ * altcp_tls_ce_fatal_abort() keeps altcp_abort()'s contract for the caller
+ * (the TLS pcb is freed and the app's err callback gets ERR_ABRT before it
+ * returns, so callers still return ERR_ABRT), but lets output already queued
+ * on the TCP connection -- normally the fatal alert -- reach the wire first. */
+static void altcp_tls_ce_fatal_abort(struct altcp_pcb *conn);
+static void altcp_tls_ce_detach_and_free(struct altcp_pcb *conn, err_t err);
+static void altcp_tls_ce_remove_callbacks(struct altcp_pcb *inner_conn);
+static err_t altcp_tls_ce_lower_recv_entry(void *arg, struct altcp_pcb *inner, struct pbuf *p, err_t err);
+static err_t altcp_tls_ce_lower_sent_entry(void *arg, struct altcp_pcb *inner, u16_t len);
+static err_t altcp_tls_ce_lower_poll_entry(void *arg, struct altcp_pcb *inner);
+static err_t altcp_tls_ce_lower_connected_entry(void *arg, struct altcp_pcb *inner, err_t err);
+
 #define ALTCP_TLS_CE_ERROR_ABORT(eid, pcb) do { \
     ERROR(eid); \
-    altcp_abort(pcb); \
+    altcp_tls_ce_fatal_abort(pcb); \
 } while (0)
 
 #define ALTCP_TLS_CE_ERROR_ABORT_CODE(eid, pcb, code) do { \
     ERROR_CODE(eid, code); \
-    altcp_abort(pcb); \
+    altcp_tls_ce_fatal_abort(pcb); \
 } while (0)
 
 /* Debug flag for TLS CE layer */
@@ -1941,6 +1954,103 @@ static void altcp_tls_ce_cert_job_arm(void)
 
 #define ALTCP_TLS_CE_KEYSHARE_TICK_MS 10u
 
+/* Crypto-workspace reservation (scratch.h). A handshake reserves the block
+ * before its first crypto call: a client before generating its key shares
+ * (so before the TCP connect), a server before processing the ClientHello.
+ * If the heap cannot supply it, the handshake pauses while the rest of the
+ * stack runs and frees memory, then tries again, up to
+ * ALTCP_TLS_CE_WS_RETRIES more times. Once held, no crypto call of the
+ * handshake can fail for lack of memory. The reservation is dropped when the
+ * handshake completes or the connection is freed. */
+#define ALTCP_TLS_CE_WS_RETRIES 3u
+#define ALTCP_TLS_CE_WS_RETRY_MS 2000u
+#define ALTCP_TLS_CE_WS_TICK_MS 100u
+
+static void altcp_tls_ce_ws_retry_arm(void);
+
+/* 1: the reservation is held. 0: not yet; a retry is scheduled and the
+ * caller pauses the handshake. -1: the last retry failed; the caller fails
+ * the handshake. */
+static int altcp_tls_ce_ws_reserve(altcp_tls_ce_state_t *state)
+{
+    if (state->flags & ALTCP_TLS_CE_FLAGS_WS_HELD)
+        return 1;
+    if ((state->flags & ALTCP_TLS_CE_FLAGS_WS_WAIT) &&
+        (s32_t)(sys_now() - state->ws_retry_at) < 0)
+        return 0;
+    state->flags &= (u16_t)~ALTCP_TLS_CE_FLAGS_WS_WAIT;
+    if (tls_crypto_ws_reserve(tls_crypto_ws_handshake_size()))
+    {
+        state->flags |= ALTCP_TLS_CE_FLAGS_WS_HELD;
+        return 1;
+    }
+    if (state->ws_tries >= ALTCP_TLS_CE_WS_RETRIES)
+    {
+        ERROR_CODE(LWIP_E031F, -ERR_MEM);
+        return -1;
+    }
+    state->ws_tries++;
+    state->ws_retry_at = sys_now() + ALTCP_TLS_CE_WS_RETRY_MS;
+    state->flags |= ALTCP_TLS_CE_FLAGS_WS_WAIT;
+    altcp_tls_ce_ws_retry_arm();
+    return 0;
+}
+
+static void altcp_tls_ce_ws_unreserve(altcp_tls_ce_state_t *state)
+{
+    if (state->flags & ALTCP_TLS_CE_FLAGS_WS_HELD)
+    {
+        tls_crypto_ws_unreserve();
+        state->flags &= (u16_t)~ALTCP_TLS_CE_FLAGS_WS_HELD;
+    }
+}
+
+/* Resumes the first paused handshake whose retry time has come: a client
+ * through its key-share generation, a server through its receive path. */
+static void altcp_tls_ce_ws_retry_dispatch(void)
+{
+    altcp_tls_ce_state_t *state;
+    bool waiting = false;
+
+    for (state = g_tls_state_head; state != NULL; state = state->next)
+    {
+        if (!(state->flags & ALTCP_TLS_CE_FLAGS_WS_WAIT))
+            continue;
+        if ((s32_t)(sys_now() - state->ws_retry_at) < 0)
+        {
+            waiting = true;
+            continue;
+        }
+        if (state->flags & ALTCP_TLS_CE_FLAGS_GENERATING_SHARES)
+        {
+            altcp_tls_ce_keyshare_arm();
+            waiting = true; /* WS_WAIT stays set until the keyshare tick retries */
+            continue;
+        }
+        if (state->conn != NULL && state->conn->state == state)
+        {
+            (void)altcp_tls_ce_lower_recv_process(state->conn, state);
+        }
+        return; /* state may be freed; rescan from the head next tick */
+    }
+    if (!waiting)
+        lwip_dispatch_set_period(LWIP_DISPATCH_TLS_WS_RETRY, 0);
+}
+
+static void altcp_tls_ce_ws_retry_arm(void)
+{
+    static bool attached;
+
+    if (!attached)
+    {
+        lwip_dispatch_attach(LWIP_DISPATCH_TLS_WS_RETRY, altcp_tls_ce_ws_retry_dispatch);
+        attached = true;
+    }
+    lwip_dispatch_set_period(LWIP_DISPATCH_TLS_WS_RETRY,
+                             lwip_dispatch_period_from_ms(ALTCP_TLS_CE_WS_TICK_MS));
+    lwip_dispatch_start();
+}
+
 static err_t altcp_tls_ce_start_lower_connect(altcp_tls_ce_state_t *state)
 {
     struct altcp_pcb *conn = state->conn;
@@ -1953,10 +2063,10 @@ static err_t altcp_tls_ce_start_lower_connect(altcp_tls_ce_state_t *state)
 
     /* Drive a temporarily blocked ClientHello write even if no receive event
      * arrives after TCP connection establishment. */
-    altcp_poll(conn->inner_conn, altcp_tls_ce_lower_poll, 1);
+    altcp_poll(conn->inner_conn, altcp_tls_ce_lower_poll_entry, 1);
     return altcp_connect(conn->inner_conn, &state->pending_connect_addr,
                          state->pending_connect_port,
-                         altcp_tls_ce_lower_connected);
+                         altcp_tls_ce_lower_connected_entry);
 }
 
 /* Gate TCP on X25519 only. Once it is ready, bridge-backed P-256 generation
@@ -1973,6 +2083,30 @@ static void altcp_tls_ce_keyshare_dispatch(void)
         if (!(state->flags & ALTCP_TLS_CE_FLAGS_GENERATING_SHARES))
         {
             continue;
+        }
+        if (!(state->flags & (ALTCP_TLS_CE_FLAGS_WS_HELD | ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE)))
+        {
+            int reserved = altcp_tls_ce_ws_reserve(state);
+
+            if (reserved == 0)
+            {
+                continue; /* paused; the workspace dispatcher re-arms us */
+            }
+            if (reserved < 0)
+            {
+                bool connect_pending =
+                    (state->flags & ALTCP_TLS_CE_FLAGS_CONNECT_PENDING) != 0;
+                struct altcp_pcb *conn = state->conn;
+
+                state->flags &= (u16_t)~(ALTCP_TLS_CE_FLAGS_GENERATING_SHARES |
+                                        ALTCP_TLS_CE_FLAGS_CONNECT_PENDING);
+                state->tls_ctx.keyshare_state = TLS_KEYSHARE_STATE_ERROR;
+                if (connect_pending && conn && conn->connected)
+                {
+                    (void)conn->connected(conn->arg, conn, ERR_MEM);
+                }
+                return;
+            }
         }
         if (state->tls_ctx.keyshare_state == TLS_KEYSHARE_STATE_IDLE &&
             !altcp_tls_ce_begin_keyshares(state))
@@ -2282,6 +2416,21 @@ static err_t altcp_tls_ce_server_process(struct altcp_pcb *conn, altcp_tls_ce_st
         return ERR_OK; /* RNG not ready yet; retried on the next segment or poll */
     }
 
+    if (ctx->state == TLS_STATE_INIT && state->rx != NULL)
+    {
+        int reserved = altcp_tls_ce_ws_reserve(state);
+
+        if (reserved == 0)
+        {
+            return ERR_OK; /* paused; the workspace dispatcher resumes us */
+        }
+        if (reserved < 0)
+        {
+            ALTCP_TLS_CE_ERROR_ABORT_CODE(LWIP_E0320, conn, -ERR_MEM);
+            return ERR_ABRT;
+        }
+    }
+
     while (state->rx != NULL && state->rx->tot_len >= 5 &&
            !(state->flags & ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE))
     {
@@ -2369,6 +2518,7 @@ static err_t altcp_tls_ce_server_process(struct altcp_pcb *conn, altcp_tls_ce_st
                 return ERR_ABRT;
             }
             state->flags |= ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE | ALTCP_TLS_CE_FLAGS_UPPER_CALLED;
+            altcp_tls_ce_ws_unreserve(state);
             ctx->tx_epoch = 2;
             STATE_CHG(conn, LWIP_STATE_TLS_HANDSHAKE_DONE);
             break;
@@ -2883,6 +3033,7 @@ altcp_tls_ce_lower_recv_process(struct altcp_pcb *conn, altcp_tls_ce_state_t *st
 
                     /* Handshake complete */
                     state->flags |= ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE;
+                    altcp_tls_ce_ws_unreserve(state);
                     state->tls_ctx.state = TLS_STATE_HANDSHAKE_COMPLETE;
                     state->tls_ctx.tx_epoch = 2;
                     STATE_CHG(conn, LWIP_STATE_TLS_HANDSHAKE_DONE);
@@ -3346,12 +3497,21 @@ altcp_tls_ce_lower_err(void *arg, err_t err)
     {
         return;
     }
+    altcp_tls_ce_detach_and_free(conn, err);
+}
+
+/* Shared by lower_err (the TCP pcb is already gone) and fatal_abort (the TCP
+ * pcb was handed to the drain callbacks): tell the app, then free the TLS
+ * wrapper and its state without touching conn->inner_conn. */
+static void
+altcp_tls_ce_detach_and_free(struct altcp_pcb *conn, err_t err)
+{
     /* Snapshot before any state mutation so the app callback gets the
      * same arg/fn it registered, regardless of what we do next. */
     altcp_err_fn app_err = conn->err;
     void *app_arg = conn->arg;
 
-    conn->inner_conn = NULL; /* lower freed us before raising err */
+    conn->inner_conn = NULL; /* lower pcb freed, or handed to the drain callbacks */
     conn->err = NULL;
     conn->recv = NULL;
     conn->sent = NULL;
@@ -3363,6 +3523,148 @@ altcp_tls_ce_lower_err(void *arg, err_t err)
         app_err(app_arg, err);
     }
     altcp_free(conn);
+}
+
+/* ========== Fatal abort with output drain ==========
+ *
+ * A fatal error is usually detected while lwIP is inside tcp_input() for this
+ * connection, where tcp_output() returns without sending (tcp_out.c). An
+ * immediate tcp_abort() would then send an RST and discard the fatal alert
+ * tls_send_alert() just queued (RFC 8446 6.2 requires the alert). Instead the
+ * TLS layer is torn down at once, and the bare TCP pcb keeps only what was
+ * already queued: incoming data is discarded, nothing new can be written
+ * (no TLS state remains to write it), and the pcb is aborted as soon as the
+ * queue is acknowledged or the poll bound expires. */
+
+/* Poll interval is in TCP coarse-timer ticks (500 ms): abort after ~2 s. */
+#define ALTCP_TLS_CE_DRAIN_POLL_TICKS 4
+
+/* The inner pcb most recently handed to the drain callbacks, so a lower
+ * callback that unwinds with ERR_ABRT can tell lwIP the truth: the TCP pcb is
+ * still alive (ERR_OK), and lwIP's own tcp_output() on the way out of
+ * tcp_input()/tcp_slowtmr() then sends the queued alert. Compared by address
+ * only; cleared when the drained pcb is freed (drain_err) or reported. */
+static struct altcp_pcb *g_tls_drain_handoff;
+
+static err_t
+altcp_tls_ce_drain_recv(void *arg, struct altcp_pcb *inner, struct pbuf *p, err_t err)
+{
+    LWIP_UNUSED_ARG(arg);
+    LWIP_UNUSED_ARG(err);
+    if (p != NULL)
+    {
+        altcp_recved(inner, p->tot_len);
+        pbuf_free(p);
+    }
+    return ERR_OK;
+}
+
+static err_t
+altcp_tls_ce_drain_sent(void *arg, struct altcp_pcb *inner, u16_t len)
+{
+    LWIP_UNUSED_ARG(arg);
+    LWIP_UNUSED_ARG(len);
+    if (altcp_sndqueuelen(inner) == 0)
+    {
+        /* ERROR_AUDIT: fatal TLS error was logged before entering drain mode. */
+        altcp_abort(inner);   /* everything queued was acknowledged */
+        /* ERROR_AUDIT: propagate the abort performed by the drain callback. */
+        return ERR_ABRT;
+    }
+    return ERR_OK;
+}
+
+static err_t
+altcp_tls_ce_drain_poll(void *arg, struct altcp_pcb *inner)
+{
+    LWIP_UNUSED_ARG(arg);
+    /* ERROR_AUDIT: fatal TLS error was logged before entering drain mode. */
+    altcp_abort(inner);       /* drain bound reached */
+    /* ERROR_AUDIT: propagate the abort performed by the drain callback. */
+    return ERR_ABRT;
+}
+
+static void
+altcp_tls_ce_drain_err(void *arg, err_t err)
+{
+    /* The drained pcb is gone (peer RST, timeout, or our abort above). */
+    LWIP_UNUSED_ARG(err);
+    if (g_tls_drain_handoff == (struct altcp_pcb *)arg)
+    {
+        g_tls_drain_handoff = NULL;
+    }
+}
+
+static void
+altcp_tls_ce_fatal_abort(struct altcp_pcb *conn)
+{
+    struct altcp_pcb *inner;
+
+    if (conn == NULL)
+    {
+        return;
+    }
+    inner = conn->inner_conn;
+    /* A bare TCP pcb (no TLS wrapper), or nothing queued: plain abort. */
+    if (inner == NULL || conn->state == NULL || inner->state == NULL ||
+        altcp_sndqueuelen(inner) == 0)
+    {
+        /* ERROR_AUDIT: caller logged the fatal TLS error before this cleanup. */
+        altcp_abort(conn);
+        return;
+    }
+
+    altcp_tls_ce_remove_callbacks(inner);
+    altcp_arg(inner, inner);
+    altcp_recv(inner, altcp_tls_ce_drain_recv);
+    altcp_sent(inner, altcp_tls_ce_drain_sent);
+    altcp_err(inner, altcp_tls_ce_drain_err);
+    altcp_poll(inner, altcp_tls_ce_drain_poll, ALTCP_TLS_CE_DRAIN_POLL_TICKS);
+    g_tls_drain_handoff = inner;
+
+    conn->inner_conn = NULL;
+    altcp_tls_ce_detach_and_free(conn, ERR_ABRT);
+
+    /* Sends now when called outside tcp_input() (app call, dispatcher job);
+     * inside it this is a no-op and tcp_input() sends on its way out. */
+    (void)altcp_output(inner);
+}
+
+/* Lower callbacks as registered with the TCP pcb. A fatal error inside them
+ * unwinds with ERR_ABRT; if the pcb was handed to the drain callbacks rather
+ * than aborted, report ERR_OK so lwIP keeps using (and flushing) it. */
+static err_t
+altcp_tls_ce_abrt_result(struct altcp_pcb *inner, err_t result)
+{
+    if (result == ERR_ABRT && inner != NULL && g_tls_drain_handoff == inner)
+    {
+        return ERR_OK;
+    }
+    return result;
+}
+
+static err_t
+altcp_tls_ce_lower_recv_entry(void *arg, struct altcp_pcb *inner, struct pbuf *p, err_t err)
+{
+    return altcp_tls_ce_abrt_result(inner, altcp_tls_ce_lower_recv(arg, inner, p, err));
+}
+
+static err_t
+altcp_tls_ce_lower_sent_entry(void *arg, struct altcp_pcb *inner, u16_t len)
+{
+    return altcp_tls_ce_abrt_result(inner, altcp_tls_ce_lower_sent(arg, inner, len));
+}
+
+static err_t
+altcp_tls_ce_lower_poll_entry(void *arg, struct altcp_pcb *inner)
+{
+    return altcp_tls_ce_abrt_result(inner, altcp_tls_ce_lower_poll(arg, inner));
+}
+
+static err_t
+altcp_tls_ce_lower_connected_entry(void *arg, struct altcp_pcb *inner, err_t err)
+{
+    return altcp_tls_ce_abrt_result(inner, altcp_tls_ce_lower_connected(arg, inner, err));
 }
 
 /* ========== Setup Functions ========== */
@@ -3386,8 +3688,8 @@ static void
 altcp_tls_ce_setup_callbacks(struct altcp_pcb *conn, struct altcp_pcb *inner_conn)
 {
     altcp_arg(inner_conn, conn);
-    altcp_recv(inner_conn, altcp_tls_ce_lower_recv);
-    altcp_sent(inner_conn, altcp_tls_ce_lower_sent);
+    altcp_recv(inner_conn, altcp_tls_ce_lower_recv_entry);
+    altcp_sent(inner_conn, altcp_tls_ce_lower_sent_entry);
     altcp_err(inner_conn, altcp_tls_ce_lower_err);
 }
 
@@ -3536,7 +3838,7 @@ altcp_tls_ce_set_poll(struct altcp_pcb *conn, u8_t interval)
 {
     if (conn != NULL)
     {
-        altcp_poll(conn->inner_conn, altcp_tls_ce_lower_poll, interval);
+        altcp_poll(conn->inner_conn, altcp_tls_ce_lower_poll_entry, interval);
     }
 }
 
@@ -3842,6 +4144,7 @@ altcp_tls_ce_dealloc(struct altcp_pcb *conn)
         {
             altcp_tls_ocsp_cancel(state);
             tls_handshake_cleanup(&state->tls_ctx);
+            altcp_tls_ce_ws_unreserve(state);
             state->flags = 0;
 
             if (state->rx)

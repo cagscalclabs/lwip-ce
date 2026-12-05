@@ -57,7 +57,8 @@ with tempfile.TemporaryDirectory() as tmp:
     prim = Path(tmp) / "prim"
     subprocess.run(CFLAGS + ["-DTLS_HYBRID_TEST", str(here / "prim.c"), str(here / "shims.c"),
                              str(src / "tls/core/hkdf.c"), str(src / "tls/core/hmac.c"),
-                             str(src / "tls/core/hash.c"), "-o", str(prim)] + COMMON, check=True)
+                             str(src / "tls/core/hash.c"), str(root / "tests/host/mlkem/heap_shim.c"),
+                             "-o", str(prim)] + COMMON, check=True)
     subprocess.run([str(prim)] + expect, check=True)
 
     # ---- state machine harness
@@ -98,6 +99,7 @@ with tempfile.TemporaryDirectory() as tmp:
     inc = ["-Duint24_t=uint32_t", f"-I{tmp}", f"-I{src / 'tls/includes'}", f"-I{src / 'tls/core'}", f"-I{root / 'tests/host/tls_signatures'}"]
     state_flags = [f for f in CFLAGS if not f.startswith("-I")]
     subprocess.run(state_flags + inc + ["-Wno-unused-parameter", "-Wno-unused-variable", "-Wno-unused-but-set-variable",
-                                   "-Wno-sign-compare", str(harness)] + COMMON + ["-o", str(state)], check=True)
+                                   "-Wno-sign-compare", str(harness)] + COMMON
+                   + [str(root / "tests/host/mlkem/heap_shim.c"), "-o", str(state)], check=True)
     subprocess.run([str(state)], check=True)
 print("TLS hybrid host tests: PASS")

@@ -150,3 +150,9 @@ scripts/test_prepare_patched_rom.py
 
 # rfc references
 docs/rfc
+
+tests/profiling/tls_adversary/*
+!tests/profiling/tls_adversary/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md
+
+# Keccak code generator (local tool; keccak.s is committed output)
+tools/build/scripts/gen_keccak.py

@@ -126,8 +126,11 @@ SECTIONS
     /* General TLS scratch overlay. Each primitive owns a distinct input
      * section, so the linker—not matching hand-written aliases—enforces that
      * their mutually exclusive working sets occupy the same BSS address.
-     * Keep the largest member first for a clear map and stable base symbols.
-     * X25519 retains its low-byte addressing alignment inside its member. */
+     * Only small, hot state lives here: P-256/P-384 keep their routine state
+     * and multiply buffers in it and take their large point/scalar arrays
+     * from the heap per call (ecc_ws.c); ML-KEM, ML-DSA and RSA/HKDF use
+     * per-call heap buffers only. X25519 retains its low-byte addressing
+     * alignment inside its member, which makes it the largest. */
     OVERLAY : NOCROSSREFS
     {
         .crypto_scratch.p384
@@ -140,28 +143,12 @@ SECTIONS
             KEEP(*(.crypto_scratch.p256))
             KEEP(*(.crypto_scratch.p256.*))
         }
-        .crypto_scratch.rsa
-        {
-            __rsa_scratch_start = .;
-            KEEP(*(.crypto_scratch.rsa))
-            KEEP(*(.crypto_scratch.rsa.*))
-            /* Maximum RSA-4096 powmod working set plus transient output. */
-            . = __rsa_scratch_start + 1647;
-            __rsa_scratch_end = .;
-        }
         .crypto_scratch.x25519
         {
             . = ALIGN(0x100) + 0xC0;
             KEEP(*(.crypto_scratch.x25519))
             KEEP(*(.crypto_scratch.x25519.*))
             _x25519_data_end = .;
-        }
-        .crypto_scratch.mlkem
-        {
-            /* ML-KEM-512 workspace (mlkem.c). Like the members above it is
-             * transient: wiped before every public ML-KEM entry returns. */
-            KEEP(*(.crypto_scratch.mlkem))
-            KEEP(*(.crypto_scratch.mlkem.*))
         }
     } >bss
 
@@ -182,34 +169,10 @@ SECTIONS
     PROVIDE(____data_lma = ___data_lma);
     PROVIDE(____data_len = ___data_len);
 
-    /* Canonical RSA/HKDF aliases point at their explicit overlay member. */
-    PROVIDE(__tls_scratch_start  = __rsa_scratch_start);
-    PROVIDE(__tls_scratch_end    = __rsa_scratch_end);
-    PROVIDE(___tls_scratch_start = __rsa_scratch_start);
-    PROVIDE(___tls_scratch_end   = __rsa_scratch_end);
-    PROVIDE(__tls_scratch        = __rsa_scratch_start);
-    PROVIDE(___tls_scratch       = __rsa_scratch_start);
-    /* RSA result/transient buffer: bottom 512 bytes of shared scratch.
-     * powmod Lacc/Ltmp occupy the top 2*mod_len bytes and never reach here. */
-    PROVIDE(__rsa_transient      = __rsa_scratch_start);
-    PROVIDE(___rsa_transient     = __rsa_scratch_start);
-
     ASSERT(ADDR(.crypto_scratch.p384) == ADDR(.crypto_scratch.p256),
            "Error: P-384 and P-256 scratch are not overlaid")
-    ASSERT(ADDR(.crypto_scratch.p384) == ADDR(.crypto_scratch.rsa),
-           "Error: P-384 and RSA scratch are not overlaid")
     ASSERT(ADDR(.crypto_scratch.p384) == ADDR(.crypto_scratch.x25519),
            "Error: P-384 and X25519 scratch are not overlaid")
-    ASSERT(SIZEOF(.crypto_scratch.p384) >= SIZEOF(.crypto_scratch.p256),
-           "Error: largest crypto scratch overlay member must be first")
-    ASSERT(SIZEOF(.crypto_scratch.p384) >= SIZEOF(.crypto_scratch.rsa),
-           "Error: largest crypto scratch overlay member must be first")
-    ASSERT(SIZEOF(.crypto_scratch.p384) >= SIZEOF(.crypto_scratch.x25519),
-           "Error: largest crypto scratch overlay member must be first")
-    ASSERT(ADDR(.crypto_scratch.p384) == ADDR(.crypto_scratch.mlkem),
-           "Error: P-384 and ML-KEM scratch are not overlaid")
-    ASSERT(SIZEOF(.crypto_scratch.p384) >= SIZEOF(.crypto_scratch.mlkem),
-           "Error: largest crypto scratch overlay member must be first")
 
     ASSERT(. <= BSSHEAP_HIGH, "Error: BSS exceed BSSHEAP_HIGH limit")
 
@@ -324,6 +287,26 @@ SECTIONS
             KEEP(*(.keccak.reloc.*))
             _keccak_reloc_run_end = .;
         }
+        .keccak.tx.reloc
+        {
+            /* Keccak state <-> slice transposes, copied before round 1 and
+             * after round 24 (followed by their scratch tail). */
+            _keccak_tx_run_start = .;
+            _keccak_tx_load_start = . + (LOADADDR(.keccak.tx.reloc) - ADDR(.keccak.tx.reloc));
+            KEEP(*(.keccak.tx.reloc))
+            KEEP(*(.keccak.tx.reloc.*))
+            _keccak_tx_run_end = .;
+        }
+        .keccak.slow.reloc
+        {
+            /* Compact in-place Keccak-f[1600], used only when the heap
+             * cannot supply the fast path's slice buffers. */
+            _keccak_slow_run_start = .;
+            _keccak_slow_load_start = . + (LOADADDR(.keccak.slow.reloc) - ADDR(.keccak.slow.reloc));
+            KEEP(*(.keccak.slow.reloc))
+            KEEP(*(.keccak.slow.reloc.*))
+            _keccak_slow_run_end = .;
+        }
         .mlkem.reloc
         {
             /* ML-KEM NTT / inverse NTT / base-case multiply kernels (copied
@@ -333,6 +316,16 @@ SECTIONS
             KEEP(*(.mlkem.reloc))
             KEEP(*(.mlkem.reloc.*))
             _mlkem_reloc_run_end = .;
+        }
+        .mldsa.reloc
+        {
+            /* ML-DSA NTT / inverse NTT / pointwise Montgomery kernels
+             * (copied per call) followed by their scratch tail. */
+            _mldsa_reloc_run_start = .;
+            _mldsa_reloc_load_start = . + (LOADADDR(.mldsa.reloc) - ADDR(.mldsa.reloc));
+            KEEP(*(.mldsa.reloc))
+            KEEP(*(.mldsa.reloc.*))
+            _mldsa_reloc_run_end = .;
         }
         .saferam.rng
         {
@@ -361,7 +354,10 @@ SECTIONS
      * LOADADDR. See the comment there. */
     _x25519_reloc_len        = SIZEOF(.x25519.reloc);
     ASSERT(SIZEOF(.mlkem.reloc) <= 0x400, "Error: ML-KEM overlay exceeds the 1 KiB cursorImage window")
-    ASSERT(SIZEOF(.keccak.reloc) <= 0x400, "Error: Keccak overlay exceeds the 1 KiB cursorImage window")
+    ASSERT(SIZEOF(.keccak.reloc) <= 1020, "Error: Keccak overlay exceeds the 1020-byte fastMem window")
+    ASSERT(SIZEOF(.keccak.tx.reloc) <= 1020, "Error: Keccak transpose overlay exceeds the 1020-byte fastMem window")
+    ASSERT(SIZEOF(.keccak.slow.reloc) <= 1020, "Error: Keccak fallback overlay exceeds the 1020-byte fastMem window")
+    ASSERT(SIZEOF(.mldsa.reloc) <= 0x400, "Error: ML-DSA overlay exceeds the 1 KiB cursorImage window")
 
     /* Back-compat aliases for the P-256 MAC-block copy loop in p256.s. */
     _p256_mul_reloc_len      = SIZEOF(.p256.mul.reloc);

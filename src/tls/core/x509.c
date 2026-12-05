@@ -2516,13 +2516,13 @@ tls_key_op_result_t tls_x509_signature_verify_digest(const uint8_t digest[32],
                 return TLS_KEY_OP_INVALID;
             }
             {
-                uint8_t *em = __rsa_transient;
-                if (tls_rsa_decrypt_signature(sig, sig_len, em, &key->rsa))
+                uint8_t *em = tls_scratch_alloc(key->rsa.mod_len);
+                if (em && tls_rsa_decrypt_signature(sig, sig_len, em, &key->rsa))
                 {
                     ok = tls_rsa_pss_verify(em, key->rsa.mod_len, digest,
                                             TLS_SHA256_DIGEST_LEN, TLS_HASH_SHA256);
                 }
-                tls_secure_memzero(em, key->rsa.mod_len);
+                tls_scratch_free(em, key->rsa.mod_len);
             }
             break;
 

@@ -12,7 +12,7 @@ NAME = LWDAST
 DESCRIPTION = "lwIP DAST harness"
 COMPRESSED = NO
 ARCHIVED = YES
-BSSHEAP_LOW = 0xD072C6
+BSSHEAP_LOW = 0xD06AC6
 
 # -I$(RELEASE_ROOT)   <lwip.h> + lwip/core/*, links libload lwip.lib
 # -I$(TESTS_ROOT)     common/lwip_example.h (shared test UI helpers)

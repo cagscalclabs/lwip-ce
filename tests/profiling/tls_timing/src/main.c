@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/power.h>
 #include <time.h>
+#include <sys/timers.h>
 
 #include <lwip/cryptography/aes.h>
 #include <lwip/cryptography/bytes.h>
@@ -15,6 +16,7 @@
 #include <lwip/cryptography/p256.h>
 #include <lwip/cryptography/p384.h>
 #include <lwip/cryptography/mlkem.h>
+#include <lwip/cryptography/mldsa.h>
 #include "../../../../src/tls/includes/hybrid.h" /* not in the public headers */
 #include <lwip/cryptography/sha3.h>
 #include <lwip/cryptography/random.h>
@@ -410,13 +412,51 @@ static void fill_pattern(uint8_t *buf, size_t len, uint8_t input_class)
     }
 }
 
+/* Two meters. The default is clock() (32768 Hz, ~1465 CPU cycles per tick at
+ * 48 MHz), which the original rows and their captured profiles use. The
+ * "-CYC" rows count CPU cycles on general-purpose timer 3, which nothing else
+ * here uses (timer 1 is clock()/sys_now, timer 2 belongs to usbdrvce once
+ * the network is up), with no interrupt. Every timed case calls meter_now()
+ * exactly twice: in cycle mode the first call zeroes and starts the timer and
+ * returns 0, the second stops it and returns the count, so the counter is
+ * only ever read while stopped (timers.h: no timer_Get on a running
+ * CPU-clocked timer). run_primitive() disables interrupts around each
+ * cycle-metered call, so OS interrupts add no noise and an emulator run is
+ * cycle-exact. */
+#define CYCLE_TIMER 3
+static bool g_meter_cycles;
+static bool g_cycle_timer_running;
+
+static void cycle_timer_reset(void)
+{
+    timer_Disable(CYCLE_TIMER);
+    g_cycle_timer_running = false;
+}
+
+static uint32_t meter_now(void)
+{
+    if (!g_meter_cycles)
+        return (uint32_t)clock();
+    if (!g_cycle_timer_running)
+    {
+        g_cycle_timer_running = true;
+        timer_Disable(CYCLE_TIMER);
+        timer_Set(CYCLE_TIMER, 0);
+        timer_Enable(CYCLE_TIMER, TIMER_CPU, TIMER_NOINT, TIMER_UP);
+        return 0;
+    }
+    timer_Disable(CYCLE_TIMER);
+    g_cycle_timer_running = false;
+    return *TIMER_COUNT_ADDR(CYCLE_TIMER);
+}
+
 static uint32_t time_bytes_compare_case(uint8_t input_class)
 {
     uint8_t a[64];
     uint8_t b[64];
     bool eq;
     uint8_t mismatch_idx;
-    clock_t start;
+    uint32_t start;
 
     fill_pattern(a, sizeof(a), TIMING_CLASS_EDGE);
     memcpy(b, a, sizeof(a));
@@ -439,10 +479,10 @@ static uint32_t time_bytes_compare_case(uint8_t input_class)
         break;
     }
 
-    start = clock();
+    start = meter_now();
     eq = tls_bytes_compare(a, b, sizeof(a));
     timing_sink ^= (uint8_t)eq;
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_aes_gcm_encrypt_case(uint8_t input_class)
@@ -460,11 +500,11 @@ static uint32_t time_aes_gcm_encrypt_case(uint8_t input_class)
     uint8_t tag[TLS_AES_AUTH_TAG_SIZE];
     struct tls_aes_context ctx;
     bool ok;
-    clock_t start;
+    uint32_t start;
 
     fill_pattern(pt, sizeof(pt), input_class);
 
-    start = clock();
+    start = meter_now();
     ok = tls_aes_init(&ctx, TLS_AES_GCM, key, sizeof(key), iv, sizeof(iv));
     ok = ok && tls_aes_update_aad(&ctx, aad, sizeof(aad));
     ok = ok && tls_aes_encrypt(&ctx, pt, sizeof(pt), ct);
@@ -472,11 +512,11 @@ static uint32_t time_aes_gcm_encrypt_case(uint8_t input_class)
     if (!ok)
     {
         timing_sink ^= 0xA5;
-        return (uint32_t)(clock() - start);
+        return (uint32_t)(meter_now() - start);
     }
 
     timing_sink ^= ct[0] ^ tag[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_aes_gcm_decrypt_verify_case(uint8_t input_class)
@@ -496,7 +536,7 @@ static uint32_t time_aes_gcm_decrypt_verify_case(uint8_t input_class)
     struct tls_aes_context enc;
     struct tls_aes_context dec;
     bool ok;
-    clock_t start;
+    uint32_t start;
 
     fill_pattern(pt, sizeof(pt), input_class);
 
@@ -510,7 +550,7 @@ static uint32_t time_aes_gcm_decrypt_verify_case(uint8_t input_class)
         return 0;
     }
 
-    start = clock();
+    start = meter_now();
     ok = tls_aes_init(&dec, TLS_AES_GCM, key, sizeof(key), iv, sizeof(iv));
     ok = ok && tls_aes_verify(&dec, aad, sizeof(aad), ct, sizeof(ct), tag);
     if (ok)
@@ -518,11 +558,11 @@ static uint32_t time_aes_gcm_decrypt_verify_case(uint8_t input_class)
     if (!ok)
     {
         timing_sink ^= 0xA7;
-        return (uint32_t)(clock() - start);
+        return (uint32_t)(meter_now() - start);
     }
 
     timing_sink ^= recovered[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_aes_cbc_encrypt_case(uint8_t input_class)
@@ -537,21 +577,21 @@ static uint32_t time_aes_cbc_encrypt_case(uint8_t input_class)
     uint8_t ct[64];
     struct tls_aes_context ctx;
     bool ok;
-    clock_t start;
+    uint32_t start;
 
     fill_pattern(pt, sizeof(pt), input_class);
 
-    start = clock();
+    start = meter_now();
     ok = tls_aes_init(&ctx, TLS_AES_CBC, key, sizeof(key), iv, sizeof(iv));
     ok = ok && tls_aes_encrypt(&ctx, pt, sizeof(pt), ct);
     if (!ok)
     {
         timing_sink ^= 0xA8;
-        return (uint32_t)(clock() - start);
+        return (uint32_t)(meter_now() - start);
     }
 
     timing_sink ^= ct[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_aes_cbc_decrypt_case(uint8_t input_class)
@@ -568,7 +608,7 @@ static uint32_t time_aes_cbc_decrypt_case(uint8_t input_class)
     struct tls_aes_context enc;
     struct tls_aes_context dec;
     bool ok;
-    clock_t start;
+    uint32_t start;
 
     fill_pattern(pt, sizeof(pt), input_class);
 
@@ -580,17 +620,17 @@ static uint32_t time_aes_cbc_decrypt_case(uint8_t input_class)
         return 0;
     }
 
-    start = clock();
+    start = meter_now();
     ok = tls_aes_init(&dec, TLS_AES_CBC, key, sizeof(key), iv, sizeof(iv));
     ok = ok && tls_aes_decrypt(&dec, ct, sizeof(ct), recovered);
     if (!ok)
     {
         timing_sink ^= 0xAA;
-        return (uint32_t)(clock() - start);
+        return (uint32_t)(meter_now() - start);
     }
 
     timing_sink ^= recovered[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_aes_ccm_encrypt_case(uint8_t input_class)
@@ -609,11 +649,11 @@ static uint32_t time_aes_ccm_encrypt_case(uint8_t input_class)
     uint8_t tag[TLS_AES_AUTH_TAG_SIZE];
     struct tls_aes_context ctx;
     bool ok;
-    clock_t start;
+    uint32_t start;
 
     fill_pattern(pt, sizeof(pt), input_class);
 
-    start = clock();
+    start = meter_now();
     ok = tls_aes_ccm_init(&ctx, key, sizeof(key), nonce, sizeof(nonce),
                           TLS_AES_AUTH_TAG_SIZE, sizeof(pt), sizeof(aad));
     ok = ok && tls_aes_update_aad(&ctx, aad, sizeof(aad));
@@ -623,11 +663,11 @@ static uint32_t time_aes_ccm_encrypt_case(uint8_t input_class)
     if (!ok)
     {
         timing_sink ^= 0xAC;
-        return (uint32_t)(clock() - start);
+        return (uint32_t)(meter_now() - start);
     }
 
     timing_sink ^= ct[0] ^ tag[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_aes_ccm_decrypt_case(uint8_t input_class)
@@ -647,7 +687,7 @@ static uint32_t time_aes_ccm_decrypt_case(uint8_t input_class)
     uint8_t tag[TLS_AES_AUTH_TAG_SIZE];
     struct tls_aes_context ctx;
     bool ok;
-    clock_t start;
+    uint32_t start;
 
     fill_pattern(pt, sizeof(pt), input_class);
 
@@ -663,7 +703,7 @@ static uint32_t time_aes_ccm_decrypt_case(uint8_t input_class)
         return 0;
     }
 
-    start = clock();
+    start = meter_now();
     ok = tls_aes_ccm_init(&ctx, key, sizeof(key), nonce, sizeof(nonce),
                           TLS_AES_AUTH_TAG_SIZE, sizeof(ct), sizeof(aad));
     ok = ok && tls_aes_verify(&ctx, aad, sizeof(aad), ct, sizeof(ct), tag);
@@ -672,11 +712,142 @@ static uint32_t time_aes_ccm_decrypt_case(uint8_t input_class)
     if (!ok)
     {
         timing_sink ^= 0xAE;
-        return (uint32_t)(clock() - start);
+        return (uint32_t)(meter_now() - start);
     }
 
     timing_sink ^= recovered[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
+}
+
+/* --- Tag-verification timing (cycle-metered rows) -------------------------
+ * A rejected record's validity is public (the peer sees the alert), so every
+ * class here is an INVALID tag and only the position of the first mismatch
+ * differs: byte 0 (best, the baseline), byte 15 (worst), a random byte
+ * (random), every byte (edge). An early-exit compare is fastest for byte 0
+ * and slowest for byte 15; a constant-time one cannot tell them apart. */
+static void corrupt_tag(uint8_t tag[16], uint8_t input_class)
+{
+    switch (input_class)
+    {
+    case TIMING_CLASS_BEST:
+        tag[0] ^= 0x01;
+        break;
+    case TIMING_CLASS_WORST:
+        tag[15] ^= 0x01;
+        break;
+    case TIMING_CLASS_RANDOM:
+        tag[prng_next() % 16u] ^= 0x01;
+        break;
+    default:
+        for (uint8_t i = 0; i < 16u; i++)
+            tag[i] ^= 0xFF;
+        break;
+    }
+}
+
+static const uint8_t tag_reference[16] = {
+    0x3A, 0x91, 0x5C, 0xE7, 0x08, 0x6D, 0xB2, 0x44,
+    0xF1, 0x1E, 0x83, 0x29, 0xC6, 0x7B, 0x50, 0x9F};
+
+/* 16-byte tls_bytes_compare, the routine tls_aes_verify uses for the tag. */
+static uint32_t time_tag16_compare_case(uint8_t input_class)
+{
+    uint8_t b[16];
+    uint32_t start;
+    bool eq;
+
+    memcpy(b, tag_reference, sizeof(b));
+    corrupt_tag(b, input_class);
+    start = meter_now();
+    eq = tls_bytes_compare(tag_reference, b, sizeof(b));
+    start = meter_now() - start;
+    timing_sink ^= (uint8_t)eq;
+    return start;
+}
+
+/* POSITIVE CONTROL, test program only (never in the library): a deliberately
+ * leaky early-exit compare. The harness must flag this row; if it does not,
+ * its passes on the real rows say nothing. The volatile accesses keep the
+ * compiler from rewriting the loop. */
+static bool __attribute__((noinline)) leaky_compare(const volatile uint8_t *a,
+                                                    const volatile uint8_t *b, size_t len)
+{
+    for (size_t i = 0; i < len; i++)
+    {
+        if (a[i] != b[i])
+            return false;
+    }
+    return true;
+}
+
+static uint32_t time_leaky16_compare_case(uint8_t input_class)
+{
+    uint8_t b[16];
+    uint32_t start;
+    bool eq;
+
+    memcpy(b, tag_reference, sizeof(b));
+    corrupt_tag(b, input_class);
+    start = meter_now();
+    eq = leaky_compare(tag_reference, b, sizeof(b));
+    start = meter_now() - start;
+    timing_sink ^= (uint8_t)eq;
+    return start;
+}
+
+static const uint8_t tagv_key[16] = {
+    0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67,
+    0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F};
+static const uint8_t tagv_nonce[12] = {
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B};
+static const uint8_t tagv_aad[5] = {0x17, 0x03, 0x03, 0x00, 0x17};
+/* A TLS 1.3 "probe\n" response: 6 bytes of text + inner content type. */
+static const uint8_t tagv_pt[7] = {'e', 'b', 'o', 'r', 'p', '\n', 0x17};
+
+/* Full AEAD verification of a 7-byte record with an invalid tag. Context
+ * setup and the reference encryption run outside the timed window. */
+static uint32_t time_tag_verify_case(uint8_t mode, uint8_t input_class)
+{
+    struct tls_aes_context ctx;
+    uint8_t ct[sizeof(tagv_pt)];
+    uint8_t tag[TLS_AES_AUTH_TAG_SIZE];
+    uint32_t start;
+    bool ok;
+
+#define TAGV_INIT(c) ((mode == TLS_AES_GCM) \
+        ? tls_aes_init((c), TLS_AES_GCM, tagv_key, sizeof(tagv_key), tagv_nonce, sizeof(tagv_nonce)) \
+        : tls_aes_ccm_init((c), tagv_key, sizeof(tagv_key), tagv_nonce, sizeof(tagv_nonce), \
+                           TLS_AES_AUTH_TAG_SIZE, sizeof(tagv_pt), sizeof(tagv_aad)))
+    ok = TAGV_INIT(&ctx);
+    ok = ok && tls_aes_update_aad(&ctx, tagv_aad, sizeof(tagv_aad));
+    ok = ok && tls_aes_encrypt(&ctx, tagv_pt, sizeof(tagv_pt), ct);
+    ok = ok && tls_aes_digest(&ctx, tag);
+    tls_aes_destroy_ctx(&ctx);
+    ok = ok && TAGV_INIT(&ctx);
+#undef TAGV_INIT
+    if (!ok)
+    {
+        timing_sink ^= 0xB1;
+        return 0;
+    }
+    corrupt_tag(tag, input_class);
+
+    start = meter_now();
+    ok = tls_aes_verify(&ctx, tagv_aad, sizeof(tagv_aad), ct, sizeof(ct), tag);
+    start = meter_now() - start;
+    tls_aes_destroy_ctx(&ctx);
+    timing_sink ^= (uint8_t)ok;   /* always false: every class is invalid */
+    return start;
+}
+
+static uint32_t time_gcm_tag_verify_case(uint8_t input_class)
+{
+    return time_tag_verify_case(TLS_AES_GCM, input_class);
+}
+
+static uint32_t time_ccm_tag_verify_case(uint8_t input_class)
+{
+    return time_tag_verify_case(TLS_AES_CCM, input_class);
 }
 
 static uint32_t time_x25519_case(uint8_t input_class)
@@ -1163,6 +1334,65 @@ static uint32_t time_hybrid_finish(uint8_t input_class)
     return (uint32_t)(clock() - start);
 }
 
+/* --- Post-quantum: ML-DSA-44 signing (FIPS 204, hedged) ---
+ * Signing repeats a rejection loop until a candidate passes the bounds
+ * checks, with fresh randomness each call, so the iteration count, and with
+ * it the total time, varies from run to run by design. FIPS 204 allows this:
+ * the count depends only on rejected candidates, which are never output. The
+ * MAD baseline absorbs that spread, so this row checks that the key and the
+ * message do not shift the distribution:
+ *   best   key A (seed 00..00), fixed 32-byte message
+ *   worst  key B (seed FF..FF), the same message
+ *   random key A, random message bytes
+ *   edge   key A, the fixed message with its last byte flipped
+ * Verification takes only public inputs and is not timed here.
+ *
+ * Opt-in (build with -DTLS_TIMING_MLDSA): one signature takes minutes on the
+ * calculator, so the 136 signatures of a full sweep take many hours. */
+#ifdef TLS_TIMING_MLDSA
+static uint8_t dsa_sk_a[TLS_MLDSA44_SK_LEN], dsa_sk_b[TLS_MLDSA44_SK_LEN];
+static uint8_t dsa_sig[TLS_MLDSA44_SIG_LEN], dsa_msg[32];
+static bool dsa_ready;
+
+static bool dsa_setup(void)
+{
+    static uint8_t pk[TLS_MLDSA44_PK_LEN];
+    uint8_t seed[TLS_MLDSA44_SEED_LEN];
+    bool ok;
+
+    memset(seed, 0x00, sizeof(seed));
+    ok = tls_mldsa44_keygen_internal(pk, dsa_sk_a, seed);
+    memset(seed, 0xFF, sizeof(seed));
+    ok = ok && tls_mldsa44_keygen_internal(pk, dsa_sk_b, seed);
+    return ok;
+}
+
+static uint32_t time_mldsa44_sign(uint8_t input_class)
+{
+    static const uint8_t ctx[] = "timing";
+    const uint8_t *sk = dsa_sk_a;
+    clock_t start;
+    bool ok;
+
+    fill_pattern(dsa_msg, sizeof(dsa_msg), TIMING_CLASS_BEST);
+    switch (input_class)
+    {
+    case TIMING_CLASS_WORST:  sk = dsa_sk_b; break;
+    case TIMING_CLASS_RANDOM: fill_pattern(dsa_msg, sizeof(dsa_msg), TIMING_CLASS_RANDOM); break;
+    case TIMING_CLASS_EDGE:   dsa_msg[sizeof(dsa_msg) - 1] ^= 0x01; break;
+    default:                  break;
+    }
+
+    start = clock();
+    ok = tls_mldsa44_sign(dsa_sig, sk, TLS_MLDSA44_SK_LEN, dsa_msg, sizeof(dsa_msg),
+                          ctx, sizeof(ctx) - 1u);
+    timing_sink ^= (uint8_t)ok ^ dsa_sig[0];
+    if (!ok)
+        dsa_ready = false;
+    return (uint32_t)(clock() - start);
+}
+#endif /* TLS_TIMING_MLDSA */
+
 /* SHA3-256 over two rate blocks (272 bytes) of class-patterned data. */
 static uint32_t time_sha3_256_case(uint8_t input_class)
 {
@@ -1178,6 +1408,19 @@ static uint32_t time_sha3_256_case(uint8_t input_class)
     return (uint32_t)(clock() - start);
 }
 
+static uint32_t call_metered(uint32_t (*fn)(uint8_t), uint8_t class_id)
+{
+    uint32_t t;
+    if (!g_meter_cycles)
+        return fn(class_id);
+    __asm__ volatile("di");
+    cycle_timer_reset();
+    t = fn(class_id);
+    cycle_timer_reset();
+    __asm__ volatile("ei");
+    return t;
+}
+
 static void run_primitive(const char *name, uint32_t (*fn)(uint8_t), uint16_t reps,
                           struct primitive_result *out)
 {
@@ -1191,8 +1434,8 @@ static void run_primitive(const char *name, uint32_t (*fn)(uint8_t), uint16_t re
 
     for (class_id = 0; class_id < TIMING_CLASS_COUNT; class_id++)
     {
-        (void)fn((uint8_t)class_id);
-        (void)fn((uint8_t)class_id);
+        (void)call_metered(fn, (uint8_t)class_id);
+        (void)call_metered(fn, (uint8_t)class_id);
     }
     show_progress(name, 0, total_steps);
     timing_logf("primitive=%s,reps=%u,samples=%u\n", name, (unsigned int)reps, (unsigned int)TIMING_SAMPLES);
@@ -1204,7 +1447,7 @@ static void run_primitive(const char *name, uint32_t (*fn)(uint8_t), uint16_t re
             acc = 0;
             for (r = 0; r < reps; r++)
             {
-                acc += fn((uint8_t)class_id);
+                acc += call_metered(fn, (uint8_t)class_id);
             }
             samples[class_id][i] = acc;
             step++;
@@ -1441,6 +1684,10 @@ int main(void)
     struct primitive_result r_hyb_fin;
     struct primitive_result r_mlkem512_d;
     struct primitive_result r_sha3;
+#ifdef TLS_TIMING_MLDSA
+    struct primitive_result r_mldsa_sg;
+#endif
+    struct primitive_result r_cyc;
 
     if (!lwip_start())
     {
@@ -1465,7 +1712,9 @@ int main(void)
     /* The RNG reaches 192-bit strength while the calculator is otherwise
      * idle; the long CPU-bound sweeps below starve its entropy sampling.
      * Generate the PQ key pair and server share now, measure at the end. */
+#ifndef TLS_TIMING_CYC_ONLY
     pq_ready = pq_setup();
+#endif
 
     (void)timing_log_begin();
     timing_logf("tls_timing,start,c=%u,c_rig=%u,sigma_scale=%u\n",
@@ -1473,6 +1722,7 @@ int main(void)
                 (unsigned int)MAD_ACCEPT_C_RIGOROUS,
                 (unsigned int)MAD_SIGMA_SCALE_X10000);
 
+#ifndef TLS_TIMING_CYC_ONLY
     run_primitive("BYTES", time_bytes_compare_case, TIMING_REPS_FAST, &r_bytes);
     show_result("BYTES", &r_bytes);
 
@@ -1569,6 +1819,66 @@ int main(void)
     else
     {
         timing_logf("tls_timing,error,pq_setup\n");
+    }
+
+#ifdef TLS_TIMING_MLDSA
+    /* ML-DSA-44 signing (opt-in), appended last so 18-primitive captures stay
+     * a prefix. Hedged signing needs the RNG at 128-bit strength. */
+    dsa_ready = tls_rng_available_strength() >= TLS_RNG_STRENGTH_128 && dsa_setup();
+    if (dsa_ready)
+    {
+        run_primitive("MLDSA44-SG", time_mldsa44_sign, TIMING_REPS_LOWREP, &r_mldsa_sg);
+        show_result("MLDSA44-SG", &r_mldsa_sg);
+    }
+    if (!dsa_ready)
+    {
+        timing_logf("tls_timing,error,mldsa_setup\n");
+    }
+#endif
+
+#endif /* TLS_TIMING_CYC_ONLY */
+
+    /* --- CPU-cycle rows (appended last so earlier captures stay a prefix) ---
+     * Same classes and grading as above, metered in CPU cycles with
+     * interrupts off. LEAKCTL-CYC is the positive control and MUST fail. */
+    timing_logf("tls_timing,section,CYC\n");
+    {
+        uint32_t c1;
+        g_meter_cycles = true;
+        (void)meter_now();
+        for (volatile uint16_t spin = 0; spin < 1000u; spin++)
+            ;
+        c1 = meter_now();
+        g_meter_cycles = false;
+        if (c1 == 0)
+        {
+            timing_logf("tls_timing,error,cycle_counter\n");
+            printf("Cycle counter stopped\n");
+        }
+        else
+        {
+            static const struct
+            {
+                const char *name;
+                uint32_t (*fn)(uint8_t);
+            } cyc_rows[] = {
+                {"BYTES16-CYC", time_tag16_compare_case},
+                {"LEAKCTL-CYC", time_leaky16_compare_case},
+                {"GCMTAG-CYC", time_gcm_tag_verify_case},
+                {"CCMTAG-CYC", time_ccm_tag_verify_case},
+                {"AESGCM-E-CYC", time_aes_gcm_encrypt_case},
+                {"AESGCM-DV-CYC", time_aes_gcm_decrypt_verify_case},
+                {"AESCCM-E-CYC", time_aes_ccm_encrypt_case},
+                {"AESCCM-D-CYC", time_aes_ccm_decrypt_case},
+            };
+            g_meter_cycles = true;
+            for (uint8_t i = 0; i < sizeof(cyc_rows) / sizeof(cyc_rows[0]); i++)
+            {
+                run_primitive(cyc_rows[i].name, cyc_rows[i].fn, 1u, &r_cyc);
+                show_result(cyc_rows[i].name, &r_cyc);
+            }
+            g_meter_cycles = false;
+        }
     }
 
     timing_logf("tls_timing,end\n");

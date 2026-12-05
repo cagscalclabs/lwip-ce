@@ -4,9 +4,11 @@
  * @brief ML-KEM-512 and ML-KEM-768 key encapsulation (FIPS 203).
  *
  * Keys and ciphertexts are the FIPS 203 byte encodings. All working state
- * lives in one static workspace (no heap); the public matrix A is never
- * stored, each entry is regenerated from the seed when it is used. None of
- * these functions are reentrant.
+ * lives in one workspace that each call takes from the lwIP heap and wipes
+ * and frees before returning; the public matrix A is never stored, each
+ * entry is regenerated from the seed when it is used. None of these
+ * functions are reentrant: a call made while another holds the workspace,
+ * or one the heap cannot serve, fails (outputs zeroed).
  */
 
 #ifndef tls_mlkem_h
@@ -92,8 +94,8 @@ bool tls_mlkem768_encaps_derand(uint8_t ct[TLS_MLKEM768_CT_LEN],
                                 const uint8_t m[32]);
 #endif
 
-/** Bytes of static workspace used by ML-KEM (for RAM accounting); the
- *  workspace is shared, so both report the same size. */
+/** Bytes of heap workspace each ML-KEM call takes (for RAM accounting);
+ *  both parameter sets use the same workspace, so both report the same size. */
 size_t tls_mlkem512_workspace_size(void);
 size_t tls_mlkem768_workspace_size(void);
 

@@ -1,5 +1,5 @@
 name = "LWIP"
-lib-version = 4
+lib-version = 6
 exports = "exports.txt"
 depend = ["usbdrvce", "fileioc"]
 exclude = [
@@ -12,7 +12,7 @@ header = ["build/lwip.h", "build/cryptography.h", "build/parsers.h", "build/wire
 
 [app]
 name = "lwIP"
-version = "3.4.0"
+version = "4.0.0"
 init = "lwip_init_runtime_internal"
 linker_script = "tools/build/meta/linker_script_lwip.ld"
 retain_removed = true
@@ -71,7 +71,7 @@ CXXFLAGS = "-Wall -Wextra -Oz -I src/include"
 # Pending ez80-opts branch toolchain (codex/ez80-opts patches):
 # CFLAGS += "-Xclang -fmerge-functions -mllvm -inline-threshold=0 -mllvm -z80-machine-outliner-min-sequence-bytes=11 -mllvm -z80-internal-regargs-on-merged-ir"
 ASFLAGS = "-I src/tls/core/primitives -I src/tls/core/share"
-BSSHEAP_HIGH = "0xD072C6"
+BSSHEAP_HIGH = "0xD06AC6"
 
 [[step]]
 run = ["env", "LWIP_EXPORTS=obj/libify/functable.s", "LWIP_RELEASE_DIR=build", "python3", "tools/build/scripts/generate_lwip_headers.py"]

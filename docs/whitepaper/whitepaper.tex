@@ -478,9 +478,9 @@ fontupper=\footnotesize
 
 			To ensure cross-version compatibility, the exports table is placed at a linker-guaranteed offset from the start of the App binary. This means that you can build the App a million times and the exports table will always be at the same offset.
 
-		To allow LWIP to own its own necessary \texttt{.bss/data} reservations (imports table, initial states, head structs for linked lists), when building LWIP we set \texttt{BSSHEAP\_HIGH = 0xD072C6}. This bounds the resident App's writable RAM to the 8 KiB at the bottom of the heap. This then requires all consumers to add the following to their makefile to ensure they do not touch that region:
+		To allow LWIP to own its own necessary \texttt{.bss/data} reservations (imports table, initial states, head structs for linked lists), when building LWIP we set \texttt{BSSHEAP\_HIGH = 0xD06AC6}. This bounds the resident App's writable RAM to the 6 KiB at the bottom of the heap; large cryptographic workspaces are taken from the consumer's heap per operation instead. This then requires all consumers to add the following to their makefile to ensure they do not touch that region:
 
-			\texttt{BSSHEAP\_LOW = 0xD072C6}
+			\texttt{BSSHEAP\_LOW = 0xD06AC6}
 
 			\begin{figure}[H]
 				\centering
@@ -497,10 +497,10 @@ fontupper=\footnotesize
 					% addresses increase upward; two independent layouts
 					% ---- LEFT: valid layout ----
 					\node[hdr, text width=3.4cm] at (0,3.55) {Valid configuration:\\\texttt{BSSHEAP\_LOW} raised};
-					\node[lwip] (L1) at (0,1.0) {lwIP app\\ \texttt{.bss} + \texttt{.data}\\ (8\,KiB)};
+					\node[lwip] (L1) at (0,1.0) {lwIP app\\ \texttt{.bss} + \texttt{.data}\\ (6\,KiB)};
 					\node[cons, above=1pt of L1] (L2) {consumer\\ BSS / heap};
 					\node[addr] at (-1.95,0.45) {0xD052C6};
-					\node[addr] at (-1.95,1.57) {0xD072C6};
+					\node[addr] at (-1.95,1.57) {0xD06AC6};
 					\node[note] at (1.85,1.57) {$\leftarrow$ consumer \texttt{BSSHEAP\_LOW} $\geq$ here};
 					\node[note] at (1.85,0.45) {$\leftarrow$ default \texttt{BSSHEAP\_LOW}};
 
@@ -508,9 +508,9 @@ fontupper=\footnotesize
 					\node[hdr, text width=3.4cm] at (8.5,3.55) {Overlapping configuration:\\\texttt{BSSHEAP\_LOW} at default};
 					\node[bad] (R1) at (8.5,1.0) {lwIP app window\\ \emph{and} consumer BSS\\ both claim this region\\[2pt]\textbf{both are corrupted}};
 					\node[addr] at (6.55,0.15) {0xD052C6};
-					\node[addr] at (6.55,1.85) {0xD072C6};
+					\node[addr] at (6.55,1.85) {0xD06AC6};
 				\end{tikzpicture}
-				\caption{Resident-application RAM contract. Addresses increase upward; the consumer must begin its BSS at or above the upper boundary of lwIP-CE's reserved 8\,KiB window.}
+				\caption{Resident-application RAM contract. Addresses increase upward; the consumer must begin its BSS at or above the upper boundary of lwIP-CE's reserved 6\,KiB window.}
 				\label{fig:bssheap_contract}
 			\end{figure}
 

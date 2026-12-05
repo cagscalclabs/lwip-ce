@@ -1,8 +1,8 @@
-/* Standalone crypto scratch overlay for the static P-256 tests.
+/* Standalone crypto scratch for the static P-256 tests.
  *
- * - .crypto_scratch.* : the production linker script places these in one
- *   overlay and exports the __tls_scratch_start/__tls_scratch_end aliases
- *   that scratch.inc externs.
+ * - .crypto_scratch.p256 : P-256's small BSS state (the production linker
+ *   script overlays it with the other primitives' members). Its large arrays
+ *   live in a heap workspace that main.c allocates.
  * - .p256.reloc : the fast-RAM copy of the field-multiply MAC blocks. The
  *   production script overlays it at 0xE30800 (ti.cursorImage); here the same
  *   VMA is used with the load image placed right after .data, exactly like
@@ -12,11 +12,7 @@ SECTIONS
 {
     .crypto_scratch (NOLOAD) : ALIGN(4)
     {
-        __tls_scratch_start = .;
         KEEP(*(.crypto_scratch.p256))
-        KEEP(*(.crypto_scratch.rsa))
-        KEEP(*(.crypto_scratch.x25519))
-        __tls_scratch_end = .;
     } > bss
 
     .p256.mul.reloc 0xE30800 : AT (LOADADDR(.sha256.reloc) + SIZEOF(.sha256.reloc))

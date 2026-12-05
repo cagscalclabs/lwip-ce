@@ -18,7 +18,10 @@ def main() -> int:
         calc.install_lwip()
         calc.send([HERE / "bin" / "XPBENCH.8xp"])
         calc.call("launch", program="XPBENCH")
-        outcome = calc.run_until_archived("TLSBENCH", 900)
+        # Emulated seconds. One hedged ML-DSA-44 signature takes about 4-5 s
+        # per attempt of its rejection loop, which runs a random number of
+        # times; the rest of the run takes about 640 s.
+        outcome = calc.run_until_archived("TLSBENCH", 3600)
         if outcome != "done":
             print(f"XPBENCH {outcome} before archiving TLSBENCH", file=sys.stderr)
             return 1

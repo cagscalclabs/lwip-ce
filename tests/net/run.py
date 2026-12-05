@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import socketserver
 import ssl
@@ -34,6 +35,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+import importlib.util
 
 HERE = Path(__file__).resolve().parent
 COMMON = HERE.parent / "common"
@@ -41,7 +43,26 @@ sys.path.insert(0, str(COMMON))
 
 from cebox import Calculator, TapBridge
 
+TLSProxy = None
+
+
+def load_tls_proxy():
+    """Load optional adversarial support only for explicitly requested probes."""
+    path = HERE.parent / "security" / "tls_proxy.py"
+    if not path.is_file():
+        raise FileNotFoundError(f"TLS mutation proxy support is missing: {path}")
+    name = "_lwip_ce_tls_proxy"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load TLS mutation proxy support: {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
 ARTIFACTS = Path(os.environ.get("NETTEST_OUTPUT_DIR", HERE)).resolve()
+MANIFEST_PATH = (Path(os.environ["TLS_ADVERSARY_MANIFEST"]).resolve()
+                 if os.environ.get("TLS_ADVERSARY_MANIFEST") else None)
 SUITES = {"sockets": "NETTEST", "raw": "NETRAW", "tls": "NETTLS", "records": "NETREC",
           "server": "NETSRV", "perf": "NETPERF", "timeouts": "NETTMO"}
 CALC = "192.168.84.2"
@@ -96,6 +117,33 @@ ENDPOINT_POOLS = {
     "wss": [("websocket-echo.com", "/")],
     "wss_long": [("echo.websocket.in", "/")],
 }
+
+_manifest_lock = threading.Lock()
+
+
+def update_lab_manifest(update: dict) -> None:
+    """Persist runtime identities before the next client-controlled action."""
+    if MANIFEST_PATH is None:
+        return
+    with _manifest_lock:
+        manifest = json.loads(MANIFEST_PATH.read_text())
+        manifest.update(update)
+        temporary = MANIFEST_PATH.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+        temporary.replace(MANIFEST_PATH)
+
+
+def record_lab_process(role: str, pid: int, **details) -> None:
+    if MANIFEST_PATH is None:
+        return
+    with _manifest_lock:
+        manifest = json.loads(MANIFEST_PATH.read_text())
+        manifest.setdefault("observed_processes", []).append(
+            {"role": role, "pid": int(pid), "observed_at_utc": datetime.now(timezone.utc).isoformat(),
+             **details})
+        temporary = MANIFEST_PATH.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+        temporary.replace(MANIFEST_PATH)
 ENDPOINT_PHASES = {
     "body": "body",
     "wss": "wss",
@@ -133,7 +181,9 @@ def openssl_group_name(output: str, fallback: str) -> str:
 
 
 def log(msg: str) -> None:
-    print(f"[host] {msg}", flush=True)
+    run_id = os.environ.get("TLS_ADVERSARY_RUN_ID")
+    label = f" {run_id}" if run_id else ""
+    print(f"[host{label} {datetime.now(timezone.utc).isoformat()}] {msg}", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -522,6 +572,13 @@ class OpenSSL:
         self.output = ""
         self.proc = subprocess.Popen(["openssl", *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
+        role = f"openssl_{args[0]}" if args else "openssl_peer"
+        port = None
+        for option in ("-accept", "-connect"):
+            if option in args and args.index(option) + 1 < len(args):
+                port = args[args.index(option) + 1].rsplit(":", 1)[-1]
+                break
+        record_lab_process(role, self.proc.pid, port=port)
         self.ready = threading.Event()
         self.marker = ready
         threading.Thread(target=self.pump, daemon=True).start()
@@ -568,7 +625,8 @@ def link_local() -> str:
 
 class Control:
     def __init__(self, tmp: Path, fixtures: dict[str, tuple[Path, Path]],
-                 local_trust: bool, ocsp_responses: dict[str, bytes]):
+                 local_trust: bool, ocsp_responses: dict[str, bytes], adversarial_probe: str | None = None,
+                 adversarial_offset: int = -1, adversarial_records: int = 1_000_000):
         self.tmp = tmp
         self.fixtures = fixtures
         self.local_trust = local_trust
@@ -576,6 +634,18 @@ class Control:
         self.ocsp_mode = "good"
         self.ocsp_requests = 0
         self.test_mode = "local"
+        self.adversarial_probe = adversarial_probe
+        self.adversarial_records = adversarial_records
+        self.adversarial_group = "classical"
+        self.tls_proxy = None
+        if adversarial_probe:
+            self.tls_proxy = TLSProxy((HOST, 7100), (HOST, 7101), adversarial_probe,
+                                      str(ARTIFACTS / "proxy-events.json"),
+                                      adversarial_offset)
+            update_lab_manifest({"traffic_manipulator": {
+                "kind": "record-aware TCP stream proxy", "listen": f"{HOST}:7100",
+                "upstream": f"{HOST}:7101", "probe": adversarial_probe,
+                "pid": os.getpid(), "status": "active"}})
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("0.0.0.0", 7000))
@@ -646,6 +716,30 @@ class Control:
 
     def cmd_test_mode(self) -> str:
         return self.test_mode
+
+    def cmd_probe_name(self) -> str:
+        return self.adversarial_probe or "none"
+
+    def cmd_probe_group(self) -> str:
+        return {"classical": "x25519", "p256-hrr": "p256", "hybrid": "x25519mlkem768",
+                "mlkem": "mlkem768"}.get(self.adversarial_group, "x25519")
+
+    def cmd_probe_cipher(self) -> str:
+        return getattr(self, "adversarial_cipher", "gcm")
+
+    def cmd_probe_offset(self) -> str:
+        return str(getattr(self, "adversarial_offset", -1))
+
+    def cmd_probe_count(self) -> str:
+        return str(self.adversarial_records)
+
+    def cmd_probe_result(self) -> str:
+        if not self.tls_proxy:
+            return "ERR no traffic manipulator"
+        result = self.tls_proxy.result()
+        if self.peer:
+            log("adversarial OpenSSL peer output:\n" + self.peer.output)
+        return f"{result['probe']} applied={int(result['mutation_applied'])} connections={result['connection_count']}"
 
     def cmd_ocsp_mode(self, mode: str) -> str:
         if mode not in self.ocsp_responses:
@@ -729,7 +823,8 @@ class Control:
             self.peer.stop()
         cert, key = self.fixtures[key_type]
         ca_cert, _ = self.fixtures["ca"]
-        args = ["s_server", "-accept", "7100", "-naccept", "1",
+        port = "7101" if self.adversarial_probe else "7100"
+        args = ["s_server", "-accept", port, "-naccept", "1",
                 "-cert", str(cert), "-key", str(key)]
         if chain == "full":
             args += ["-cert_chain", str(ca_cert)]
@@ -971,7 +1066,8 @@ class Control:
         if self.peer:
             self.peer.stop()
         self.last_group = "-"
-        args = ["s_server", "-accept", "7100", "-nocert", "-naccept", naccept]
+        port = "7101" if self.adversarial_probe else "7100"
+        args = ["s_server", "-accept", port, "-nocert", "-naccept", naccept]
         args += psk_args(cipher, group, PSK if key == "good" else bytes(32),
                          PSK_IDENTITY if ident == "good" else "someone-else")
         args += {"rev": ["-rev"], "www": ["-WWW"], "www4k": ["-WWW", "-max_send_frag", "4096"], "plain": [],
@@ -1159,6 +1255,9 @@ class Control:
 
 
 def setup_interface():
+    subprocess.run(["ip", "link", "set", IFACE, "up"], check=True)
+    subprocess.run(["ip", "-4", "addr", "replace", f"{HOST}/24", "dev", IFACE],
+                   check=True)
     subprocess.run(["sysctl", "-qw", f"net.ipv6.conf.{IFACE}.disable_ipv6=0"], capture_output=True)
     subprocess.run(["ip", "-6", "addr", "add", f"{HOST6}/64", "dev", IFACE, "nodad"], capture_output=True)
 
@@ -1362,10 +1461,27 @@ def run_suite(suite: str, bridge: TapBridge, timeout_ms: int,
     log_path.unlink(missing_ok=True)
     started = time.monotonic()
     with Calculator(log=ARTIFACTS / f"cebox-{run_name}.log") as calc:
+        record_lab_process("cebox_calculator", calc.process.pid, run_name=run_name)
         calc.install_lwip()
         calc.send(suite_files(suite, truststore, config))
+        update_lab_manifest({"virtual_usb_link": {
+            "kind": "CEbox virtual CDC-ECM Ethernet device",
+            "status": "attachment_requested",
+            "bridge_address": bridge.address,
+            "tap_interface": IFACE,
+            "calc_address": CALC,
+            "host_address": HOST
+        }})
         calc.call("launch", program=SUITES[suite])
         calc.plug(bridge)
+        update_lab_manifest({"virtual_usb_link": {
+            "kind": "CEbox virtual CDC-ECM Ethernet device",
+            "status": "attached",
+            "bridge_address": bridge.address,
+            "tap_interface": IFACE,
+            "calc_address": CALC,
+            "host_address": HOST
+        }})
         outcome = calc.run_until_archived("NETLOG", timeout_ms / 1000)
         if outcome == "done":
             calc.save_appvar("NETLOG", log_path)
@@ -1460,8 +1576,11 @@ def build_test_rows(results: list[tuple[str, bool, str]]) -> list[dict[str, str]
             rows.append(last_test_row)
             suite_rows += 1
         if not suite_rows:
+            detail = " ".join(text.strip().split())
+            if len(detail) > 240:
+                detail = detail[:237] + "..."
             rows.append({"group": "NETTEST", "module": "NETTEST",
-                         "test": f"{suite.upper()} - Suite execution",
+                         "test": f"{suite.upper()} - Suite execution: {detail or 'no test output'}",
                          "grade": "Pass" if ok else "Fail"})
     return rows
 
@@ -1470,6 +1589,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--suite", action="append", choices=list(SUITES))
     ap.add_argument("--timeout", type=int, default=1800000)
+    ap.add_argument("--psk-only", action="store_true",
+                    help="run only NETTLS external-PSK and key-exchange-group cases; skip certificate/OCSP cases")
     ap.add_argument("--metrics", default=str(ARTIFACTS / "metrics.json"))
     ap.add_argument("--endpoint-probes", default=str(ARTIFACTS / "endpoint-probes.json"))
     ap.add_argument("--rows", default=str(ARTIFACTS / "test-rows.json"))
@@ -1481,12 +1602,36 @@ def main() -> int:
     ap.add_argument("--require-pq", action="store_true",
                     help="fail instead of skipping the hybrid and standalone ML-KEM checks "
                          "when the host openssl lacks the groups or convbin is missing")
+    ap.add_argument("--adversarial-probe", metavar="PROBE",
+                    help="run one named, one-shot TLS mutation through the local TCP proxy")
+    ap.add_argument("--adversarial-group", choices=("classical", "p256-hrr", "hybrid", "mlkem"),
+                    default="classical", help="client configuration for the key-share mutation probe")
+    ap.add_argument("--adversarial-cipher", choices=("gcm", "ccm"), default="gcm")
+    ap.add_argument("--adversarial-offset", type=int, default=-1,
+                    help="zero-based byte offset inside the TLSCiphertext payload for aead-bitflip")
+    ap.add_argument("--adversarial-records", type=int, default=1_000_000,
+                    help="chosen-plaintext request/response record count (multiple of 10,000)")
     ap.add_argument("--convbin", type=Path, default=shutil.which("convbin"),
                     help="convbin executable used to package the temporary TLS truststore")
     args = ap.parse_args()
 
+    if args.adversarial_probe:
+        try:
+            adversarial_support = load_tls_proxy()
+        except (FileNotFoundError, ImportError) as exc:
+            ap.error(str(exc))
+        if args.adversarial_probe not in adversarial_support.PROBES:
+            ap.error(f"unknown adversarial probe {args.adversarial_probe!r}; choose from "
+                     f"{sorted(adversarial_support.PROBES)}")
+        global TLSProxy
+        TLSProxy = adversarial_support.TLSProxy
+
     requested_suites = args.suite or list(SUITES)
-    if "tls" in requested_suites and args.truststore_signer is None:
+    if args.psk_only and requested_suites != ["tls"]:
+        ap.error("--psk-only can only be used with --suite tls")
+    if args.psk_only and args.external_info:
+        ap.error("--psk-only cannot be combined with --external-info")
+    if "tls" in requested_suites and args.truststore_signer is None and not args.psk_only and not args.adversarial_probe:
         ap.error("the tls suite requires --truststore-signer")
     if args.truststore_signer is not None and args.convbin is None:
         ap.error("--truststore-signer requires --convbin when convbin is not on PATH")
@@ -1505,9 +1650,17 @@ def main() -> int:
                      + " (needs OpenSSL 3.5+)")
         if args.convbin is None or not Path(args.convbin).is_file():
             ap.error("--require-pq: convbin is needed to package the PQ lwIPCFG")
+    if args.adversarial_probe == "keyshare-flip" and args.adversarial_group != "classical" and not args.require_pq:
+        ap.error("keyshare-flip with hybrid/mlkem requires --require-pq for explicit capability checks")
+    if args.adversarial_probe == "aead-bitflip" and args.adversarial_offset < 0:
+        ap.error("aead-bitflip requires --adversarial-offset")
+    if args.adversarial_probe == "aead-plaintext-timing" and (
+            args.adversarial_records < 10_000 or args.adversarial_records % 10_000):
+        ap.error("aead-plaintext-timing requires --adversarial-records >= 10,000 and divisible by 10,000")
 
-    setup_interface()
+    record_lab_process("tls_test_controller", os.getpid(), suites=requested_suites)
     bridge = TapBridge(IFACE)
+    setup_interface()
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         fixtures, ocsp_responses = local_ca_fixtures(tmp)
@@ -1551,15 +1704,36 @@ def main() -> int:
         ]:
             serve(server, port, handler)
         global CONTROL
-        control = CONTROL = Control(tmp, fixtures, local_trust, ocsp_responses)
+        control = CONTROL = Control(tmp, fixtures, local_trust, ocsp_responses,
+                                    adversarial_probe=args.adversarial_probe,
+                                    adversarial_offset=args.adversarial_offset,
+                                    adversarial_records=args.adversarial_records)
+        control.adversarial_group = args.adversarial_group
+        control.adversarial_cipher = args.adversarial_cipher
+        control.adversarial_offset = args.adversarial_offset
         capture = None
+        capture_log = None
         if os.geteuid() == 0:
             try:
                 control.start_sniffer()
                 if args.pcap:
-                    from scapy.all import AsyncSniffer
-                    capture = AsyncSniffer(iface=IFACE)
-                    capture.start()
+                    capture_log = (ARTIFACTS / "tcpdump.log").open("w")
+                    Path(args.pcap).parent.mkdir(parents=True, exist_ok=True)
+                    capture = subprocess.Popen(
+                        ["tcpdump", "-U", "-i", IFACE, "-w", str(Path(args.pcap).resolve())],
+                        stdout=subprocess.DEVNULL, stderr=capture_log)
+                    time.sleep(0.2)
+                    if capture.poll() is not None:
+                        raise RuntimeError(f"tcpdump exited during startup: {capture.returncode}")
+                    update_lab_manifest({"packet_capture": {
+                        "status": "started",
+                        "interface": IFACE,
+                        "path": str(Path(args.pcap).resolve()),
+                        "format": "PCAP",
+                        "timestamp_precision": "libpcap capture timestamps",
+                        "started_at_utc": datetime.now(timezone.utc).isoformat(),
+                        "direction": "deduced from source/destination IP on isolated interface"
+                    }})
             except ImportError:
                 log("scapy missing: multicast, ACD and IPv6 router checks will fail")
 
@@ -1568,15 +1742,21 @@ def main() -> int:
         for suite in requested_suites:
             log(f"running {SUITES[suite]}")
             # perf's WSS rate ramp needs the CA too, but only when a signer was given.
-            truststore = local_truststore if suite == "tls" or (suite == "perf" and local_trust) else None
-            config = config_off if suite == "tls" else None
+            truststore = local_truststore if suite == "tls" and local_trust else None
+            if suite == "perf" and local_trust:
+                truststore = local_truststore
+            config = config_off if suite == "tls" and local_trust else None
+            if suite == "tls" and args.adversarial_probe and args.adversarial_group == "hybrid":
+                config = config_pq
+            elif suite == "tls" and args.adversarial_probe and args.adversarial_group == "mlkem":
+                config = config_mlkem
             if suite == "server" and config_server.is_file():
                 # Post-quantum key exchange has no API: NETSRV's hybrid and
                 # standalone ML-KEM checks need the "Enable Post-Quantum" and
                 # "Pure ML-KEM-512/768" settings on (each built only when the
                 # host openssl supports its groups; otherwise those checks skip).
                 config = config_server
-            control.test_mode = "local"
+            control.test_mode = "adversarial" if args.adversarial_probe else ("psk-only" if args.psk_only else "local")
             ok, text, values, probes = run_suite(
                 suite, bridge, args.timeout,
                 truststore=truststore, config=config,
@@ -1589,7 +1769,7 @@ def main() -> int:
             time.sleep(3)
 
             if suite == "tls":
-                for mode in ("ocsp-good", "ocsp-revoked"):
+                for mode in (() if args.psk_only or args.adversarial_probe else ("ocsp-good", "ocsp-revoked")):
                     control.test_mode = mode
                     log(f"running NETTLS {mode} with OCSP-enabled lwIPCFG")
                     mode_ok, mode_text, mode_values, mode_probes = run_suite(
@@ -1607,7 +1787,7 @@ def main() -> int:
                     print(mode_text, flush=True)
                     time.sleep(3)
 
-                if config_pq.is_file():
+                if config_pq.is_file() and not args.adversarial_probe:
                     control.test_mode = "pq"
                     log("running NETTLS pq with Enable Post-Quantum lwIPCFG")
                     pq_ok, pq_text, pq_values, pq_probes = run_suite(
@@ -1623,13 +1803,13 @@ def main() -> int:
                     suite_text += pq_text
                     print(pq_text, flush=True)
                     time.sleep(3)
-                else:
+                elif not args.adversarial_probe:
                     reason = ("openssl lacks X25519MLKEM768/SecP256r1MLKEM768 (needs 3.5+)"
                               if not pq_peer else "no convbin to package lwIPCFG")
                     log(f"skipping NETTLS pq: {reason}")
                     informational.append(("tls-pq", False, f"skipped: {reason}"))
 
-                if config_mlkem.is_file():
+                if config_mlkem.is_file() and not args.adversarial_probe:
                     control.test_mode = "mlkem"
                     log("running NETTLS mlkem with Pure ML-KEM-512/768 lwIPCFG (hybrid off)")
                     ml_ok, ml_text, ml_values, ml_probes = run_suite(
@@ -1643,7 +1823,7 @@ def main() -> int:
                     suite_text += ml_text
                     print(ml_text, flush=True)
                     time.sleep(3)
-                else:
+                elif not args.adversarial_probe:
                     reason = ("openssl lacks ML-KEM-512/ML-KEM-768 (needs 3.5+)"
                               if not mlkem_peer else "no convbin to package lwIPCFG")
                     log(f"skipping NETTLS mlkem: {reason}")
@@ -1668,8 +1848,19 @@ def main() -> int:
                 print(info_text, flush=True)
 
         if capture:
-            from scapy.all import wrpcap
-            wrpcap(args.pcap, capture.stop())
+            capture.send_signal(signal.SIGINT)
+            capture.wait(timeout=15)
+            capture_log.close()
+            update_lab_manifest({"packet_capture": {
+                "status": "saved",
+                "interface": IFACE,
+                "path": str(Path(args.pcap).resolve()),
+                "format": "PCAP",
+                "tcpdump_exit_code": capture.returncode,
+                "timestamp_precision": "libpcap capture timestamps",
+                "stopped_at_utc": datetime.now(timezone.utc).isoformat(),
+                "direction": "deduced from source/destination IP on isolated interface"
+            }})
 
     Path(args.metrics).write_text(json.dumps(metrics, indent=2) + "\n")
     Path(args.endpoint_probes).write_text(json.dumps(endpoint_probes, indent=2) + "\n")

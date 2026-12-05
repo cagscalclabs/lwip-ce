@@ -14,6 +14,7 @@
 #include <lwip/cryptography/hash.h>
 #include <lwip/cryptography/hkdf.h>
 #include <lwip/cryptography/hmac.h>
+#include <lwip/cryptography/mldsa.h>
 #include <lwip/cryptography/mlkem.h>
 #include <lwip/cryptography/p256.h>
 #include <lwip/cryptography/p384.h>
@@ -82,6 +83,8 @@ enum acvp_operation {
     ACVP_OP_HMAC_SHA3_512 = 46,
     ACVP_OP_SHA3_256_MCT_ALT = 47,
     ACVP_OP_SHA3_512_MCT_ALT = 48,
+    ACVP_OP_MLDSA44_KEYGEN = 49,
+    ACVP_OP_MLDSA44_SIGVER = 50,
 };
 
 enum acvp_status {
@@ -117,6 +120,7 @@ enum acvp_primitive {
     ACVP_PRIMITIVE_TLS13_KDF,
     ACVP_PRIMITIVE_HMAC_SHA3_256,
     ACVP_PRIMITIVE_HMAC_SHA3_512,
+    ACVP_PRIMITIVE_MLDSA,
 };
 
 #ifndef ACVP_PRIMITIVE
@@ -174,6 +178,8 @@ static bool operation_allowed(uint8_t operation)
     case ACVP_PRIMITIVE_TLS13_KDF: return operation == ACVP_OP_TLS13_KDF;
     case ACVP_PRIMITIVE_HMAC_SHA3_256: return operation == ACVP_OP_HMAC_SHA3_256;
     case ACVP_PRIMITIVE_HMAC_SHA3_512: return operation == ACVP_OP_HMAC_SHA3_512;
+    case ACVP_PRIMITIVE_MLDSA:
+        return operation == ACVP_OP_MLDSA44_KEYGEN || operation == ACVP_OP_MLDSA44_SIGVER;
     default: return false;
     }
 }
@@ -596,6 +602,42 @@ static uint8_t run_mlkem(uint8_t operation, const uint8_t *in, size_t in_len,
     return ACVP_STATUS_OK;
 }
 
+/* ML-DSA-44 (FIPS 204), pure ML-DSA through the release API.
+ * keyGen: seed xi (32)                          -> pk || sk
+ * sigVer: ctxLen(1) || ctx || pkLen(2) || pk || sigLen(2) || sig || msg
+ *                                               -> 1 byte (1 = valid)
+ * Key and signature lengths are passed through, so a wrongly sized one is
+ * rejected by the library like any other malformed input. */
+static uint8_t run_mldsa(uint8_t operation, const uint8_t *in, size_t in_len,
+                         size_t *out_len)
+{
+    if (operation == ACVP_OP_MLDSA44_KEYGEN) {
+        if (in_len != TLS_MLDSA44_SEED_LEN) return ACVP_STATUS_MALFORMED;
+        if (!tls_mldsa44_keygen_internal(result, result + TLS_MLDSA44_PK_LEN, in))
+            return ACVP_STATUS_INTERNAL;
+        *out_len = TLS_MLDSA44_PK_LEN + TLS_MLDSA44_SK_LEN;
+        return ACVP_STATUS_OK;
+    }
+    size_t off = 0, ctx_len, pk_len, sig_len;
+    if (in_len < 1) return ACVP_STATUS_MALFORMED;
+    ctx_len = in[off++];
+    const uint8_t *ctx = in + off;
+    if (in_len - off < ctx_len + 2) return ACVP_STATUS_MALFORMED;
+    off += ctx_len;
+    pk_len = read_be16(in + off); off += 2;
+    const uint8_t *pk = in + off;
+    if (in_len - off < pk_len + 2) return ACVP_STATUS_MALFORMED;
+    off += pk_len;
+    sig_len = read_be16(in + off); off += 2;
+    const uint8_t *sig = in + off;
+    if (in_len - off < sig_len) return ACVP_STATUS_MALFORMED;
+    off += sig_len;
+    result[0] = tls_mldsa44_verify(pk, pk_len, sig, sig_len, ctx, ctx_len,
+                                   in + off, in_len - off) ? 1 : 0;
+    *out_len = 1;
+    return ACVP_STATUS_OK;
+}
+
 /* Transcript-Hash over the concatenation of the first count messages. */
 static void tls13_transcript(uint8_t algorithm, const uint8_t *const msg[4],
                              const size_t len[4], unsigned count, uint8_t *digest)
@@ -896,6 +938,9 @@ static uint8_t dispatch(uint8_t operation, const uint8_t *payload,
         return run_mlkem(operation, payload, payload_len, result_len);
     case ACVP_OP_TLS13_KDF:
         return run_tls13_kdf(payload, payload_len, result_len);
+    case ACVP_OP_MLDSA44_KEYGEN:
+    case ACVP_OP_MLDSA44_SIGVER:
+        return run_mldsa(operation, payload, payload_len, result_len);
     case ACVP_OP_SHAKE128:
         return run_shake(true, payload, payload_len, result_len);
     case ACVP_OP_SHAKE256:

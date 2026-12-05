@@ -1,17 +1,4 @@
-;--------------------------------------------
-; ML-KEM-512 support for eZ80 (see ../mlkem.c)
-;
-; Workspace storage. Declared here rather than in C so that it is a true
-; @nobits member of the BSS crypto-scratch overlay (a C section attribute
-; yields @progbits, which gives the member a load image). mlkem.c checks
-; that MLKEM_WS_SIZE matches sizeof(struct mlkem_ws).
-;--------------------------------------------
 	.assume adl=1
-
-	.section .crypto_scratch.mlkem,"aw",@nobits
-	.global _tls_mlkem_ws
-_tls_mlkem_ws:
-	.space 2766		; MLKEM_WS_SIZE
 
 ; ---------------------------------------------------------------------------
 ; NTT kernels (FIPS 203 Algorithms 9-12), run from the 0xE30800 overlay.

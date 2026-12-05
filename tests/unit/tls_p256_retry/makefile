@@ -4,11 +4,12 @@
 # Static variant: assembles p256.s with -DP256_TEST so the test-only
 # p256_test_retry_k shim is available, and does not link the resident
 # lwip.lib (its tls_p256_* symbols would collide with the statically
-# assembled ones).
+# assembled ones). main.c supplies the heap workspace that ecc_ws.c provides
+# in the real library.
 
 NAME = P256RT
 ARCHIVED = NO
-BSSHEAP_LOW = 0xD072C6
+BSSHEAP_LOW = 0xD06AC6
 DESCRIPTION = "RFC 6979 P-256 nonce-retry test"
 COMPRESSED = YES
 
@@ -25,8 +26,7 @@ EXTRA_ASM_SOURCES = ../../../src/tls/core/primitives/p256.s \
                     ../../../src/tls/core/primitives/bytes.s \
                     ../../../src/tls/core/primitives/rsa.s \
                     ../../../src/tls/core/share/helpers.s \
-                    ../../../src/tls/core/share/crypto_guard.s \
-                    ../../../src/tls/core/share/memory.s
+                    ../../../src/tls/core/share/crypto_guard.s
 EXTRA_LDFLAGS += -T ../../common/saferam_defaults.ld -T crypto_scratch.ld --no-warn-execstack
 
 # ----------------------------

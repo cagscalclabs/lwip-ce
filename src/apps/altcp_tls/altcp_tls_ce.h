@@ -56,6 +56,10 @@ typedef struct altcp_tls_ce_state {
     uint16_t pending_chello_len;
     ip_addr_t pending_connect_addr;          /* Valid while CONNECT_PENDING */
     u16_t pending_connect_port;
+    /* Crypto-workspace reservation (tls_crypto_ws_reserve): failed attempts
+     * so far, and when the next may run (sys_now() ms). */
+    u8_t ws_tries;
+    u32_t ws_retry_at;
 } altcp_tls_ce_state_t;
 
 /* State flags */
@@ -81,6 +85,10 @@ typedef struct altcp_tls_ce_state {
 #define ALTCP_TLS_CE_FLAGS_OFFLOAD_KICK      0x200
 #define ALTCP_TLS_CE_FLAGS_GENERATING_SHARES 0x400
 #define ALTCP_TLS_CE_FLAGS_CONNECT_PENDING   0x800
+/* This handshake holds a crypto-workspace reservation (scratch.h). */
+#define ALTCP_TLS_CE_FLAGS_WS_HELD           0x1000
+/* The reservation failed; the handshake is paused until ws_retry_at. */
+#define ALTCP_TLS_CE_FLAGS_WS_WAIT           0x2000
 
 /**
  * @brief TLS configuration for CE implementation

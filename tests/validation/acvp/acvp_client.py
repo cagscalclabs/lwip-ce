@@ -75,6 +75,12 @@ OP_HMAC_SHA3_256 = 45    # keyLen(2) || macLen(2) || key || msg  -> mac
 OP_HMAC_SHA3_512 = 46    # keyLen(2) || macLen(2) || key || msg  -> mac
 OP_SHA3_256_MCT_ALT = 47 # seed (any length)                     -> MD[1000]
 OP_SHA3_512_MCT_ALT = 48 # seed (any length)                     -> MD[1000]
+OP_MLDSA44_KEYGEN = 49   # seed xi (32)                          -> pk || sk
+OP_MLDSA44_SIGVER = 50   # ctxLen(1)||ctx||pkLen(2)||pk||sigLen(2)||sig||msg -> 1 byte
+
+# ML-DSA: the calculator implements ML-DSA-44 only (pure ML-DSA).
+MLDSA44_PK_LEN = 1312
+MLDSA44_SK_LEN = 2560
 
 # ML-KEM parameter sets the calculator implements (no ML-KEM-1024).
 MLKEM_SETS = {"ML-KEM-512": 0, "ML-KEM-768": 1}
@@ -302,6 +308,49 @@ def _mlkem_vector_set(vector: dict, backend: Backend) -> dict:
                 tests.append({"tcId": test["tcId"], "testPassed": result[0] == 1})
             else:
                 raise AcvpError(f"unsupported ML-KEM function {function!r}")
+        groups.append({"tgId": group["tgId"], "tests": tests})
+    return {"vsId": vector["vsId"], "testGroups": groups}
+
+
+def _mldsa_sigver_payload(pk: bytes, msg: bytes, sig: bytes, ctx: bytes) -> bytes:
+    if len(ctx) > 255:
+        raise AcvpError("ML-DSA context string longer than 255 bytes")
+    return (bytes([len(ctx)]) + ctx + struct.pack("!H", len(pk)) + pk +
+            struct.pack("!H", len(sig)) + sig + msg)
+
+
+def _mldsa_vector_set(vector: dict, backend: Backend) -> dict:
+    """ML-DSA keyGen (from the seed) and sigVer (external interface, pure).
+
+    sigGen is not registered: ACVP supplies the signing randomness (or asks
+    for the deterministic variant), and the release library only signs with
+    its own RNG, so it has no entry point that could answer those vectors."""
+    mode = vector.get("mode")
+    groups = []
+    for group in vector.get("testGroups", []):
+        if group.get("parameterSet") != "ML-DSA-44":
+            raise AcvpError(f"unsupported ML-DSA parameter set {group.get('parameterSet')!r}")
+        tests = []
+        if mode == "keyGen":
+            for test in group.get("tests", []):
+                out = backend(OP_MLDSA44_KEYGEN, bytes.fromhex(test["seed"]))
+                if len(out) != MLDSA44_PK_LEN + MLDSA44_SK_LEN:
+                    raise AcvpError("calculator returned a wrongly sized ML-DSA key pair")
+                tests.append({"tcId": test["tcId"], "pk": out[:MLDSA44_PK_LEN].hex().upper(),
+                              "sk": out[MLDSA44_PK_LEN:].hex().upper()})
+        elif mode == "sigVer":
+            if group.get("signatureInterface") != "external" or group.get("preHash") != "pure":
+                raise AcvpError("only the external interface with pure ML-DSA is supported")
+            for test in group.get("tests", []):
+                pk = bytes.fromhex(test.get("pk") or group["pk"])
+                result = backend(OP_MLDSA44_SIGVER, _mldsa_sigver_payload(
+                    pk, bytes.fromhex(test.get("message") or ""), bytes.fromhex(test["signature"]),
+                    bytes.fromhex(test.get("context") or "")))
+                if len(result) != 1:
+                    raise AcvpError("calculator returned a malformed ML-DSA verification result")
+                tests.append({"tcId": test["tcId"], "testPassed": result[0] == 1})
+        else:
+            raise AcvpError(f"unsupported ML-DSA mode {mode!r}")
         groups.append({"tgId": group["tgId"], "tests": tests})
     return {"vsId": vector["vsId"], "testGroups": groups}
 
@@ -800,6 +849,8 @@ def process_document(document: object, backend: Backend) -> object:
             responses.append(_shake_vector_set(vector, backend))
         elif algorithm == "ML-KEM" and revision == "FIPS203":
             responses.append(_mlkem_vector_set(vector, backend))
+        elif algorithm == "ML-DSA" and revision == "FIPS204":
+            responses.append(_mldsa_vector_set(vector, backend))
         elif algorithm == "TLS-v1.3" and revision == "RFC8446":
             responses.append(_tls13_kdf_vector_set(vector, backend))
         elif algorithm == "HMAC-SHA2-256" and revision in ("1.0", "2.0"):
@@ -865,6 +916,18 @@ class SocketBackend:
         self(OP_STOP, b"")
 
 
+def _load_mldsa_ref():
+    """mldsa_ref.py next to this file (works under python -I too)."""
+    import importlib.util
+    import sys
+    if "mldsa_ref" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("mldsa_ref", Path(__file__).resolve().parent / "mldsa_ref.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["mldsa_ref"] = module
+        spec.loader.exec_module(module)
+    return sys.modules["mldsa_ref"]
+
+
 def _load_mlkem_ref():
     """mlkem_ref.py next to this file (works under python -I too)."""
     import importlib.util
@@ -912,6 +975,21 @@ def _tls13_kdf_reference(payload: bytes) -> bytes:
 
 def reference_backend(operation: int, payload: bytes) -> bytes:
     """Host implementation used only by parser/protocol self-tests."""
+    if operation == OP_MLDSA44_KEYGEN:
+        if len(payload) != 32:
+            raise AcvpError("bad ML-DSA seed")
+        pk, sk = _load_mldsa_ref().keygen(payload)
+        return pk + sk
+    if operation == OP_MLDSA44_SIGVER:
+        if not payload:
+            raise AcvpError("short ML-DSA sigVer payload")
+        off = 1 + payload[0]
+        ctx = payload[1:off]
+        (pk_len,) = struct.unpack("!H", payload[off:off + 2]); off += 2
+        pk = payload[off:off + pk_len]; off += pk_len
+        (sig_len,) = struct.unpack("!H", payload[off:off + 2]); off += 2
+        sig = payload[off:off + sig_len]; off += sig_len
+        return bytes([_load_mldsa_ref().verify(pk, payload[off:], sig, ctx)])
     if operation in (OP_MLKEM_DECAPS, OP_MLKEM_EK_CHECK, OP_MLKEM_DK_CHECK):
         mlkem_ref = _load_mlkem_ref()
         if not payload or payload[0] > 1:

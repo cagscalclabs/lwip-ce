@@ -62,7 +62,8 @@
 
     .assume adl=1
 
-.include "scratch.inc"
+; Base of the heap workspace for the call in progress (ecc_ws.c).
+extern _tls_ecc_ws
 
 ; ===========================================================================
 ; Scratch.  The Montgomery multiply/square working set occupies the unused
@@ -98,25 +99,32 @@ __p384_fast_scratch_end:
 
 globl __p384_scratch_start
 globl __p384_scratch_end
+; Heap workspace layout (offsets from (_tls_ecc_ws), see ecc_ws.c).
+.equ __p384_f               , 0    ; f[0..13] field temporaries
+.equ __p384_r0              , __p384_f + 14*48    ; ECDH: table 3Q; verify: wNAF codes
+.equ __p384_r1              , __p384_r0 + 144    ; ECDH: table 5Q; verify: wNAF work
+.equ __p384_saved0          , __p384_r1 + 144    ; point-op input P
+.equ __p384_saved1          , __p384_saved0 + 144    ; point-op input Q
+.equ __p384_rt              , __p384_saved1 + 144    ; point-op result temp
+.equ __p384_add_result      , __p384_rt + 144    ; point_add temp; ECDH 7Q; verify 3Q
+.equ __p384_double_result   , __p384_add_result + 144    ; point_add temp; ECDH 9Q; verify 5Q
+.equ __p384_pq              , __p384_double_result + 144    ; imported peer/public point (= T[0])
+.equ __p384_acc             , __p384_pq + 144    ; ECDH: table 11Q; verify: 7Q
+.equ __p384_k               , __p384_acc + 144    ; sign: nonce k (BE); verify: u1 (LE)
+.equ __p384_x               , __p384_k + 48    ; sign: x(R) (BE);   verify: u2 (LE)
+.equ __p384_batch_z         , __p384_x + 48    ; ECDH: original Z of 3Q..15Q
+.equ WC_ZERO                 , __p384_batch_z + 7*48    ; copy of zero (never written)
+.equ WC_ONE                  , WC_ZERO + 48    ; copy of __p384_ONE
+.equ WC_P_R                  , WC_ONE + 48    ; copy of __p384_P_R
+.equ WC_P_R2                 , WC_P_R + 48    ; copy of __p384_P_R2
+.equ WC_N_R2                 , WC_P_R2 + 48    ; copy of __p384_N_R2
+.equ WC_P_B_R                , WC_N_R2 + 48    ; copy of __p384_P_B_R
+.equ __p384_WS_LEN          , WC_P_B_R + 48
+
     .section .crypto_scratch.p384,"aw",@nobits
 __p384_scratch_start:
-__p384_f:               .space 14*48    ; f[0..13] field temporaries
-__p384_tmp:             .space 48       ; generic 48-byte temporary
-__p384_tmp2:            .space 48       ; second 48-byte temporary (scalar BE)
-__p384_r0:              .space 144      ; ECDH: table 3Q; verify: wNAF codes
-__p384_r1:              .space 144      ; ECDH: table 5Q; verify: wNAF work
-__p384_saved0:          .space 144      ; point-op input P
-__p384_saved1:          .space 144      ; point-op input Q
-__p384_rt:              .space 144      ; point-op result temp
-__p384_add_result:      .space 144      ; point_add temp; ECDH 7Q; verify 3Q
-__p384_double_result:   .space 144      ; point_add temp; ECDH 9Q; verify 5Q
-__p384_pq:              .space 144      ; imported peer/public point (= T[0])
-__p384_acc:             .space 144      ; ECDH: table 11Q; verify: 7Q
-__p384_k:               .space 48       ; sign: nonce k (BE); verify: u1 (LE)
-__p384_x:               .space 48       ; sign: x(R) (BE);   verify: u2 (LE)
-__p384_batch_z:         .space 7*48     ; ECDH: original Z of 3Q..15Q
-                                        ; ECDH: k||x = 96 recoded digits
-; --- routine state ---
+__p384_tmp:             .space 48        ; generic 48-byte temporary
+__p384_tmp2:            .space 48        ; second 48-byte temporary (scalar BE)
 rt_x:                   .space 3
 rt_m:                   .space 3
 rt_top:                 .space 1
@@ -131,7 +139,7 @@ pa_lad:                 .space 1
 sm_out:                 .space 3
 sm_k:                   .space 3
 sm_pt:                  .space 3
-sm_kp:                  .space 48       ; ECDH: k' = k or n - k (LE), recoded
+sm_kp:                  .space 48        ; ECDH: k' = k or n - k (LE), recoded
 sm_bit:                 .space 1
 sm_prev:                .space 1
 sm_cnt:                 .space 3
@@ -160,10 +168,6 @@ vs_gpend:               .space 1        ; pending u1 width-5 window
 vs_gpos:                .space 3        ; low bit position of pending window
 vs_gcur:                .space 3        ; window-construction cursor
 vs_gval:                .space 1        ; pending odd value 1..31
-; --- one-level Karatsuba field-multiply workspace ---
-; mm_u holds |a0-a1| || |b0-b1| until the Montgomery reduction overwrites it.
-; km_z holds one normalized 24x24 product; km_product holds the normalized
-; 48x48 product before the existing sparse-p Montgomery recurrence consumes it.
 km_z:                   .space 48
 km_product:             .space 96
 km_asign:               .space 1        ; 0xFF iff a0 < a1
@@ -201,7 +205,7 @@ __p384_scratch_end:
 .equ PQX,  __p384_pq + 0
 .equ PQY,  __p384_pq + 48
 .equ PQZ,  __p384_pq + 96
-.equ PZERO, __p384_INF
+.equ PZERO, WC_ZERO                    ; 48 zero bytes (workspace, never written)
 ; RFC 6979 K/V live in the verify-only pq tail; they must survive the ladder.
 .equ DK_K,     __p384_pq + 0
 .equ DK_V,     __p384_pq + 48
@@ -218,35 +222,41 @@ __p384_scratch_end:
     ld      bc, \o
     ld      hl, \a
     ld      de, \b
+    call    p384_ws3                 ; workspace offsets -> addresses
     call    p384_mul_p
 .endm
 .macro FSQ o, a
     ld      bc, \o
     ld      hl, \a
+    call    p384_ws3                 ; workspace offsets -> addresses
     call    p384_sq_p
 .endm
 .macro FADD o, a, b
     ld      bc, \o
     ld      hl, \a
     ld      de, \b
+    call    p384_ws3                 ; workspace offsets -> addresses
     call    p384_fe_add
 .endm
 .macro FSUB o, a, b
     ld      bc, \o
     ld      hl, \a
     ld      de, \b
+    call    p384_ws3                 ; workspace offsets -> addresses
     call    p384_fe_sub
 .endm
 .macro OMUL o, a, b
     ld      bc, \o
     ld      hl, \a
     ld      de, \b
+    call    p384_ws3                 ; workspace offsets -> addresses
     call    p384_ord_mul
 .endm
 .macro OADD o, a, b
     ld      bc, \o
     ld      hl, \a
     ld      de, \b
+    call    p384_ws3                 ; workspace offsets -> addresses
     call    p384_ord_add
 .endm
 
@@ -2607,6 +2617,7 @@ p384_sq_p:
     FSQ     \dst, \src
   .if \n > 1
     ld      hl, \dst
+    call    p384_wsh
     ld      a, \n - 1
     call    p384_fe_sqn
   .endif
@@ -2615,6 +2626,7 @@ p384_sq_p:
 p384_fe_inv:
     ld      (inv_out), bc
     ld      de, PF12
+    call    p384_wsd
     ld      bc, 48
     ldir                            ; PF12 = x1 = a
     INV_STEP PF4,  PF12, 1,   PF12  ; x2
@@ -2631,11 +2643,13 @@ p384_fe_inv:
     INV_STEP PF13, PF13, 33,  PF8   ; 1^255 0 1^32
     FSQ     PF13, PF13
     ld      hl, PF13
+    call    p384_wsh
     ld      a, 63
     call    p384_fe_sqn             ; 0^64
     INV_STEP PF13, PF13, 30,  PF7   ; 1^30
     INV_STEP PF13, PF13, 2,   PF12  ; 0 1
     ld      hl, PF13
+    call    p384_wsh
     ld      de, (inv_out)
     ld      bc, 48
     ldir
@@ -2669,13 +2683,16 @@ p384_ord_inv:
     push    hl                          ; preserve a while table[0] is copied
     ld      hl, __p384_N_R
     ld      de, OI_TAB
+    call    p384_wsd
     ld      bc, 48
     ldir                                ; table[0] = 1 (Montgomery)
     pop     hl
     ld      de, OI_TAB + 48
+    call    p384_wsd
     ld      bc, 48
     ldir                                ; table[1] = a
     ld      hl, OI_TAB + 96
+    call    p384_wsh
     ld      (inv_exp), hl
     ld      a, 14
     ld      (inv_bit), a
@@ -2685,6 +2702,7 @@ p384_ord_inv:
     ld      de, -48
     add     hl, de
     ld      de, OI_TAB + 48
+    call    p384_wsd
     ld      bc, (inv_exp)
     call    p384_ord_mul
     ld      hl, (inv_exp)
@@ -2697,7 +2715,9 @@ p384_ord_inv:
 ; The leading exponent nibble is F, so start at a^15 and process the
 ; remaining 95 nibbles without a leading four-square group.
     ld      hl, OI_TAB + 15*48
+    call    p384_wsh
     ld      de, PF13
+    call    p384_wsd
     ld      bc, 48
     ldir
     ld      a, 0x0F                    ; low nibble of the leading 0xFF byte
@@ -2726,6 +2746,7 @@ p384_ord_inv:
     dec     (hl)
     jr      nz, .Loi_byte
     ld      hl, PF13
+    call    p384_wsh
     ld      de, (inv_out)
     ld      bc, 48
     ldir
@@ -2752,11 +2773,14 @@ p384_ord_inv:
     add     hl, de                      ; 44a
     add     hl, de                      ; 48a
     ld      de, OI_TAB
+    call    p384_wsd
     add     hl, de
     push    hl
     pop     de
     ld      hl, PF13
+    call    p384_wsh
     ld      bc, PF13
+    call    p384_wsb
     call    p384_ord_mul
     ret
 
@@ -2781,38 +2805,60 @@ p384_ord_inv:
 p384_ord_inv_vt:
     push    bc
     ld      de, IVU
+    call    p384_wsd
     ld      bc, 48
     ldir                                ; u = a
     ld      hl, __p384_N
     ld      de, IVV
+    call    p384_wsd
     ld      c, 48
     ldir                                ; v = n
     ld      hl, IVX1
+    call    p384_wsh
     ld      (hl), 0
     ld      de, IVX1 + 1
+    call    p384_wsd
     ld      c, 95
     ldir                                ; x1 = x2 = 0
     ld      a, 1
-    ld      (IVX1), a                   ; x1 = 1
+    push    hl
+    ld      hl, IVX1
+    call    p384_wsh
+    ld      (hl), a                    ; x1 = 1
+    pop     hl
 .Liv_loop:
-    ld      a, (IVU)
+    push    hl
+    ld      hl, IVU
+    call    p384_wsh
+    ld      a, (hl)                    
+    pop     hl
     rrca
     jr      c, .Liv_v
     ld      hl, IVU
+    call    p384_wsh
     ld      de, IVX1
+    call    p384_wsd
     call    .Liv_halve
     jr      .Liv_loop
 .Liv_v:
-    ld      a, (IVV)
+    push    hl
+    ld      hl, IVV
+    call    p384_wsh
+    ld      a, (hl)                    
+    pop     hl
     rrca
     jr      c, .Liv_cmp
     ld      hl, IVV
+    call    p384_wsh
     ld      de, IVX2
+    call    p384_wsd
     call    .Liv_halve
     jr      .Liv_v
 .Liv_cmp:                               ; u, v odd: compare from the top
     ld      hl, IVU + 47
+    call    p384_wsh
     ld      de, IVV + 47
+    call    p384_wsd
     ld      b, 48
 .Liv_c:
     ld      a, (de)
@@ -2826,26 +2872,36 @@ p384_ord_inv_vt:
     jr      nz, .Liv_vsub               ; v > u   (equal falls through)
 .Liv_usub:
     ld      hl, IVU
+    call    p384_wsh
     ld      de, IVV
+    call    p384_wsd
     call    .Liv_sub48                  ; u -= v
     ld      hl, IVX1
+    call    p384_wsh
     ld      de, IVX2
+    call    p384_wsd
     call    .Liv_subn                   ; x1 -= x2 (mod n)
     ld      hl, IVU
+    call    p384_wsh
     call    p384_ct_is_zero
     inc     a
-    jr      nz, .Liv_loop
+    jp      nz, .Liv_loop
     pop     de                          ; u = 0: v = 1, out = x2
     ld      hl, IVX2
+    call    p384_wsh
     ld      bc, 48
     ldir
     ret
 .Liv_vsub:
     ld      hl, IVV
+    call    p384_wsh
     ld      de, IVU
+    call    p384_wsd
     call    .Liv_sub48                  ; v -= u
     ld      hl, IVX2
+    call    p384_wsh
     ld      de, IVX1
+    call    p384_wsd
     call    .Liv_subn                   ; x2 -= x1 (mod n)
     jp      .Liv_loop
 ; (HL) = (HL) - (DE) mod n, both < n.  Clobbers AF, B, DE, HL.
@@ -2992,7 +3048,9 @@ p384_point_select:
 ; across the inversion, then move to the now-dead batch-Z buffer.
 .macro WS_ZSAVE pt, j
     ld      hl, \pt + 96
+    call    p384_wsh
     ld      de, __p384_batch_z + 48*\j
+    call    p384_wsd
     ld      bc, 48
     ldir
 .endm
@@ -3022,7 +3080,9 @@ p384_ws_normalize:
     WS_PREFIX __p384_rt, __p384_acc + 96, 5
     WS_PREFIX PS1, __p384_rt + 96, 6
     ld      hl, PS1Z
+    call    p384_wsh
     ld      bc, PF3
+    call    p384_wsb
     call    p384_fe_inv                  ; PF3 = 1 / product(Z1..Z7)
     WS_NORMALIZE PS1, __p384_rt + 96, 6
     WS_NORMALIZE __p384_rt, __p384_acc + 96, 5
@@ -3030,13 +3090,17 @@ p384_ws_normalize:
     WS_NORMALIZE __p384_double_result, __p384_add_result + 96, 3
     WS_NORMALIZE __p384_add_result, __p384_r1 + 96, 2
     WS_NORMALIZE __p384_r1, __p384_r0 + 96, 1
-    WS_NORMALIZE __p384_r0, __p384_P_R, 0
+    WS_NORMALIZE __p384_r0, WC_P_R, 0
     ld      hl, __p384_rt
+    call    p384_wsh
     ld      de, __p384_batch_z
+    call    p384_wsd
     ld      bc, 96
     ldir                                ; T6 = 13Q, affine
     ld      hl, PS1
+    call    p384_wsh
     ld      de, __p384_batch_z + 96
+    call    p384_wsd
     ld      bc, 96
     ldir                                ; T7 = 15Q, affine; PS1 now free
     ret
@@ -3126,6 +3190,7 @@ p384_bit_k:
     srl     h
     rr      l                           ; HL = byte index j >> 3
     ld      de, __p384_k
+    call    p384_wsd
     add     hl, de
     ld      a, (hl)
     jr      .Lbk_ent
@@ -3145,17 +3210,22 @@ p384_vs_qadd:
     cp      a, 1
     jr      z, .Lqa_q                   ; |d| = 1: use Q (pq)
     ld      hl, VS_T3                   ; |d| = 3, 5, 7: pick affine table entry
+    call    p384_wsh
     cp      a, 3
     jr      z, .Lqa_cp
     ld      hl, VS_T5
+    call    p384_wsh
     cp      a, 5
     jr      z, .Lqa_cp
     ld      hl, VS_T7
+    call    p384_wsh
     jr      .Lqa_cp
 .Lqa_q:
     ld      hl, __p384_pq               ; Q is affine (Z = R)
+    call    p384_wsh
 .Lqa_cp:                                ; copy X || Y (96 bytes); all entries affine
     ld      de, PS1
+    call    p384_wsd
     ld      bc, 96
     ldir
     call    .Lqa_neg
@@ -3188,6 +3258,7 @@ p384_verify_shamir:
     srl     h
     rr      l
     ld      de, VS_DIG
+    call    p384_wsd
     add     hl, de
     ld      a, (hl)
     ld      hl, vs_i
@@ -3275,6 +3346,7 @@ p384_verify_shamir:
     ld      de, __p384_GTAB
     add     hl, de
     ld      de, PS1
+    call    p384_wsd
     ld      bc, 96
     ldir
     call    p384_point_add_affine
@@ -3322,11 +3394,14 @@ p384_affine_export:
     inc     a
     ret     z
     ld      bc, PF0
+    call    p384_wsb
     call    p384_fe_inv
     FSQ     PF1, PF0
     ld      hl, (ae_pt)
     ld      de, PF1
+    call    p384_wsd
     ld      bc, PF2
+    call    p384_wsb
     call    p384_mul_p
     ld      hl, (ae_y)
     add     hl, de
@@ -3338,15 +3413,19 @@ p384_affine_export:
     ld      de, 48
     add     hl, de
     ld      de, PF1
+    call    p384_wsd
     ld      bc, PF3
+    call    p384_wsb
     call    p384_mul_p
-    FMUL    PF3, PF3, __p384_ONE
+    FMUL    PF3, PF3, WC_ONE
     ld      hl, PF3
+    call    p384_wsh
     ld      de, (ae_y)
     call    p384_rev48
 .Lae_noy:
-    FMUL    PF2, PF2, __p384_ONE
+    FMUL    PF2, PF2, WC_ONE
     ld      hl, PF2
+    call    p384_wsh
     ld      de, (ae_x)
     call    p384_rev48
     ld      a, 1
@@ -3361,15 +3440,15 @@ p384_affine_export:
 ; ===========================================================================
 ; Public API: publickey / secret / verify
 ; ===========================================================================
-    globl   _tls_p384_publickey
-    .type   _tls_p384_publickey, @function
-    globl   _tls_p384_secret
-    .type   _tls_p384_secret, @function
-    globl   _tls_p384_verify
-    .type   _tls_p384_verify, @function
+    globl   _tls_p384_publickey_core
+    .type   _tls_p384_publickey_core, @function
+    globl   _tls_p384_secret_core
+    .type   _tls_p384_secret_core, @function
+    globl   _tls_p384_verify_core
+    .type   _tls_p384_verify_core, @function
 
 ; bool tls_p384_publickey(uint8_t pub[97], const uint8_t priv[48])
-_tls_p384_publickey:
+_tls_p384_publickey_core:
     push    ix
     ld      ix, 0
     add     ix, sp
@@ -3381,6 +3460,7 @@ _tls_p384_publickey:
     call    p384_null
     jr      z, .Lpk_fail
     ld      hl, PF0
+    call    p384_wsh
     ld      de, (ix + 9)
     ld      iy, __p384_N
     ld      c, 1
@@ -3388,6 +3468,7 @@ _tls_p384_publickey:
     or      a, a
     jr      z, .Lpk_fail
     ld      hl, __p384_saved0
+    call    p384_wsh
     ld      de, (ix + 9)
     call    p384_comb_mul           ; saved0 = priv G (fixed-base comb)
     ld      hl, (ix + 6)
@@ -3399,6 +3480,7 @@ _tls_p384_publickey:
     push    hl
     pop     bc
     ld      hl, __p384_saved0
+    call    p384_wsh
     call    p384_affine_export
     jp      p384_exit
 .Lpk_fail:
@@ -3407,7 +3489,7 @@ _tls_p384_publickey:
 
 ; bool tls_p384_secret(uint8_t ss[48], const uint8_t priv[48],
 ;                      const uint8_t peer[97])
-_tls_p384_secret:
+_tls_p384_secret_core:
     push    ix
     ld      ix, 0
     add     ix, sp
@@ -3419,6 +3501,7 @@ _tls_p384_secret:
     call    p384_null
     jr      z, .Lss_fail
     ld      hl, PF0
+    call    p384_wsh
     ld      de, (ix + 9)
     ld      iy, __p384_N
     ld      c, 1
@@ -3434,6 +3517,7 @@ _tls_p384_secret:
     ld      de, (ix + 9)
     call    p384_ws_mul             ; pq = priv Q (constant-time window)
     ld      hl, __p384_pq
+    call    p384_wsh
     ld      de, (ix + 6)
     ld      bc, 0
     call    p384_affine_export
@@ -3444,7 +3528,7 @@ _tls_p384_secret:
 
 ; bool tls_p384_verify(const uint8_t sig[96], const uint8_t hash[48],
 ;                      const uint8_t pub[97])
-_tls_p384_verify:
+_tls_p384_verify_core:
     push    ix
     ld      ix, 0
     add     ix, sp
@@ -3462,6 +3546,7 @@ _tls_p384_verify:
     or      a, a
     jp      z, .Lvf_fail
     ld      hl, PF0
+    call    p384_wsh
     ld      de, (ix + 6)
     ld      iy, __p384_N
     ld      c, 1
@@ -3473,6 +3558,7 @@ _tls_p384_verify:
     add     hl, de
     ex      de, hl
     ld      hl, PF1
+    call    p384_wsh
     ld      iy, __p384_N
     ld      c, 1
     call    p384_import_be
@@ -3480,17 +3566,21 @@ _tls_p384_verify:
     jp      z, .Lvf_fail
     ld      hl, (ix + 9)
     ld      de, PF2
+    call    p384_wsd
     call    p384_rev48
     ld      hl, PF2
+    call    p384_wsh
     ld      de, __p384_N
     ld      c, 0
     call    p384_reduce_top
     ; w = s^-1 by binary extended Euclid on the plain integer s (public:
     ; variable time is fine), then u1 = e w, u2 = r w as plain integers.
     ld      hl, PF1
+    call    p384_wsh
     ld      bc, PF7
+    call    p384_wsb
     call    p384_ord_inv_vt             ; f7 = w = s^-1 (plain)
-    OMUL    PF8, PF7, __p384_N_R2       ; f8 = w R
+    OMUL    PF8, PF7, WC_N_R2       ; f8 = w R
     OMUL    __p384_k, PF2, PF8          ; u1 = e w   (plain, < n)
     OMUL    __p384_x, PF0, PF8          ; u2 = r w   (plain, < n)
     call    p384_verify_shamir          ; saved0 = u1 G + u2 Q
@@ -3501,6 +3591,7 @@ _tls_p384_verify:
     ; (< p), so Z == 0 mod p iff all 48 bytes are zero; with Z = 0 the
     ; projective test below would degenerate to X == 0.
     ld      hl, PS0Z
+    call    p384_wsh
     call    p384_ct_is_zero
     or      a, a
     jp      nz, .Lvf_fail
@@ -3509,17 +3600,21 @@ _tls_p384_verify:
     ; r is re-read from sig (f0 has been clobbered by the scalar multiplies).
     ld      hl, (ix + 6)
     ld      de, PF8
+    call    p384_wsd
     call    p384_rev48                  ; f8 = r (LE, < n < p)
     call    .Lvf_xchk
     or      a, a
     jp      nz, p384_exit               ; A = 1
     ld      hl, PF8
+    call    p384_wsh
     ld      de, __p384_N
     ld      iy, PF8
+    call    p384_wsy
     call    p384_add48                  ; f8 = r + n
     or      a, a
     jp      nz, .Lvf_fail               ; >= 2^384
     ld      hl, PF8
+    call    p384_wsh
     ld      de, __p384_P
     call    p384_raw_ge
     or      a, a
@@ -3528,11 +3623,13 @@ _tls_p384_verify:
     jp      p384_exit
 ; A = 1 iff X(saved0) == f8 * Z(saved0)^2 (mod p), f8 < p.  Uses f9, f10.
 .Lvf_xchk:
-    FMUL    PF9, PF8, __p384_P_R2       ; f8 into the Montgomery domain
+    FMUL    PF9, PF8, WC_P_R2       ; f8 into the Montgomery domain
     FSQ     PF10, PS0Z
     FMUL    PF9, PF9, PF10
     ld      hl, PF9
+    call    p384_wsh
     ld      de, PS0X
+    call    p384_wsd
     jp      p384_eq48
 .Lvf_fail:
     xor     a, a
@@ -3549,8 +3646,8 @@ _tls_p384_verify:
     extern  _tls_crypto_guard_enable
     extern  _tls_crypto_guard_disable
 
-    globl   _tls_p384_sign
-    .type   _tls_p384_sign, @function
+    globl   _tls_p384_sign_core
+    .type   _tls_p384_sign_core, @function
 
 ; p384_hmac: out = HMAC-SHA384(key[48], msg[len]).
 ; In: HL=out, DE=key, BC=msg, A=len (<=255).  out may alias key or msg.
@@ -3569,14 +3666,17 @@ p384_hmac:
     ld      hl, (hm_msg)
     push    hl
     ld      hl, DK_CTX
+    call    p384_wsh
     push    hl
     call    _tls_sha384_update
     pop     hl
     pop     hl
     pop     hl
     ld      hl, DK_INNER
+    call    p384_wsh
     push    hl
     ld      hl, DK_CTX
+    call    p384_wsh
     push    hl
     call    _tls_sha384_digest
     pop     hl
@@ -3586,8 +3686,10 @@ p384_hmac:
     ld      hl, 48
     push    hl
     ld      hl, DK_INNER
+    call    p384_wsh
     push    hl
     ld      hl, DK_CTX
+    call    p384_wsh
     push    hl
     call    _tls_sha384_update
     pop     hl
@@ -3596,6 +3698,7 @@ p384_hmac:
     ld      hl, (hm_out)
     push    hl
     ld      hl, DK_CTX
+    call    p384_wsh
     push    hl
     call    _tls_sha384_digest
     pop     hl
@@ -3604,6 +3707,7 @@ p384_hmac:
 ; In: A = pad byte.  DK_PAD = (key || 0^128) ^ A^128; init ctx; absorb pad.
 .Lhm_keyed_init:
     ld      hl, DK_PAD
+    call    p384_wsh
     ld      b, 128
 .Lhm_fill:
     ld      (hl), a
@@ -3611,6 +3715,7 @@ p384_hmac:
     djnz    .Lhm_fill
     ld      hl, (hm_key)
     ld      de, DK_PAD
+    call    p384_wsd
     ld      b, 48
 .Lhm_xor:
     ld      a, (de)
@@ -3620,14 +3725,17 @@ p384_hmac:
     inc     de
     djnz    .Lhm_xor
     ld      hl, DK_CTX
+    call    p384_wsh
     push    hl
     call    _tls_sha384_init
     pop     hl
     ld      hl, 128
     push    hl
     ld      hl, DK_PAD
+    call    p384_wsh
     push    hl
     ld      hl, DK_CTX
+    call    p384_wsh
     push    hl
     call    _tls_sha384_update
     pop     hl
@@ -3638,13 +3746,17 @@ p384_hmac:
 ; RFC 6979 section 3.2 nonce for (dk_hash, dk_priv) -> __p384_k (BE).
 p384_det_k:
     ld      hl, DK_K
+    call    p384_wsh
     ld      (hl), 0
     ld      de, DK_K + 1
+    call    p384_wsd
     ld      bc, 47
     ldir
     ld      hl, DK_V
+    call    p384_wsh
     ld      (hl), 1
     ld      de, DK_V + 1
+    call    p384_wsd
     ld      bc, 47
     ldir
     ld      hl, (dk_hash)
@@ -3656,6 +3768,7 @@ p384_det_k:
     call    p384_reduce_top
     ld      hl, __p384_tmp
     ld      de, DK_H1
+    call    p384_wsd
     call    p384_rev48
     xor     a, a
     call    .Ldk_round
@@ -3663,16 +3776,22 @@ p384_det_k:
     call    .Ldk_round
 .Ldk_gen:
     ld      hl, DK_V
+    call    p384_wsh
     ld      de, DK_K
+    call    p384_wsd
     ld      bc, DK_V
+    call    p384_wsb
     ld      a, 48
     call    p384_hmac
     ld      hl, DK_V
+    call    p384_wsh
     ld      de, __p384_k
+    call    p384_wsd
     ld      bc, 48
     ldir
     ld      hl, __p384_tmp
     ld      de, __p384_k
+    call    p384_wsd
     ld      iy, __p384_N
     ld      c, 1
     call    p384_import_be
@@ -3680,27 +3799,37 @@ p384_det_k:
     ret     nz
 p384_det_k_continue:
     ld      hl, DK_V
+    call    p384_wsh
     ld      de, DK_RFC
+    call    p384_wsd
     ld      bc, 48
     ldir
     xor     a, a
     ld      (de), a
     ld      hl, DK_K
+    call    p384_wsh
     ld      de, DK_K
+    call    p384_wsd
     ld      bc, DK_RFC
+    call    p384_wsb
     ld      a, 49
     call    p384_hmac
     ld      hl, DK_V
+    call    p384_wsh
     ld      de, DK_K
+    call    p384_wsd
     ld      bc, DK_V
+    call    p384_wsb
     ld      a, 48
     call    p384_hmac
-    jr      .Ldk_gen
+    jp      .Ldk_gen
 ; In: A = separator byte.  K = HMAC(K, V||A||priv||h1); V = HMAC(K, V).
 .Ldk_round:
     push    af
     ld      hl, DK_V
+    call    p384_wsh
     ld      de, DK_RFC
+    call    p384_wsd
     ld      bc, 48
     ldir
     pop     af
@@ -3710,22 +3839,29 @@ p384_det_k_continue:
     ld      bc, 48
     ldir
     ld      hl, DK_H1
+    call    p384_wsh
     ld      bc, 48
     ldir
     ld      hl, DK_K
+    call    p384_wsh
     ld      de, DK_K
+    call    p384_wsd
     ld      bc, DK_RFC
+    call    p384_wsb
     ld      a, 145
     call    p384_hmac
     ld      hl, DK_V
+    call    p384_wsh
     ld      de, DK_K
+    call    p384_wsd
     ld      bc, DK_V
+    call    p384_wsb
     ld      a, 48
     jp      p384_hmac
 
 ; bool tls_p384_sign(uint8_t sig[96], const uint8_t hash[48],
 ;                    const uint8_t priv[48])
-_tls_p384_sign:
+_tls_p384_sign_core:
     push    ix
     ld      ix, 0
     add     ix, sp
@@ -3740,6 +3876,7 @@ _tls_p384_sign:
     call    p384_null
     jp      z, .Lsg_fail
     ld      hl, PF0
+    call    p384_wsh
     ld      de, (ix + 12)
     ld      iy, __p384_N
     ld      c, 1
@@ -3758,41 +3895,56 @@ _tls_p384_sign:
     ; RFC 6979's SHA-384 (.sha384.reloc) reuses the fast-RAM window.
     call    p384_reloc_load_all
     ld      hl, __p384_saved0
+    call    p384_wsh
     ld      de, __p384_k
+    call    p384_wsd
     call    p384_comb_mul           ; R = k G (fixed-base comb)
     ld      hl, __p384_saved0
+    call    p384_wsh
     ld      de, __p384_x
+    call    p384_wsd
     ld      bc, 0
     call    p384_affine_export
     or      a, a
     jp      z, .Lsg_fail
     ld      hl, PF2
+    call    p384_wsh
     ld      de, __p384_x
+    call    p384_wsd
     call    p384_order_import
     ld      hl, PF3
+    call    p384_wsh
     ld      de, (ix + 12)
     call    p384_order_import
     ld      hl, PF4
+    call    p384_wsh
     ld      de, (ix + 9)
     call    p384_order_import
     ld      hl, PF5
+    call    p384_wsh
     ld      de, __p384_k
+    call    p384_wsd
     call    p384_order_import
     OMUL    PF6, PF2, PF3
     OADD    PF6, PF6, PF4
     ld      hl, PF5
+    call    p384_wsh
     ld      bc, PF7
+    call    p384_wsb
     call    p384_ord_inv
     OMUL    PF6, PF6, PF7
     ld      hl, PF2
+    call    p384_wsh
     call    p384_ct_is_zero
     inc     a
     jp      z, .Lsg_retry
     ld      hl, PF6
+    call    p384_wsh
     call    p384_ct_is_zero
     inc     a
     jp      z, .Lsg_retry
     ld      hl, PF2
+    call    p384_wsh
     ld      de, (ix + 6)
     call    p384_order_export
     ld      hl, (ix + 6)
@@ -3800,6 +3952,7 @@ _tls_p384_sign:
     add     hl, de
     ex      de, hl
     ld      hl, PF6
+    call    p384_wsh
     call    p384_order_export
     ld      a, 1
     jp      p384_exit
@@ -4058,3 +4211,9 @@ relocation_p384_end:
     .section .text.__p384,"ax",@progbits
 
     .section .note.GNU-stack,"",@progbits
+
+; Size of the heap workspace (ecc_ws.c allocates it per public call).
+    .section .rodata._tls_p384_ws_len,"a",@progbits
+    globl  _tls_p384_ws_len
+_tls_p384_ws_len:
+    .d24    __p384_WS_LEN

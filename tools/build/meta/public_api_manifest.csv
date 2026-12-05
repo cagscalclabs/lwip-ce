@@ -864,3 +864,16 @@ func,tls_mlkem768_check_ek,cryptography,src/tls/includes/mlkem.h,lwip/cryptograp
 func,tls_mlkem768_check_dk,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
 func,tls_mlkem768_workspace_size,cryptography,src/tls/includes/mlkem.h,lwip/cryptography/mlkem.h
 func,tls_key_schedule_handshake_secret,cryptography,src/tls/includes/hkdf.h,lwip/cryptography/hkdf.h
+func,tls_mldsa44_keygen,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+func,tls_mldsa44_keygen_internal,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+func,tls_mldsa44_sign_init,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+func,tls_mldsa44_sign_update,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+func,tls_mldsa44_sign_final,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+func,tls_mldsa44_sign,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+func,tls_mldsa44_verify_init,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+func,tls_mldsa44_verify_update,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+func,tls_mldsa44_verify_final,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+func,tls_mldsa44_verify,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+func,tls_mldsa44_workspace_size,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+struct,tls_mldsa44_verify_ctx,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+struct,tls_mldsa44_sign_ctx,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h

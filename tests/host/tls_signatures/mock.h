@@ -51,7 +51,6 @@ bool tls_rsa_encrypt(const uint8_t *in, size_t len, uint8_t *out,
     return true;
 }
 static size_t allocated;
-uint8_t __rsa_transient[RSA_TRANSIENT_SIZE];
 static struct tls_truststore_entry *root_entry;
 static struct tls_truststore_entry *root_candidates[2];
 static size_t root_candidate_count;

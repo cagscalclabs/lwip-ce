@@ -53,8 +53,9 @@ globl _powmod_exp_u24
 ; and the RNG scratch — see linker_script_lwip.ld.
 ;void powmod_exp_u24(uint16_t size, uint8_t *restrict base, uint24_t exp, const uint8_t *restrict mod);
 
-; __tls_scratch / __tls_scratch_end are linker aliases for the RSA/HKDF member
-; of the general BSS crypto overlay. Reference them as externals here.
+; The acc/tmp working area (2*size bytes) is a per-call heap block owned by
+; rsa.c: _tls_powmod_ws_end points one past its end and is set only while a
+; powmod call is in progress.
 
    .equ   Lret,  6                 ; frame of _powmod_exp_u24_impl
    .equ   Lsize, Lret  + 3
@@ -189,7 +190,8 @@ _powmod_exp_u24:
 .Lorch_text:
    ld   bc, (.LS)                  ; size (clean 24-bit, from the trampoline)
    ld   (ix + Lsize), bc
-   ld   hl, __tls_scratch_end - 1
+   ld   hl, (_tls_powmod_ws_end)
+   dec   hl
    ld   (ix + Lacc), hl            ; acc lsb = end - 1
    or   a, a
    sbc   hl, bc
@@ -482,7 +484,7 @@ _powmod_exp_u24:
 
 .section	.powmod.reloc,"ax",@progbits
 
-.include "scratch.inc"
+extern _tls_powmod_ws_end
 
 _powmod_reloc_run_start:
 _powmod_exp_u24_impl:

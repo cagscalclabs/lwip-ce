@@ -6,7 +6,7 @@
 NAME = XHYBRID
 ICON = icon.png
 ARCHIVED = YES
-BSSHEAP_LOW = 0xD072C6
+BSSHEAP_LOW = 0xD06AC6
 DESCRIPTION = "tls hybrid key share test"
 COMPRESSED = YES
 

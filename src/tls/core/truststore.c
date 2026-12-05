@@ -262,13 +262,13 @@ static void tls_truststore_invalidate(tls_truststore_status_t status)
 
 tls_truststore_status_t tls_truststore_init(void)
 {
-    /* Decrypted-signature output uses the shared static RSA scratch region
-     * (.bss) instead of a 256-byte stack local, to keep the deep
-     * truststore->rsa->powmod call chain off the eZ80 stack. */
-    uint8_t *d_sig = __rsa_transient;
+    /* The decrypted signature lives in the heap block t rather than in a
+     * 256-byte stack local, to keep the deep truststore->rsa->powmod call
+     * chain off the eZ80 stack; t is wiped when it is freed. */
     struct {
         struct tls_hash_context hash_ctx;
         uint8_t tstore_hash[TLS_SHA256_DIGEST_LEN];
+        uint8_t d_sig[TRUSTSTORE_SIG_LEN];
     } *t;
     tls_truststore_status_t result;
 
@@ -347,7 +347,7 @@ tls_truststore_status_t tls_truststore_init(void)
         sizeof(trust_store_exp), trust_store_exp,
         sizeof(trust_store_pubkey), trust_store_pubkey,
     };
-    if (!tls_rsa_decrypt_signature(header->sig, TRUSTSTORE_SIG_LEN, d_sig, &trust_store_key))
+    if (!tls_rsa_decrypt_signature(header->sig, TRUSTSTORE_SIG_LEN, t->d_sig, &trust_store_key))
     {
         tls_scratch_free(t, sizeof(*t));
         file_fn.ti_close(ts_h);
@@ -357,8 +357,8 @@ tls_truststore_status_t tls_truststore_init(void)
     }
     TS_TRACE("E5 pss verify");
     // Verify the signature
-    bool verified = tls_rsa_pss_verify(d_sig, TRUSTSTORE_SIG_LEN, t->tstore_hash, t->hash_ctx.digestlen, TLS_HASH_SHA256);
-    tls_secure_memzero(d_sig, TRUSTSTORE_SIG_LEN);
+    bool verified = tls_rsa_pss_verify(t->d_sig, TRUSTSTORE_SIG_LEN, t->tstore_hash, t->hash_ctx.digestlen, TLS_HASH_SHA256);
+    tls_secure_memzero(t->d_sig, TRUSTSTORE_SIG_LEN);
     if (verified &&
         !tls_truststore_validate_layout(header, truststore_size,
                                         NULL, NULL, NULL, NULL))

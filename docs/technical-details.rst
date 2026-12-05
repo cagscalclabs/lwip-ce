@@ -42,16 +42,39 @@ lwIP-CE is an oddity with regard to heap usage because the application itself ne
 some heap space of its own. However, when you use lwIP-CE as a dylib (via LibLoad),
 the heap allocations of the app are not active or initialized. This was solved by:
 
-- Setting lwIP-CE's ``BSSHEAP_HIGH`` to ``0xD072C6`` causing the app to build with only 8 KiB of BSS/Heap space. This was precomputed to fit the needed space plus some headroom.
-- Direct developers building with lwIP-CE to set ``BSSHEAP_LOW`` to ``0xD072C6`` in their program's makefile. This ensures that the caller does not clash with the library's heap usage.
+- Setting lwIP-CE's ``BSSHEAP_HIGH`` to ``0xD06AC6`` causing the app to build with only 6 KiB of BSS/Heap space. This holds lwIP-CE's ``.data``, its ``.bss`` and a small crypto-scratch overlay, with some headroom.
+- Direct developers building with lwIP-CE to set ``BSSHEAP_LOW`` to ``0xD06AC6`` in their program's makefile. This ensures that the caller does not clash with the library's heap usage.
+
+The window stays small because the large cryptographic workspaces are not in
+it. P-256 and P-384 point and scalar arrays, the ML-KEM and ML-DSA workspaces,
+RSA's modular-exponentiation working area and its decoded-signature buffer,
+and the HKDF label builder are each taken from your program's heap for the
+duration of one operation, then wiped and freed. Only the small state those
+routines use on every step (the field-multiply buffers and loop state) stays
+in the reserved window.
+
+A TLS handshake takes one shared block of about 2.8 KiB from your heap before
+its first cryptographic operation and returns it when the handshake finishes,
+so the handshake cannot run out of memory halfway through. If the heap cannot
+supply the block, the handshake waits 2 seconds while the rest of the stack
+keeps running and tries again, up to 3 more times, before the connect fails
+with an out-of-memory error. Cryptographic calls your program makes directly
+take their workspace for the length of the call: P-384 needs about 2.6 KiB and
+ML-DSA-44 about 6.2 KiB (verification, key generation) or 7.7 KiB (signing). The block and these workspaces are reported as TLS
+memory in ``mem_get_stats()``.
 
 The practical consequence for **consumer programs**: you must move your own
-``BSSHEAP_LOW`` up by 8 KiB so your variables start *above* lwIP-CE's reserved
+``BSSHEAP_LOW`` up by 6 KiB so your variables start *above* lwIP-CE's reserved
 window. In other words, link with:
 
 .. code-block:: text
 
-   BSSHEAP_LOW = 0xD072C6
+   BSSHEAP_LOW = 0xD06AC6
+
+lwIP-CE 3.4.0 and earlier reserved 8 KiB (``BSSHEAP_LOW = 0xD072C6``). A program
+linked with the older value still works with 4.0.0. A program linked with
+``0xD06AC6`` must not be run with 3.4.0 or earlier installed; libload enforces
+this for programs linked against the 4.0.0 library (library version 5).
 
 If you leave ``BSSHEAP_LOW`` at the default, your program's BSS and lwIP-CE's
 will overlap, and you will have very bad things happen.

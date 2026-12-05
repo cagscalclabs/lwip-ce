@@ -6,7 +6,6 @@
 #include "hash.h"
 #include "rsa.h"
 
-uint8_t __rsa_transient[RSA_TRANSIENT_SIZE];
 
 void lwip_event_emit_code(uint8_t module, uint8_t kind, uint32_t loc, uint16_t extra)
 {

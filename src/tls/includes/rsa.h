@@ -19,14 +19,10 @@
 #define RSA_MODULUS_MAX_SUPPORTED (4096 >> 3)
 #define RSA_MODULUS_MIN_SUPPORTED (2048 >> 3)
 
-/* RSA result/transient buffer: decoded signature, OAEP plaintext, etc.
- * Occupies the bottom RSA_TRANSIENT_SIZE bytes of the shared scratch region.
- * powmod's Lacc/Ltmp working area lives at the top (last 2*mod_len bytes)
- * and never overlaps this region. */
+/* Largest decoded-signature (EM) buffer a caller needs: one modulus. Callers
+ * allocate it per operation (tls_scratch_alloc); powmod's own 2*mod_len
+ * working area is a separate per-call heap block owned by rsa.c. */
 #define RSA_TRANSIENT_SIZE RSA_MODULUS_MAX_SUPPORTED  /* 512 bytes for RSA-4096 */
-extern uint8_t __rsa_transient[RSA_TRANSIENT_SIZE];
-/* Top of the shared scratch region; used to locate powmod's working area. */
-extern uint8_t __tls_scratch_end[];
 
 #define RSA_PUBLIC_EXP 65537
 

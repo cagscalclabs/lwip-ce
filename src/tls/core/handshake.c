@@ -5535,8 +5535,8 @@ static bool tls_certverify_rsa_pss_sha256(struct tls_handshake_context *ctx,
         goto cleanup;
     }
 
-    em = __rsa_transient;
-    if (!tls_rsa_decrypt_signature(sig, sig_len, em, rsa))
+    em = tls_scratch_alloc(rsa->mod_len);
+    if (!em || !tls_rsa_decrypt_signature(sig, sig_len, em, rsa))
     {
         goto cleanup;
     }
@@ -5550,7 +5550,7 @@ static bool tls_certverify_rsa_pss_sha256(struct tls_handshake_context *ctx,
 cleanup:
     if (em)
     {
-        tls_secure_memzero(em, rsa->mod_len);
+        tls_scratch_free(em, rsa->mod_len);
     }
     tls_scratch_free(cv, sizeof(*cv));
     return ok;

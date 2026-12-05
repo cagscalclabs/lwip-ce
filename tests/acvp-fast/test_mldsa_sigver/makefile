@@ -1,0 +1,4 @@
+NAME = AVMLDSV
+ACVP_ALGORITHM = ML-DSA
+ACVP_PRIMITIVE = 25
+include ../suite.mk

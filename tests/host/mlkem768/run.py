@@ -23,6 +23,6 @@ with tempfile.TemporaryDirectory() as tmp:
     binary = Path(tmp) / "test"
     subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-g",
                     "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                    str(here / "test.c"), str(here.parent / "mlkem" / "host_shims.c"),
+                    str(here / "test.c"), str(here.parent / "mlkem" / "host_shims.c"), str(here.parent / "mlkem" / "heap_shim.c"),
                     str(root / "src/tls/core/sha3.c"), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], input="\n".join(lines) + "\n", text=True, check=True)

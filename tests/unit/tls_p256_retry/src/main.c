@@ -10,12 +10,20 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <ti/screen.h>
 #include <ti/getkey.h>
 
 extern bool p256_test_retry_k(uint8_t out_k[32], const uint8_t hash[32],
                               const uint8_t priv[32]);
+
+/* In the library, ecc_ws.c owns these. This static build calls the engine
+ * directly, so it supplies the heap workspace itself (zeroed, as ecc_ws.c
+ * does) and the powmod pointer that the linked rsa.s references. */
+extern const uint24_t tls_p256_ws_len;
+uint8_t *tls_ecc_ws;
+uint8_t *tls_powmod_ws_end;
 
 /* RFC 6979 A.2.5 "sample" key and SHA-256("sample"). */
 static const uint8_t sample_private[32] = {
@@ -54,8 +62,9 @@ int main(void)
     int failures = 0;
 
     memset(k, 0, sizeof(k));
+    tls_ecc_ws = calloc(1, tls_p256_ws_len);
 
-    if (!p256_test_retry_k(k, sample_hash, sample_private))
+    if (tls_ecc_ws == NULL || !p256_test_retry_k(k, sample_hash, sample_private))
     {
         failures++;
     }

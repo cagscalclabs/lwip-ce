@@ -6,6 +6,9 @@ on:
     branches:
       - master
   pull_request:
+    # ready_for_review: a draft skips the RFC review (tests.yml), so leaving
+    # draft must re-run the pipeline for the review to happen.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -315,10 +318,16 @@ jobs:
               .build_succeeded == true and
               .checks_succeeded == true and
               (.checks | length > 0) and
-              ([.checks[]] | all(. == true))
+              ([.checks | to_entries[]
+                | select(.key != "rfc" or .value != null)
+                | .value] | all(. == true))
             ' <<< "$BITMAP" >/dev/null; then
               can_merge=true
-              reason="Build prerequisites and every test, including RFC compliance, passed."
+              if jq -e '.checks.rfc == null' <<< "$BITMAP" >/dev/null; then
+                reason="Build prerequisites and every test passed; RFC compliance was skipped (it runs only on open, non-draft pull requests)."
+              else
+                reason="Build prerequisites and every test, including RFC compliance, passed."
+              fi
             else
               reason="The build or at least one required test did not pass."
             fi
