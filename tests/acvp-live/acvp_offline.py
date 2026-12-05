@@ -31,7 +31,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LIBACVP_REPO = "https://github.com/cisco/libacvp"
-LIBACVP_REF = os.environ.get("LIBACVP_REF", "v2.3.1")
+LIBACVP_REF = os.environ.get("LIBACVP_REF", "v2.3.2")
 LIBACVP_DIR = HERE / "libacvp"
 ACVP_APP = LIBACVP_DIR / "app" / "acvp_app"
 VECTORS_DIR = HERE / "vectors"

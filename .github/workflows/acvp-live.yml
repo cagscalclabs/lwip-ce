@@ -31,7 +31,7 @@ jobs:
       ACV_CERT_FILE: ${{ github.workspace }}/tests/acvp-live/client.cer
       ACV_KEY_FILE: ${{ github.workspace }}/tests/acvp-live/client.key
       ACV_TOTP_SEED: ${{ secrets.ACVP_TOTP }}
-      LIBACVP_REF: v2.3.1
+      LIBACVP_REF: v2.3.2
       OPENSSL_CONF: ${{ github.workspace }}/tests/acvp-live/openssl-nofips.cnf
 
     steps:
