@@ -351,6 +351,8 @@ def _mldsa_vector_set(vector: dict, backend: Backend) -> dict:
                 raise AcvpError("only the external interface with pure ML-DSA is supported")
             if group.get("deterministic") is not True:
                 raise AcvpError("only deterministic ML-DSA sigGen is supported")
+            if group.get("keyFormat", "expanded") != "expanded":
+                raise AcvpError("only expanded ML-DSA signing keys are supported")
             for test in group.get("tests", []):
                 sk = bytes.fromhex(test.get("sk") or group["sk"])
                 sig = backend(OP_MLDSA44_SIGGEN, _mldsa_siggen_payload(
@@ -868,9 +870,11 @@ def process_document(document: object, backend: Backend) -> object:
             responses.append(_sha3_vector_set(vector, backend))
         elif algorithm in SHAKE_PARAMS and revision in ("1.0", "FIPS202"):
             responses.append(_shake_vector_set(vector, backend))
-        elif algorithm == "ML-KEM" and revision == "FIPS203":
+        # FIPS203-tr1 / FIPS204-tr1 add keyFormat (registered "expanded" only);
+        # the test fields are otherwise unchanged.
+        elif algorithm == "ML-KEM" and revision in ("FIPS203", "FIPS203-tr1"):
             responses.append(_mlkem_vector_set(vector, backend))
-        elif algorithm == "ML-DSA" and revision == "FIPS204":
+        elif algorithm == "ML-DSA" and revision in ("FIPS204", "FIPS204-tr1"):
             responses.append(_mldsa_vector_set(vector, backend))
         elif algorithm == "TLS-v1.3" and revision == "RFC8446":
             responses.append(_tls13_kdf_vector_set(vector, backend))

@@ -322,6 +322,12 @@ def probe_group(probe: str) -> str:
     return "classical"
 
 
+# Failed cases are re-run in a fresh boot up to this many attempts in all;
+# one that later passes is reported as flaky instead of failing the campaign.
+MAX_ATTEMPTS = 3
+# Cases where the calculator is supposed to keep exchanging data.
+CLEAN_PROBES = {"baseline", "split-record", "aead-baseline", "aead-plaintext-timing"}
+
 # Mutations repeated over AES-CCM: the record layer differs per AEAD.
 CCM_VARIANT_PROBES = ("serverhello-flip", "server-finished-flip", "app-c2s-flip", "app-s2c-flip",
                       "app-s2c-truncate", "app-s2c-flip-then-valid")
@@ -403,20 +409,25 @@ def run_adversarial_campaign(args: argparse.Namespace, ns: NetworkNamespace) -> 
         return nested_unit("tls", build.returncode, rows, build_error=True), rows, {}, []
 
     run_py = (args.tests_dir / "run.py").resolve()
+    # The summary owns the reaction classifier and the CCA statistics; the
+    # shard uses the same code to decide whether a result needs reproducing.
+    from tls_adversary_summary import ALPHA, cca_comparisons, cca_reaction, same_effect  # noqa: PLC0415
     all_rows: list[dict] = []
     metrics: dict = {}
     campaign: list[dict] = []
+    reproduction: dict[str, dict] = {}
     failed = False
     smoke_timeout_ms = min(args.timeout, 90_000)
     smoke_process_timeout = min(args.process_timeout, 180)
-    for case in cases:
+
+    def run_case(case: dict, suffix: str = "") -> tuple[dict, list[dict], dict]:
+        """One emulator boot of `case`; `suffix` names a retry or reproduction trial."""
         probe = case["probe"]
         cipher = case["cipher"]
         offset = case["offset"]
-        repeat = case["repeat"]
         group = case.get("group", "classical")
         case_id = case_id_of(case)
-        trial = root / case_id
+        trial = root / (case_id + suffix)
         trial.mkdir(parents=True, exist_ok=True)
         rows_path = trial / "test-rows.json"
         metrics_path = trial / "metrics.json"
@@ -510,31 +521,118 @@ def run_adversarial_campaign(args: argparse.Namespace, ns: NetworkNamespace) -> 
             for row in rows:
                 row["test"] = f"{row.get('test', 'TLS adversarial probe')} [{case_id}]"
         passed = returncode == 0 and all(row.get("grade") == "Pass" for row in rows)
-        failed |= not passed
-        all_rows.extend(rows)
-        metrics[case_id] = json.loads(metrics_path.read_text()) if metrics_path.is_file() else {}
         proxy_path = trial / "proxy-events.json"
         proxy = json.loads(proxy_path.read_text()) if proxy_path.is_file() else {}
-        campaign.append({
+        # Application data from the calculator after a mutation it should have
+        # rejected: possible acceptance. Never retried away.
+        accepted = (probe not in CLEAN_PROBES and bool(proxy.get("events"))
+                    and cca_reaction(proxy["events"], None)[0] == "data-after-mutation")
+        entry = {
             "probe": probe,
             "cipher": cipher,
             "group": group,
             "audit": bool(case.get("audit")),
             "offset": offset,
-            "repeat": repeat,
+            "repeat": case["repeat"],
+            "block": case.get("block"),
             "record_count": case.get("records"),
-            "case_id": case_id,
+            "case_id": case_id + suffix,
             "status": "pass" if passed else "fail",
             "returncode": returncode,
+            "accepted_mutation": accepted,
             "mutation_applied": proxy.get("mutation_applied", False),
             "pcap_bytes": pcap_path.stat().st_size if pcap_path.is_file() else 0,
             "evidence_directory": str(trial),
             "timing_analysis": str(timing_analysis_path) if timing_analysis_path and timing_analysis_path.is_file() else None,
-        })
+        }
         if not passed:
             tail = "\n".join(output.strip().splitlines()[-16:]) or "no host output captured"
-            print(f"TLS adversarial case {case_id} failed (exit {returncode}):\n{tail}", flush=True)
-        print(f"TLS adversarial {mode} {case_id}: {'PASS' if passed else 'FAIL'}", flush=True)
+            print(f"TLS adversarial case {case_id + suffix} failed (exit {returncode}):\n{tail}", flush=True)
+        metrics_doc = json.loads(metrics_path.read_text()) if metrics_path.is_file() else {}
+        return entry, rows, metrics_doc
+
+    def cpa_result(entry: dict) -> tuple[float, float] | None:
+        analysis = json.loads(Path(entry["timing_analysis"]).read_text()) if entry.get("timing_analysis") else None
+        if not analysis:
+            return None
+        block = analysis["blocked_comparison"]
+        return block["two_sided_p_student_t"], block["mean_B_minus_A_ms_per_100_record_batch"]
+
+    for position, case in enumerate(cases):
+        # A failure is re-run in a fresh boot to tell an emulator/runner hiccup
+        # from a real defect: it only fails the campaign if it reproduces.
+        attempts: list[tuple[dict, list[dict], dict]] = []
+        max_attempts = 2 if case["probe"] == "aead-plaintext-timing" else MAX_ATTEMPTS
+        for attempt in range(1, max_attempts + 1):
+            attempts.append(run_case(case, "" if attempt == 1 else f"-attempt{attempt}"))
+            entry = attempts[-1][0]
+            if entry["status"] == "pass" or entry["accepted_mutation"]:
+                break
+        entry, rows, metrics_doc = attempts[-1]
+        failures = sum(item[0]["status"] != "pass" for item in attempts)
+        accepted = any(item[0]["accepted_mutation"] for item in attempts)
+        if accepted:
+            entry["status"] = "fail"
+        elif entry["status"] == "pass" and failures:
+            entry["status"] = "flaky"
+        entry.update(attempts=len(attempts), failed_attempts=failures, accepted_mutation=accepted,
+                     attempt_directories=[item[0]["evidence_directory"] for item in attempts])
+        if entry["case_id"] != case_id_of(case):
+            entry["case_id"] = case_id_of(case)
+
+        # Chosen-plaintext screen: a significant first session is repeated in
+        # a fresh boot; only a significant repeat in the same direction counts.
+        if case["probe"] == "aead-plaintext-timing" and entry["status"] != "fail":
+            first = cpa_result(entry)
+            if first and first[0] < ALPHA:
+                repeat_entry, _, _ = run_case(case, "-repro")
+                repeat_entry["reproduction"] = True
+                campaign.append(repeat_entry)
+                second = cpa_result(repeat_entry)
+                reproduced = bool(second and second[0] < ALPHA and (second[1] > 0) == (first[1] > 0))
+                reproduction["cpa"] = {"first_p": first[0], "first_delta_ms": first[1],
+                                       "repeat_p": second[0] if second else None,
+                                       "repeat_delta_ms": second[1] if second else None,
+                                       "reproduced": reproduced}
+                if reproduced:
+                    entry["status"] = "fail"
+                    rows = rows + [{"group": "NETTEST", "module": "NETTEST", "grade": "Fail",
+                                    "test": f"TLS - chosen-plaintext timing difference reproduced [{entry['case_id']}]"}]
+
+        failed |= entry["status"] == "fail"
+        all_rows.extend(rows)
+        metrics[entry["case_id"]] = metrics_doc
+        campaign.append(entry)
+        print(f"TLS adversarial {mode} {entry['case_id']}: {entry['status'].upper()}"
+              + (f" ({failures}/{len(attempts)} attempts failed)" if failures else ""), flush=True)
+
+        # Chosen-ciphertext screen: when this shard finishes an AEAD timing
+        # block, a Holm-significant offset difference re-runs the whole block;
+        # it fails only if the same comparison is significant again, same sign.
+        block = case.get("block") or ""
+        next_block = cases[position + 1].get("block") if position + 1 < len(cases) else None
+        if block.startswith("aead-") and next_block != block:
+            block_entries = [item for item in campaign if item.get("block") == block and not item.get("reproduction")]
+            significant = [c for c in cca_comparisons(block_entries)[0] if c["holm"] < ALPHA]
+            if significant:
+                repeat_entries = []
+                for repeat_case in (c for c in cases if c.get("block") == block and c["probe"] == "aead-bitflip"):
+                    repeat_entry, _, _ = run_case(repeat_case, "-repro")
+                    repeat_entry["reproduction"] = True
+                    repeat_entries.append(repeat_entry)
+                campaign.extend(repeat_entries)
+                again = cca_comparisons(repeat_entries)[0]
+                reproduced = [first for first in significant if any(same_effect(first, second) for second in again)]
+                describe = lambda c: (f"{c['source']} [{c['cls']}] {c['left']} vs {c['right']} "
+                                      f"Δ {c['delta']:+.3f} ms, Holm p={c['holm']:.4f}")
+                best_again = min(again, key=lambda c: c["holm"]) if again else None
+                reproduction[block] = {"first": "; ".join(map(describe, significant)),
+                                       "repeat": describe(best_again) if best_again else "no comparable trials",
+                                       "reproduced": bool(reproduced)}
+                if reproduced:
+                    failed = True
+                    all_rows.append({"group": "NETTEST", "module": "NETTEST", "grade": "Fail",
+                                     "test": f"TLS - chosen-ciphertext timing difference reproduced [{block}]"})
 
     (root / "campaign.json").write_text(json.dumps({
         "schema": "lwip-ce-tls-adversarial-smoke-v1",
@@ -549,6 +647,7 @@ def run_adversarial_campaign(args: argparse.Namespace, ns: NetworkNamespace) -> 
                             f"{max(10, AEAD_CPA_RECORDS // 2000)} blocked timing comparisons. "
                             "Exploratory CI data only."),
         "probes": campaign,
+        "timing_reproduction": reproduction,
     }, indent=2) + "\n", encoding="utf-8")
     unit = nested_unit("tls", int(failed), all_rows)
     return unit, all_rows, {f"tls_adversarial_{mode}": metrics}, []

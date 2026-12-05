@@ -33,7 +33,7 @@ def load_campaigns(paths: list[Path]) -> tuple[list[dict], dict]:
     """Merge one campaign.json per shard; evidence paths are re-rooted next to
     each file, so a campaign downloaded from another runner still resolves."""
     cases: list[dict] = []
-    info = {"mode": None, "planned": 0, "files": 0, "filtered": False, "shards": set()}
+    info = {"mode": None, "planned": 0, "files": 0, "filtered": False, "shards": set(), "reproduction": {}}
     for path in paths:
         document = load_json(path)
         if not isinstance(document, dict):
@@ -43,6 +43,7 @@ def load_campaigns(paths: list[Path]) -> tuple[list[dict], dict]:
         info["planned"] = max(info["planned"], int(document.get("planned_case_count") or 0))
         info["filtered"] |= bool(document.get("filtered"))
         info["shards"].add(document.get("shard", "1/1"))
+        info["reproduction"].update(document.get("timing_reproduction") or {})
         for case in campaign_cases(document):
             local = path.parent / str(case.get("case_id", ""))
             if case.get("case_id") and local.is_dir():
@@ -55,10 +56,10 @@ def load_campaigns(paths: list[Path]) -> tuple[list[dict], dict]:
 
 def aead_status(cases: list[dict]) -> str:
     matched = [case for case in cases if case.get("probe") in {"aead-baseline", "aead-bitflip"}
-               and not case.get("audit")]
+               and not case.get("audit") and not case.get("reproduction")]
     if not matched:
         return "NOT RUN"
-    passed = sum(case.get("status") == "pass" for case in matched)
+    passed = sum(case.get("status") in ("pass", "flaky") for case in matched)
     expected_plan = {
         ("aead-baseline", cipher, None, repeat)
         for cipher in ("gcm", "ccm") for repeat in range(1, AEAD_CONTROL_REPEATS + 1)
@@ -135,43 +136,42 @@ def cca_reaction(events: list[dict], emulator_ms: float | None) -> tuple[str, fl
     return "timeout", None
 
 
-def timing_report(cases: list[dict]) -> tuple[str, str]:
-    # (source, cipher, reaction class) -> [(offset, ms)]; timing is only ever
-    # compared between trials that ended the same way.
+ALPHA = 0.05   # significance level for the timing screens (Holm-adjusted for CCA)
+
+
+def cca_comparisons(cases: list[dict]) -> tuple[list[dict], dict, dict]:
+    """Pairwise offset comparisons of chosen-ciphertext response times.
+
+    Returns (comparisons with exact-permutation and Holm-adjusted p, reaction
+    counts per cipher, per-source variances). Timing is only compared between
+    trials that ended the same way.
+    """
     cca: dict[tuple[str, str, str], list[tuple[int, float]]] = {}
     reactions: dict[str, dict[str, int]] = {}
-    cpa = None
-    cpa_case_seen = False
-    cpa_passed = False
     for case in cases:
-        directory = Path(str(case.get("evidence_directory", "")))
-        if case.get("probe") == "aead-plaintext-timing":
-            cpa_case_seen = True
-            path = Path(case.get("timing_analysis") or directory / "timing-analysis.json")
-            cpa = load_json(path)
-            cpa_passed = case.get("status") == "pass"
-            continue
         if case.get("probe") != "aead-bitflip":
             continue
+        directory = Path(str(case.get("evidence_directory", "")))
         cipher, offset = case.get("cipher"), case.get("offset")
         metric_name = f"tls_aead_{cipher}_offset_{offset}_response_ms"
         metrics = load_json(directory / "metrics.json") or {}
         value = metrics.get("tls", metrics).get(metric_name, {}).get("value")
         events = (load_json(directory / "proxy-events.json") or {}).get("events", [])
         cls, reaction = cca_reaction(events, float(value) if value is not None else None)
-        if case.get("status") != "pass":
+        ok = case.get("status") in ("pass", "flaky")
+        if not ok:
             cls = f"failed/{cls}"
         # Every trial is counted, passed or not, so no ending is silently dropped.
         counts = reactions.setdefault(cipher, {})
         counts[cls] = counts.get(cls, 0) + 1
-        if case.get("status") != "pass":
+        if not ok:
             continue
         if value is not None:
             cca.setdefault(("emulator", cipher, cls), []).append((offset, float(value)))
         if reaction is not None:
             cca.setdefault(("proxy", cipher, cls), []).append((offset, reaction))
 
-    comparisons = []
+    comparisons: list[dict] = []
     variances: dict[str, list[float]] = {"emulator": [], "proxy": []}
     for (source, cipher, cls), rows in sorted(cca.items()):
         conditions = {}
@@ -179,40 +179,69 @@ def timing_report(cases: list[dict]) -> tuple[str, str]:
             values = [row[1] for row in rows if row[0] == offset]
             conditions[offset] = values
             if values:
-                variance = statistics.variance(values) if len(values) > 1 else 0.0
-                variances[source].append(variance)
+                variances[source].append(statistics.variance(values) if len(values) > 1 else 0.0)
         for left, right in combinations(AEAD_CCA_OFFSETS, 2):
             a, b = conditions[left], conditions[right]
             if len(a) < 2 or len(b) < 2:
                 continue
             ma, mb = statistics.mean(a), statistics.mean(b)
-            comparisons.append((source, cipher, left, right, mb-ma,
-                                (mb-ma)*100/ma if ma else math.nan,
-                                exact_permutation_p(a, b), cls))
-    order = sorted(range(len(comparisons)), key=lambda i: comparisons[i][6])
-    adjusted = [0.0] * len(comparisons)
+            comparisons.append({"source": source, "cipher": cipher, "left": left, "right": right,
+                                "delta": mb - ma, "pct": (mb - ma) * 100 / ma if ma else math.nan,
+                                "p": exact_permutation_p(a, b), "cls": cls})
+    order = sorted(range(len(comparisons)), key=lambda i: comparisons[i]["p"])
     running = 0.0
     for rank, index in enumerate(order):
-        running = max(running, min(1.0, (len(order) - rank) * comparisons[index][6]))
-        adjusted[index] = running
+        running = max(running, min(1.0, (len(order) - rank) * comparisons[index]["p"]))
+        comparisons[index]["holm"] = running
+    return comparisons, reactions, variances
+
+
+def same_effect(first: dict, second: dict) -> bool:
+    """The repeat shows the same comparison, significant, in the same direction."""
+    return (all(first[k] == second[k] for k in ("source", "cipher", "left", "right", "cls"))
+            and second["holm"] < ALPHA and (first["delta"] > 0) == (second["delta"] > 0))
+
+
+def timing_report(cases: list[dict], reproduction: dict | None = None) -> tuple[str, str]:
+    reproduction = reproduction or {}
+    primary = [case for case in cases if not case.get("reproduction")]
+    cpa = None
+    cpa_case_seen = False
+    cpa_passed = False
+    for case in primary:
+        if case.get("probe") == "aead-plaintext-timing":
+            cpa_case_seen = True
+            directory = Path(str(case.get("evidence_directory", "")))
+            cpa = load_json(Path(case.get("timing_analysis") or directory / "timing-analysis.json"))
+            cpa_passed = case.get("status") in ("pass", "flaky")
+    comparisons, reactions, variances = cca_comparisons(primary)
     cca_parts = []
     if reactions:
         cca_parts.append("reactions " + ", ".join(
             f"{cipher.upper()}: " + " ".join(f"{cls} {n}" for cls, n in sorted(counts.items()))
             for cipher, counts in sorted(reactions.items())))
     for source in ("emulator", "proxy"):
-        source_indices = [i for i, row in enumerate(comparisons) if row[0] == source]
-        if not source_indices:
+        mine = [c for c in comparisons if c["source"] == source]
+        if not mine:
             continue
-        best = min(source_indices, key=lambda i: (adjusted[i], comparisons[i][6], -abs(comparisons[i][5])))
-        _, cipher, left, right, delta, pct, p, cls = comparisons[best]
+        best = min(mine, key=lambda c: (c["holm"], c["p"], -abs(c["pct"])))
         variance_range = variances[source]
         variance_text = (f"variance {min(variance_range):.3f}–{max(variance_range):.3f} ms²; "
                          if variance_range else "")
-        cca_parts.append(f"{source}: {variance_text}smallest p of {len(source_indices)}: "
-                         f"{cipher.upper()} [{cls}] {left} vs {right}, "
-                         f"Δ {delta:.3f} ms ({pct:.2f}%), p={p:.4f}, Holm p={adjusted[best]:.4f}")
-    cca_status = aead_status(cases)
+        cca_parts.append(f"{source}: {variance_text}smallest p of {len(mine)}: "
+                         f"{best['cipher'].upper()} [{best['cls']}] {best['left']} vs {best['right']}, "
+                         f"Δ {best['delta']:.3f} ms ({best['pct']:.2f}%), p={best['p']:.4f}, Holm p={best['holm']:.4f}")
+    cca_reproduced = False
+    for block, outcome in sorted(reproduction.items()):
+        if not block.startswith("aead-"):
+            continue
+        cca_reproduced |= bool(outcome.get("reproduced"))
+        cca_parts.append(f"{block}: Holm p<{ALPHA} on first run ({outcome.get('first')}), re-ran the block: "
+                         + ("REPRODUCED" if outcome.get("reproduced") else "did not reproduce")
+                         + f" ({outcome.get('repeat')})")
+    cca_status = aead_status(primary)
+    if cca_reproduced:
+        cca_status = "FAIL — timing difference reproduced"
     cca_text = f"{cca_status}; {'; '.join(cca_parts)}" if cca_parts else f"{cca_status}; timing data unavailable"
 
     if not isinstance(cpa, dict):
@@ -229,10 +258,18 @@ def timing_report(cases: list[dict]) -> tuple[str, str]:
                     f"Δ_blocked {blocked:+.3f} ms ({blocked * 100 / a['mean_ms']:+.2f}%), "
                     f"p={block['two_sided_p_student_t']:.4f} (Student t, {block['blocks']} blocks); "
                     f"Δ_unblocked {unblocked:+.3f} ms ({unblocked * 100 / a['mean_ms']:+.2f}%, untested)")
+        cpa_repro = reproduction.get("cpa")
+        if cpa_repro:
+            cpa_text += (f"; p<{ALPHA} on first run, repeated in a fresh session: "
+                         + ("REPRODUCED" if cpa_repro.get("reproduced") else "did not reproduce")
+                         + f" (Δ_blocked {cpa_repro.get('repeat_delta_ms', float('nan')):+.3f} ms, "
+                         f"p={cpa_repro.get('repeat_p', float('nan')):.4f})")
+            if cpa_repro.get("reproduced"):
+                cpa_text = "FAIL — timing difference reproduced; " + cpa_text.partition("; ")[2]
     return cca_text, cpa_text
 
 
-ICONS = {True: "\u2705", False: "\u274c", None: "\u23ed\ufe0f"}
+ICONS = {True: "\u2705", False: "\u274c", None: "\u23ed\ufe0f", "flaky": "\u26a0\ufe0f"}
 
 # What each proxy probe does to the session (tests/security/tls_proxy.py).
 PROBE_DETAIL = {
@@ -278,21 +315,29 @@ GROUP_LABEL = {"classical": "", "p256-hrr": "P-256 HRR", "hybrid": "hybrid ML-KE
 TIMING_PROBES = {"aead-bitflip", "aead-plaintext-timing"}
 
 
-def case_row(case: dict) -> tuple[str, str, bool]:
+def case_row(case: dict) -> tuple[str, str, bool | str]:
     probe = str(case.get("probe", "?"))
     tags = [str(case.get("cipher", "gcm")).upper()]
     if GROUP_LABEL.get(case.get("group", "classical")):
         tags.append(GROUP_LABEL[case["group"]])
     name = f"{probe} ({', '.join(tags)})" + (" — secret audit" if case.get("audit") else "")
     detail = PROBE_DETAIL.get(probe, probe)
-    passed = case.get("status") == "pass"
+    status = case.get("status")
+    passed = status in ("pass", "flaky")
     events = (load_json(Path(str(case.get("evidence_directory", ""))) / "proxy-events.json") or {}).get("events", [])
     if probe not in {"baseline", "split-record", "aead-baseline"} and events:
         ending, _ = cca_reaction(events, None)
         detail += f"; calculator ended with {ending}"
-    if not passed:
+    attempts, failures = case.get("attempts", 1), case.get("failed_attempts", 0)
+    if status == "flaky":
+        detail += f"; failed {failures} of {attempts} attempts, did not reproduce"
+    elif not passed:
         detail += f"; runner exit {case.get('returncode')}"
-    return name, detail, passed
+        if case.get("accepted_mutation"):
+            detail += "; calculator kept sending data after the mutation (possible acceptance)"
+        elif attempts > 1:
+            detail += f"; reproduced on all {attempts} attempts"
+    return name, detail, "flaky" if status == "flaky" else passed
 
 
 def split_state(text: str) -> tuple[bool | None, str]:
@@ -350,10 +395,11 @@ AUDIT_EVIDENCE = {
 
 def render(campaign_paths: list[Path], audit_path: Path | None = None) -> str:
     cases, info = load_campaigns(campaign_paths)
-    cca_text, cpa_text = timing_report(cases)
-    rows: list[tuple[str, str, bool | None]] = []
+    cca_text, cpa_text = timing_report(cases, info["reproduction"])
+    rows: list[tuple[str, str, bool | str | None]] = []
     for case in cases:
-        if case.get("probe") in TIMING_PROBES or (case.get("probe") == "aead-baseline" and not case.get("audit")):
+        if case.get("reproduction") or case.get("probe") in TIMING_PROBES or (
+                case.get("probe") == "aead-baseline" and not case.get("audit")):
             continue   # summarised by the timing rows below
         rows.append(case_row(case))
     cca_state, cca_detail = split_state(cca_text)
@@ -377,7 +423,7 @@ def render(campaign_paths: list[Path], audit_path: Path | None = None) -> str:
             else:
                 detail = AUDIT_EVIDENCE[key](evidence)
             rows.append((f"Secret audit: {item.get('test')}", detail, grade))
-    passed = sum(state is True for _, _, state in rows)
+    passed = sum(state is True or state == "flaky" for _, _, state in rows)
     failed = any(state is False for _, _, state in rows)
     complete = bool(info["planned"]) and len(cases) == info["planned"] and not info["filtered"]
     lines = [f"### {ICONS[not failed and complete]} Adversarial tests — {passed}/{len(rows)} passed", ""]

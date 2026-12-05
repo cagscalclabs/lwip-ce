@@ -559,11 +559,23 @@ AES-128 key can be used with GCM, CCM, or CBC. Operations reject a key whose
       EC P-256 key. Populate the ``ec`` union member. Compatible with
       ``TLS_ALG_ECDSA_SECP256R1_SHA256`` for both verify and sign.
 
+   .. c:macro:: TLS_KEY_TYPE_EC_P384
+
+      EC P-384 key. Populate the ``ec`` union member. Compatible with
+      ``TLS_ALG_ECDSA_SECP384R1_SHA384`` for both verify and sign.
+
    .. c:macro:: TLS_KEY_TYPE_AES
 
       AES key. Populate the ``aes`` union member. Compatible with all
       ``TLS_ALG_AES_*`` ciphers; the key length (``aes.len``) must match the
       selected algorithm (16 bytes for ``_128_*``, 32 bytes for ``_256_*``).
+
+   .. c:macro:: TLS_KEY_TYPE_MLDSA44
+
+      ML-DSA-44 key (FIPS 204). Populate the ``mldsa`` union member.
+      Compatible with ``TLS_ALG_MLDSA44`` for both verify and sign. ML-DSA
+      keys cannot be imported from PEM or DER: fill the member from
+      ``tls_mldsa44_keygen()`` output (see `ML-DSA-44`_).
 
 .. c:struct:: tls_key
 
@@ -589,17 +601,26 @@ AES-128 key can be used with GCM, CCM, or CBC. Operations reject a key whose
       constructing RSA keys manually. The backend supports 128–256-byte moduli
       and exponents of at most three bytes.
 
-   .. c:member:: struct { size_t len; const uint8_t *data; } ec
+   .. c:member:: struct { size_t len; const uint8_t *pub; const uint8_t *priv; } ec
 
-      Valid when ``type == TLS_KEY_TYPE_EC_P256``. Raw EC key bytes. For
-      public keys this is the uncompressed point (``04 || X || Y`` from the
-      SPKI BIT STRING). For private keys this is the raw private scalar.
+      Valid when ``type`` is ``TLS_KEY_TYPE_EC_P256`` or
+      ``TLS_KEY_TYPE_EC_P384``. ``pub`` is the uncompressed public point
+      (``04 || X || Y`` from the SPKI BIT STRING) and ``len`` its length: 65
+      bytes for P-256, 97 for P-384. ``priv`` is the raw private scalar (32
+      bytes for P-256, 48 for P-384), or ``NULL`` for a public-only key.
 
    .. c:member:: struct { size_t len; const uint8_t *data; } aes
 
       Valid when ``type == TLS_KEY_TYPE_AES``. Points to the raw key bytes;
       ``len`` must be 16 (128-bit) or 32 (256-bit) to match the selected
       cipher.
+
+   .. c:member:: struct { const uint8_t *pub; const uint8_t *priv; } mldsa
+
+      Valid when ``type == TLS_KEY_TYPE_MLDSA44``. ``pub`` points to the
+      1312-byte public key (``TLS_MLDSA44_PK_LEN``). ``priv`` points to the
+      2560-byte private key (``TLS_MLDSA44_SK_LEN``), or is ``NULL`` for a
+      public-only key.
 
 Stack-allocated keys borrow their buffers — keep those buffers alive for
 every operation. ``tls_key_free()`` is a no-op on a caller-allocated key because
@@ -610,11 +631,15 @@ every operation. ``tls_key_free()`` is a no-op on a caller-allocated key because
    Import encoded key material into a new heap allocation. The returned key
    owns a copy of its data, so the input buffer can be released after import.
    The ``type`` field is set from the encoded key type
-   (RSA → ``TLS_KEY_TYPE_RSA``, EC → ``TLS_KEY_TYPE_EC_P256``). The algorithm
+   (RSA → ``TLS_KEY_TYPE_RSA``; EC → ``TLS_KEY_TYPE_EC_P256`` or
+   ``TLS_KEY_TYPE_EC_P384``). An EC private-key import fills both ``ec.pub``
+   and ``ec.priv``. The algorithm
    (``tls_alg_t``) is not stored in the key — it is chosen per operation.
 
    AES keys are not supported — there is no standard encoding for a raw
-   symmetric key. Construct AES keys directly on the stack instead.
+   symmetric key. Construct AES keys directly on the stack instead. ML-DSA-44
+   keys are not imported either; build them from ``tls_mldsa44_keygen()``
+   output.
 
    :param out: Receives the allocated key on success; set to ``NULL`` on error.
    :param data: PEM text or DER bytes.
@@ -661,8 +686,11 @@ When constructing a key manually:
   arrays with lengths in ``rsa.mod_len`` and ``rsa.exp_len``. Strip the DER
   INTEGER sign-padding byte. The backend supports 128–256-byte moduli and
   exponents of at most three bytes.
-- For EC, set ``ec.data`` to the uncompressed public point and ``ec.len`` to
-  its length (65 bytes for P-256).
+- For EC, set ``ec.pub`` to the uncompressed public point and ``ec.len`` to
+  its length (65 bytes for P-256, 97 for P-384). Set ``ec.priv`` to the private
+  scalar for signing, or ``NULL`` for verify-only.
+- For ML-DSA-44, set ``mldsa.pub`` to the 1312-byte public key and, for
+  signing, ``mldsa.priv`` to the 2560-byte private key.
 
 Manually constructed keys borrow their buffers. Keep those buffers alive for
 every operation and leave ``allocated`` false. Zero key material with
@@ -848,7 +876,7 @@ Result type
 
    .. c:macro:: TLS_KEY_OP_UNSUPPORTED
 
-      Algorithm is recognized but not yet implemented (e.g. ECDSA, RSA
+      Algorithm is recognized but not implemented for this operation (RSA
       signing).
 
    .. c:macro:: TLS_KEY_OP_UNKNOWN
@@ -863,9 +891,17 @@ Functions
 
    Verify a signature over ``content`` using ``key``.
 
-   Hashes ``content`` with SHA-256 internally; pass the raw message, not a
-   pre-computed digest.  Dispatches on ``alg`` after checking ``key->type``;
-   returns ``TLS_KEY_OP_INVALID`` when ``key->type`` does not match ``alg``.
+   Pass the raw message, not a pre-computed digest. ``content`` is hashed
+   with the scheme's hash: SHA-256 for the RSA schemes and ECDSA P-256,
+   SHA-384 for ECDSA P-384. ``TLS_ALG_MLDSA44`` is pure ML-DSA-44 with an
+   empty context, so the content is not pre-hashed. Dispatches on ``alg``
+   after checking ``key->type``, and returns ``TLS_KEY_OP_INVALID`` when
+   ``key->type`` does not match ``alg``.
+
+   ECDSA signatures may be DER (``SEQUENCE { INTEGER r, INTEGER s }``, the
+   X.509 and TLS wire form) or the raw 64- or 96-byte ``r || s`` that
+   ``tls_key_sign()`` produces. An ML-DSA-44 signature must be exactly 2420
+   bytes (``TLS_MLDSA44_SIG_LEN``).
 
    Only signing-range algorithms are accepted (``TLS_ALG_IS_SIGNING``).
    Passing an encryption-range ``alg`` returns ``TLS_KEY_OP_UNKNOWN``.
@@ -883,17 +919,24 @@ Functions
 
    Sign ``content`` with ``key``, writing the raw signature to ``sig_out``.
 
-   Hashes ``content`` with SHA-256 internally; pass the raw message, not a
-   pre-computed digest.  ``sig_len_out`` receives the number of bytes written on
-   success.  The caller must pre-allocate ``sig_out`` large enough to hold the
-   output (RSA signatures are ``key->rsa.mod_len`` bytes; P-256 signatures are
-   DER-encoded and up to 72 bytes).
+   Pass the raw message, not a pre-computed digest; it is hashed as for
+   ``tls_key_verify()``. ``sig_len_out`` receives the number of bytes written
+   on success. The caller must pre-allocate ``sig_out`` for the full
+   signature:
+
+   - ``TLS_ALG_ECDSA_SECP256R1_SHA256``: 64 bytes, raw ``r || s``.
+   - ``TLS_ALG_ECDSA_SECP384R1_SHA384``: 96 bytes, raw ``r || s``.
+   - ``TLS_ALG_MLDSA44``: 2420 bytes (``TLS_MLDSA44_SIG_LEN``).
+
+   ECDSA uses RFC 6979 deterministic nonces. DER-encode the raw ``r || s``
+   yourself where X.509 or a TLS CertificateVerify needs it. ML-DSA-44
+   signatures are hedged: fresh randomness (128-bit strength) is mixed into
+   every signature, with an empty context.
 
    .. note::
 
-      P-256 signing (``TLS_ALG_ECDSA_SECP256R1_SHA256``) is implemented using
-      RFC 6979 deterministic ECDSA. RSA signing is not yet implemented and
-      returns ``TLS_KEY_OP_UNSUPPORTED``.
+      RSA signing is not implemented and returns
+      ``TLS_KEY_OP_UNSUPPORTED``.
 
    :param content: Message bytes to sign.
    :param content_len: Length of ``content`` in bytes.
@@ -901,9 +944,9 @@ Functions
    :param sig_len_out: Receives the number of bytes written on success.
    :param key: Key holding the private material.
    :param alg: Signature scheme to use.
-   :returns: ``TLS_KEY_OP_OK`` on success; ``TLS_KEY_OP_UNSUPPORTED`` until
-             signing is implemented; ``TLS_KEY_OP_INVALID`` or
-             ``TLS_KEY_OP_UNKNOWN`` on bad arguments.
+   :returns: ``TLS_KEY_OP_OK`` on success; ``TLS_KEY_OP_UNSUPPORTED`` for RSA;
+             ``TLS_KEY_OP_INVALID`` or ``TLS_KEY_OP_UNKNOWN`` on bad
+             arguments, a missing private key, or an RNG failure.
 
 .. list-table:: Signature schemes and support
    :header-rows: 1
@@ -921,6 +964,13 @@ Functions
    * - ``TLS_ALG_ECDSA_SECP256R1_SHA256``
      - ``ec``
      - Verify and sign (RFC 6979 deterministic ECDSA, SHA-256). Hardware-verified on TI-84 Plus CE.
+   * - ``TLS_ALG_ECDSA_SECP384R1_SHA384``
+     - ``ec``
+     - Verify and sign (RFC 6979 deterministic ECDSA, SHA-384).
+   * - ``TLS_ALG_MLDSA44``
+     - ``mldsa``
+     - Verify and sign pure ML-DSA-44 (FIPS 204), empty context, no
+       pre-hash. Signing is hedged.
 
 Example::
 
@@ -933,6 +983,126 @@ Example::
    if (r != TLS_KEY_OP_OK) {
        /* signature invalid or algorithm not supported */
    }
+
+ML-DSA-44
+~~~~~~~~~
+
+``lwip/cryptography/mldsa.h`` exposes ML-DSA-44 (FIPS 204), the post-quantum
+signature scheme lwIP-CE uses for TLS certificates and CertificateVerify when
+the end user turns on **Enable Pure ML-KEM/DSA**. That setting gates only the
+TLS handshake. An application may call these functions whatever the
+setting. Only pure ML-DSA is implemented; HashML-DSA (pre-hash) is not.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 15 50
+
+   * - Constant
+     - Bytes
+     - Meaning
+   * - ``TLS_MLDSA44_PK_LEN``
+     - 1312
+     - Public key.
+   * - ``TLS_MLDSA44_SK_LEN``
+     - 2560
+     - Private key (expanded form).
+   * - ``TLS_MLDSA44_SIG_LEN``
+     - 2420
+     - Signature.
+   * - ``TLS_MLDSA44_SEED_LEN``
+     - 32
+     - Key-generation seed ξ. Storing only ξ is a valid way to keep a
+       private key: ``tls_mldsa44_keygen_internal()`` rebuilds the pair.
+   * - ``TLS_MLDSA_CTX_MAX``
+     - 255
+     - Longest context string.
+
+Every function returns ``bool`` and fails closed. Wrong lengths, ``NULL``
+pointers, a context over 255 bytes, a malformed signature or key, misuse of a
+streaming context, an RNG failure or an exhausted heap all give ``false``.
+Treat ``false`` from a verify function as "invalid signature".
+
+.. c:function:: bool tls_mldsa44_keygen(uint8_t pk[1312], uint8_t sk[2560])
+
+   Generate a key pair, drawing ξ from the TRNG at 192-bit strength. On
+   failure ``pk`` and ``sk`` are zeroed.
+
+.. c:function:: bool tls_mldsa44_keygen_internal(uint8_t pk[1312], uint8_t sk[2560], const uint8_t xi[32])
+
+   Derive the key pair deterministically from a stored seed ``xi``.
+
+.. c:function:: bool tls_mldsa44_sign(uint8_t sig[2420], const uint8_t *sk, size_t sk_len, const uint8_t *msg, size_t msg_len, const uint8_t *context, size_t context_len)
+
+   One-shot hedged signature over ``msg`` with an optional context string
+   (``context`` may be ``NULL`` when ``context_len`` is 0). On failure
+   ``sig`` is zeroed.
+
+.. c:function:: bool tls_mldsa44_sign_deterministic(uint8_t sig[2420], const uint8_t *sk, size_t sk_len, const uint8_t *msg, size_t msg_len, const uint8_t *context, size_t context_len)
+
+   The deterministic variant (FIPS 204 with ``rnd`` = 0³²): the same key,
+   message and context always give the same signature. It exists for
+   known-answer validation (ACVP) and for callers with no usable RNG. Prefer
+   ``tls_mldsa44_sign()``.
+
+.. c:function:: bool tls_mldsa44_verify(const uint8_t *pk, size_t pk_len, const uint8_t *sig, size_t sig_len, const uint8_t *context, size_t context_len, const uint8_t *msg, size_t msg_len)
+
+   One-shot verification. Returns ``true`` only for a valid signature.
+
+Streaming
+^^^^^^^^^
+
+A large message never has to be held in memory at once. ``*_init()`` binds
+the key and context, ``*_update()`` absorbs message bytes any number of
+times, and ``*_final()`` produces or checks the signature and wipes the
+context either way. The caller owns the context struct (about 210 bytes) and
+must keep the key buffer valid and unchanged from ``init`` until ``final``
+returns. A failed ``update`` poisons the context, so ``final`` then fails.
+
+.. c:function:: bool tls_mldsa44_sign_init(struct tls_mldsa44_sign_ctx *ctx, const uint8_t *sk, size_t sk_len, const uint8_t *context, size_t context_len)
+.. c:function:: bool tls_mldsa44_sign_update(struct tls_mldsa44_sign_ctx *ctx, const uint8_t *msg, size_t len)
+.. c:function:: bool tls_mldsa44_sign_final(struct tls_mldsa44_sign_ctx *ctx, uint8_t sig[2420])
+.. c:function:: bool tls_mldsa44_verify_init(struct tls_mldsa44_verify_ctx *ctx, const uint8_t *pk, size_t pk_len, const uint8_t *context, size_t context_len)
+.. c:function:: bool tls_mldsa44_verify_update(struct tls_mldsa44_verify_ctx *ctx, const uint8_t *msg, size_t len)
+.. c:function:: bool tls_mldsa44_verify_final(struct tls_mldsa44_verify_ctx *ctx, const uint8_t *sig, size_t sig_len)
+
+Memory
+^^^^^^
+
+ML-DSA uses no static buffers. ``keygen``, ``sign_final`` and
+``verify_final`` (and the one-shot calls built on them) each borrow one
+workspace of ``tls_mldsa44_workspace_size()`` bytes from the lwIP heap for
+the duration of the call, then wipe and free it. If the heap cannot supply
+it, the call fails. These calls are not reentrant (a nested call is refused);
+``init`` and ``update`` touch only the caller's context.
+
+.. c:function:: size_t tls_mldsa44_workspace_size(void)
+
+   Heap bytes one of those calls needs.
+
+.. warning::
+
+   Verification handles only public data. Key generation and signing handle
+   secrets but are **not constant time** (they use division and a rejection
+   loop with data-dependent exits). Do not sign on a calculator whose timing
+   an attacker can observe.
+
+Example::
+
+   static uint8_t pk[TLS_MLDSA44_PK_LEN], sk[TLS_MLDSA44_SK_LEN];
+   static uint8_t sig[TLS_MLDSA44_SIG_LEN];
+   const uint8_t msg[] = "hello";
+
+   if (!tls_mldsa44_keygen(pk, sk) ||
+       !tls_mldsa44_sign(sig, sk, sizeof(sk), msg, sizeof(msg) - 1, NULL, 0))
+       return;   /* RNG or heap failure */
+
+   bool ok = tls_mldsa44_verify(pk, sizeof(pk), sig, sizeof(sig),
+                                NULL, 0, msg, sizeof(msg) - 1);
+
+The same keys work through the generic key API: set ``type =
+TLS_KEY_TYPE_MLDSA44``, point ``mldsa.pub`` and ``mldsa.priv`` at the
+buffers, and call ``tls_key_sign()`` or ``tls_key_verify()`` with
+``TLS_ALG_MLDSA44``.
 
 Freeing Keys
 ~~~~~~~~~~~~~

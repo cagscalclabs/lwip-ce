@@ -265,12 +265,24 @@ When the end user runs the lwIP-CE app directly on the calculator, a configurati
        invalid answer, aborts the connection. A certificate that names no
        OCSP responder is not checked, and some public CAs no longer run one. Needs a working network path to
        the responder over plain HTTP (port 80 unless the URL says otherwise).
-   * - Enable Post-Quantum
+   * - Enable Hybrid ML-KEM
      - Off by default. When on, TLS connections offer hybrid post-quantum key
        exchange (X25519MLKEM768 and SecP256r1MLKEM768, ML-KEM-768 combined
        with a classical curve) and send an X25519MLKEM768 key share first. A
        server without hybrid support asks for a classical share instead.
        The extra ML-KEM work adds about 2.5–4 s per handshake. Applications
+       cannot change this setting.
+   * - Enable Pure ML-KEM/DSA
+     - Off by default. When on, TLS connections also offer the standalone
+       post-quantum groups MLKEM768 and MLKEM512 (ranked after the hybrid
+       groups and reached through a HelloRetryRequest, since the first
+       ClientHello still carries a classical or hybrid share). The setting
+       also turns on ML-DSA-44 signatures. ``mldsa44`` is then offered in
+       both signature lists, and ML-DSA-44 server certificates (leaf,
+       intermediate or truststore root), CertificateVerify signatures and
+       OCSP responses are verified. With the setting off, a server that
+       presents an ML-DSA-44 certificate is refused with an
+       ``unsupported_certificate`` alert (error ``E0324``). Applications
        cannot change this setting.
    * - Capture limit / Packet capture
      - Largest packet capture AppVar, and a viewer for captured packets.
