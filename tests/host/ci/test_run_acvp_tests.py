@@ -16,7 +16,7 @@ SPEC.loader.exec_module(MODULE)
 
 
 def test_every_unit_has_one_build_directory_and_unique_program() -> None:
-    assert len(MODULE.UNITS) == 26
+    assert len(MODULE.UNITS) == 27
     assert len({unit.program for unit in MODULE.UNITS}) == len(MODULE.UNITS)
     primitives = set()
     for unit in MODULE.UNITS:

@@ -18,7 +18,8 @@ static void put_record(uint8_t *buf, size_t *n, uint32_t ts, const char ifname[2
     h[PCAP_REC_OFF_DIR] = dir;
     h[PCAP_REC_OFF_LEN] = (uint8_t)len;
     h[PCAP_REC_OFF_LEN + 1] = (uint8_t)(len >> 8);
-    memcpy(h + PCAP_REC_HDR_LEN, frame, len);
+    if (len)
+        memcpy(h + PCAP_REC_HDR_LEN, frame, len);
     *n += PCAP_REC_HDR_LEN + len;
 }
 

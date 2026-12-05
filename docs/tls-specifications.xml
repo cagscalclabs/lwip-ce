@@ -319,6 +319,69 @@
     <note>ML-KEM-512: k=2, eta1=3, du=10, dv=4, RBG strength 128. ML-KEM-768: k=3, eta1=2, du=10, dv=4, RBG strength 192. eta2=2, n=256, q=3329. ML-KEM-1024 is not implemented. TLS uses ML-KEM-768 in the hybrid groups, and ML-KEM-512 or ML-KEM-768 in the standalone groups when the user enables them.</note>
   </requirement>
   <requirement>
+    <ref>FIPS 204</ref>
+    <section>4 / Table 1, Table 2 (ML-DSA-44 parameter set and sizes)</section>
+    <location>src/tls/core/mldsa.c: MLDSA_* constants and _Static_asserts; src/tls/includes/mldsa.h: TLS_MLDSA44_PK_LEN, TLS_MLDSA44_SK_LEN, TLS_MLDSA44_SIG_LEN - parameter set</location>
+    <grade>COMPLIANT</grade>
+    <note>q = 8380417, d = 13, tau = 39, lambda = 128, gamma1 = 2^17, gamma2 = (q-1)/88, (k, l) = (4, 4), eta = 2, beta = 78, omega = 80. pk 1312, sk 2560 and signature 2420 bytes; gamma2, m = 44, beta and the pk length are pinned by _Static_assert. ML-DSA-65 and ML-DSA-87 are not implemented.</note>
+  </requirement>
+  <requirement>
+    <ref>FIPS 204</ref>
+    <section>3.4 (hedged signing by default; deterministic variant)</section>
+    <location>src/tls/core/mldsa.c: sign_final_rnd, tls_mldsa44_sign_final, tls_mldsa44_sign, tls_mldsa44_sign_deterministic; src/tls/core/key.c: tls_key_sign (TLS_ALG_MLDSA44) - signing variant</location>
+    <grade>COMPLIANT</grade>
+    <note>tls_mldsa44_sign, tls_mldsa44_sign_final and tls_key_sign(TLS_ALG_MLDSA44) are hedged: rnd is 32 fresh bytes from tls_random_bytes_ex. If the RBG fails, signing fails with the signature zeroed. It never falls back to the deterministic variant. tls_mldsa44_sign_deterministic (rnd = 0^32, added for ACVP sigGen) is exported in the release library. Section 3.4 permits it but says it "should not be used on platforms where side-channel attacks are a concern and where they cannot be otherwise mitigated". The TI-84 Plus CE has no fault or power-analysis countermeasures, so applications should sign only through the hedged API. No library path calls the deterministic variant. Evidence: ACVP ML-DSA sigGen (deterministic, external interface, pure) in tests/validation/acvp and tests/acvp-fast/test_mldsa_siggen; tests/unit/tls_key test 11 (hedged signature through the keys API, cross-checked with tls_mldsa44_verify).</note>
+  </requirement>
+  <requirement>
+    <ref>FIPS 204</ref>
+    <section>3.6.1 (RBG security strength for xi and rnd)</section>
+    <location>src/tls/core/mldsa.c: tls_mldsa44_keygen, sign_final_rnd - randomness for xi and rnd</location>
+    <grade>COMPLIANT</grade>
+    <note>xi is drawn at TLS_RNG_STRENGTH_192. That meets both the ML-DSA-44 "should" (192 bits) and the "shall" (128 bits), so the claimed category 2 strength is kept. rnd is drawn at 128-bit strength from the same HMAC-DRBG. Section 3.6.1 sets no minimum strength for rnd and accepts even a weak RBG over the deterministic variant. Both depend on the DRBG and entropy-source entries (NIST SP 800-90A/B/C), several of which are graded DEVIANT for attestation and KAT coverage.</note>
+  </requirement>
+  <requirement>
+    <ref>FIPS 204</ref>
+    <section>3.6.2 (public-key and signature length checks)</section>
+    <location>src/tls/core/mldsa.c: tls_mldsa44_verify_init, tls_mldsa44_verify_final; src/tls/core/x509.c: tls_x509_parse_certificate (SPKI); src/tls/core/handshake.c: tls_cert_chain_verify_one, tls_certverify_mldsa44, tls_cert_verify_root_entry - length checks</location>
+    <grade>COMPLIANT</grade>
+    <note>verify_init rejects pk_len != 1312 and verify_final rejects sig_len != 2420; both return false and wipe the context. The X.509 and TLS callers check the same lengths earlier. The SPKI BIT STRING must be exactly 1 + 1312 bytes. Chain signatures and CertificateVerify must be exactly 2420 bytes. Truststore anchor keys must be exactly 1312 bytes. Evidence: tests/host/tls_signatures mldsa_parse_tests (short key rejected); tests/unit/tls_key test 11 (signature one byte short rejected).</note>
+  </requirement>
+  <requirement>
+    <ref>FIPS 204</ref>
+    <section>3.6.3 (destruction of intermediate values)</section>
+    <location>src/tls/core/mldsa.c: ws_acquire, ws_release, start_mu, sign_final_rnd, tls_mldsa44_keygen, tls_mldsa44_verify_final; src/tls/core/crypto_ws.c: tls_crypto_ws_release - intermediate wiping</location>
+    <grade>COMPLIANT</grade>
+    <note>Keygen, sign final() and verify final() each take one heap workspace for the duration of the call. They wipe and free it before returning, on success and on failure. The xi, rnd and tr locals are wiped. Sign and verify contexts are wiped in final(), including after a failed init() or update(). A failed sign zeroes the output signature. The workspace is not reentrant: a second acquire is refused. Secret coefficient arithmetic runs in the assembly kernels (src/tls/core/primitives/mldsa.s), because ez80-clang compiles C mask selects into branches.</note>
+  </requirement>
+  <requirement>
+    <ref>FIPS 204</ref>
+    <section>5.1-5.3 / Algorithms 1-3 (ML-DSA.KeyGen, ML-DSA.Sign, ML-DSA.Verify external interface)</section>
+    <location>src/tls/core/mldsa.c: tls_mldsa44_keygen, tls_mldsa44_sign_init, tls_mldsa44_sign_update, tls_mldsa44_verify_init, tls_mldsa44_verify_update, start_mu - external interface and M' formatting</location>
+    <grade>COMPLIANT</grade>
+    <note>M' = IntegerToBytes(0,1) || IntegerToBytes(|ctx|,1) || ctx || M. Contexts longer than 255 bytes, or a non-zero length with a NULL pointer, are rejected. mu = H(tr || M', 64) is computed incrementally, so a message of any length needs no buffer. Only pure ML-DSA is implemented; HashML-DSA (5.4) is not. Every X.509, OCSP and TLS caller uses the empty context. Evidence: NIST ACVP ML-DSA keyGen, sigGen and sigVer (revision FIPS204, external interface, pure) in tests/validation/acvp, tests/acvp-fast and tests/acvp-live.</note>
+  </requirement>
+  <requirement>
+    <ref>FIPS 204</ref>
+    <section>6 (internal functions not made available to applications)</section>
+    <location>exports.txt: tls_mldsa44_keygen_internal; src/tls/includes/mldsa.h: tls_mldsa44_keygen_internal; src/tls/core/mldsa.c: TLS_MLDSA_TEST hooks (tls_mldsa44_verify_init_internal, tls_mldsa44_verify_mu, tls_mldsa44_sign_mu) - internal-function exposure</location>
+    <grade>DEVIANT</grade>
+    <note>Sign_internal and Verify_internal with a caller-chosen mu or rnd are compiled only under TLS_MLDSA_TEST. ML-DSA.KeyGen_internal, which takes a caller-supplied seed xi, is exported in the release library and declared in the public header. Section 6 says: "Other than for testing purposes, the interfaces for key generation and signature generation specified in this section should not be made available to applications". The only in-tree callers are tests (tests/unit/tls_key). A possible justification is seed-based key storage: FIPS 204 3.6.3 case 1 and RFC 9881 8.1 allow storing xi and regenerating the key with KeyGen_internal. Removing the export would change the ABI (exports.txt is append-only).</note>
+  </requirement>
+  <requirement>
+    <ref>FIPS 204</ref>
+    <section>6.1 / 6.3 / Algorithms 6, 8 (KeyGen_internal, Verify_internal)</section>
+    <location>src/tls/core/mldsa.c: keygen_core, verify_core, hint_valid, decode_zhat, sample_in_ball, matrix_row_mul, sk_valid; src/tls/core/primitives/mldsa.s: NTT, inverse NTT, pointwise and coefficient kernels - key generation and verification</location>
+    <grade>COMPLIANT</grade>
+    <note>Verify returns false on a malformed hint (HintBitUnpack gives bottom, step 3). It also rejects ||z||_inf &gt;= gamma1 - beta (checked while z is decoded). It then compares c~ with H(mu || w1Encode(w1'), lambda/4). Inputs to verify are public, so the comparison need not be constant time. A is regenerated from rho one row at a time and never stored. Products with c are computed as sparse products in R_q, which equals NTT^-1(NTT(c) o NTT(x)). Signing also refuses a secret key whose s1 or s2 decodes outside [-eta, eta] (sk_valid, without an early exit). Evidence: ACVP keyGen and sigVer.</note>
+  </requirement>
+  <requirement>
+    <ref>FIPS 204</ref>
+    <section>6.2 footnote / Appendix C (signing loop bound; rejection samplers)</section>
+    <location>src/tls/core/mldsa.c: sign_core, sample_in_ball, rej_ntt_poly, rej_bounded_poly - loop bounds</location>
+    <grade>COMPLIANT</grade>
+    <note>Sign_internal stops when kappa would overflow its 2-byte encoding. That is about 16,000 attempts, well above the Table 3 minimum of 814. When it stops, signing returns false with the signature zeroed and the workspace wiped, as the 6.2 footnote requires. RejNTTPoly, RejBoundedPoly and SampleInBall have no bound, as Appendix C recommends.</note>
+  </requirement>
+  <requirement>
     <ref>ISO/IEC 19790</ref>
     <section>7.9.7 (SSP zeroisation)</section>
     <location>src/tls/contrib/x25519/src/x25519.s: .crypto_scratch.x25519, _tls_x25519_secret epilogue - X25519 scratch residue</location>
@@ -1463,6 +1526,13 @@
   </requirement>
   <requirement>
     <ref>Project policy</ref>
+    <section>ML-DSA-44 signatures controlled only by the user setting</section>
+    <location>src/apps/altcp_tls/altcp_tls_ce.c: altcp_tls_ce_apply_mlkem_policy; src/include/lwip/app_config.h: LWIP_CFG_PURE_PQ, lwip_app_config_pure_pq; src/tls/core/handshake.c: mldsa_enabled checks; src/tls/core/ocsp.c: ocsp_signature_ok (allow_mldsa) - ML-DSA policy source</location>
+    <grade>COMPLIANT</grade>
+    <note>ML-DSA-44 is enabled only by the user's "Enable Pure ML-KEM/DSA" setting, the same one that enables the standalone ML-KEM groups (lwIPCFG ids 18 and 19, set or cleared together, default off). No public API sets ctx->mldsa_enabled. When the setting is off: mldsa44 is not offered and the ClientHello is unchanged; an ML-DSA-44 certificate key is rejected with unsupported_certificate; an ML-DSA signature on a chain link, an ML-DSA truststore anchor and an ML-DSA CertificateVerify are all treated as unsupported and fail closed; OCSP responses and delegated-responder certificates signed with ML-DSA are refused. Evidence: tests/host/tls_signatures mldsa_client_hello_tests and mldsa_chain_tests (setting on and off).</note>
+  </requirement>
+  <requirement>
+    <ref>Project policy</ref>
     <section>Overlay 0xE30800 relocated-code hygiene</section>
     <location>build-tools/meta/linker_script_lwip.ld: OVERLAY 0xE30800; src/tls/contrib/x25519/src/x25519.s: _x25519_reloc_run_start..end; src/tls/core/primitives/rsa.s: scrub - cursorImage relocated-code residue</location>
     <grade>COMPLIANT</grade>
@@ -2523,7 +2593,7 @@
     <section>4.2.3 (signature_algorithms)</section>
     <location>src/tls/core/handshake.c: tls_send_client_hello - offered schemes</location>
     <grade>COMPLIANT</grade>
-    <note>signature_algorithms {0x0804, 0x0403, 0x0503}; signature_algorithms_cert {0x0401, 0x0804, 0x0403, 0x0503}. Asserted in tests/host/tls_signatures hello(). PSS salt = hash length enforced in rsa.c tls_rsa_pss_verify. ecdsa_secp384r1_sha384 (0x0503) is advertised last in both lists; P-384 signature verification is significantly slower than P-256 on the 48 MHz eZ80, and servers with tight handshake timeout windows may time out before CertificateVerify completes.</note>
+    <note>signature_algorithms {0x0403, 0x0804, 0x0503}; signature_algorithms_cert {0x0401, 0x0804, 0x0403, 0x0503}. With the user's "Enable Pure ML-KEM/DSA" setting on, mldsa44 (0x0904) is placed first in both lists (see draft-ietf-tls-mldsa-06). Asserted in tests/host/tls_signatures hello(). PSS salt = hash length enforced in rsa.c tls_rsa_pss_verify. ecdsa_secp384r1_sha384 (0x0503) is advertised last in both lists; P-384 signature verification is significantly slower than P-256 on the 48 MHz eZ80, and servers with tight handshake timeout windows may time out before CertificateVerify completes.</note>
 
     <reviews>
       <reviewed-by><person>Anthony Cagliano</person></reviewed-by>
@@ -2745,7 +2815,7 @@
     <section>4.4.2.2 (end-entity key and chain signatures match offered algorithms)</section>
     <location>src/tls/core/handshake.c: tls_send_client_hello template; src/tls/core/key_internal.h: tls_key_supports_operation - algorithm binding</location>
     <grade>COMPLIANT</grade>
-    <note>Chain signature OIDs accepted (PKCS1-SHA256, PSS-RSAE-SHA256, ECDSA-P256-SHA256) are exactly those in signature_algorithms_cert; key type bound to scheme before verification. tests/host/tls_signatures (EC key with PSS scheme returns INVALID).</note>
+    <note>Chain signature OIDs accepted (PKCS1-SHA256, PSS-RSAE-SHA256, ECDSA-P256-SHA256, ECDSA-P384-SHA384, and id-ml-dsa-44 only when "Enable Pure ML-KEM/DSA" is on) are exactly those in signature_algorithms_cert; key type bound to scheme before verification (tls_key_supports_operation, including TLS_KEY_TYPE_MLDSA44). tests/host/tls_signatures (EC key with PSS scheme returns INVALID; EC key with the ML-DSA scheme returns INVALID; ML-DSA rejected with the setting off).</note>
 
     <reviews>
       <reviewed-by><person>Anthony Cagliano</person></reviewed-by>
@@ -2787,9 +2857,9 @@
   <requirement>
     <ref>RFC 8446</ref>
     <section>4.4.3 (CertificateVerify signed content)</section>
-    <location>src/tls/core/handshake.c: tls_certverify_rsa_pss_sha256 / tls_certverify_ecdsa_p256_sha256 / tls_certverify_ecdsa_p384_sha384 - signed content</location>
+    <location>src/tls/core/handshake.c: tls_certverify_rsa_pss_sha256 / tls_certverify_ecdsa_p256_sha256 / tls_certverify_ecdsa_p384_sha384 / tls_certverify_mldsa44 - signed content</location>
     <grade>COMPLIANT</grade>
-    <note>64 x 0x20, "TLS 1.3, server CertificateVerify", 0x00, Transcript-Hash(..Certificate). The transcript hash is SHA-256 or SHA-384 according to the negotiated cipher suite; the signature scheme then hashes the constructed content with its own hash (SHA-256 for RSA-PSS/ECDSA-P256, SHA-384 for ecdsa_secp384r1_sha384). PSS signatures must be modulus length and ECDSA signatures strict DER. Covered by tests/host/tls_signatures chain() and tests/unit/tls_rsa_pss_sig; the P-384 CertificateVerify path is exercised by the P-384 certificate tests.</note>
+    <note>64 x 0x20, "TLS 1.3, server CertificateVerify", 0x00, Transcript-Hash(..Certificate). The transcript hash is SHA-256 or SHA-384 according to the negotiated cipher suite; the signature scheme then hashes the constructed content with its own hash (SHA-256 for RSA-PSS/ECDSA-P256, SHA-384 for ecdsa_secp384r1_sha384). PSS signatures must be modulus length and ECDSA signatures strict DER. Covered by tests/host/tls_signatures chain() and tests/unit/tls_rsa_pss_sig; the P-384 CertificateVerify path is exercised by the P-384 certificate tests. mldsa44 is the exception to the scheme hash: pure ML-DSA-44 signs the constructed content directly, with the empty context, and nothing is pre-hashed (tests/host/tls_signatures mldsa_chain_tests).</note>
 
     <reviews>
       <reviewed-by><person>Anthony Cagliano</person></reviewed-by>
@@ -3012,9 +3082,9 @@
   <requirement>
     <ref>RFC 8446</ref>
     <section>5.2 / 5.4 (2^14+256 ciphertext and 2^14+1 inner plaintext limits)</section>
-    <location>src/apps/altcp_tls/altcp_tls_ce.c: altcp_tls_ce_decrypt_record_stream - record_overflow</location>
+    <location>src/apps/altcp_tls/altcp_tls_ce.c: altcp_tls_ce_decrypt_record_stream, altcp_tls_ce_handle_rx_appldata_impl, altcp_tls_ce_open_window_for_record - record_overflow</location>
     <grade>COMPLIANT</grade>
-    <note>Limits are enforced but silently, without the record_overflow alert (6.2 SHOULD).</note>
+    <note>Oversize records are rejected with a fatal record_overflow alert. A post-handshake length over 2^14 + 256 is rejected from the 5-byte header alone, before any of the claimed payload is buffered or acked. The receive window is never opened for an illegal length (adversary finding F1, 2026-12-05). The decrypted inner-plaintext limit, including the negotiated record_size_limit, also sends record_overflow. Evidence: tests/host/tls_signatures/test_record_overflow.py.</note>
 
     <reviews>
       <reviewed-by><person>Anthony Cagliano</person></reviewed-by>
@@ -3272,7 +3342,7 @@
     <section>9.1 (MTI groups and signature schemes)</section>
     <location>src/tls/core/handshake.c: tls_send_client_hello - groups and schemes</location>
     <grade>COMPLIANT</grade>
-    <note>secp256r1 (MUST) and x25519 (SHOULD); P-384 is not offered as an ECDHE group. rsa_pkcs1_sha256 in signature_algorithms_cert; rsa_pss_rsae_sha256 and ecdsa_secp256r1_sha256 in both lists; ecdsa_secp384r1_sha384 advertised last in both lists for certificate algorithm coverage.</note>
+    <note>secp256r1 (MUST) and x25519 (SHOULD); P-384 is not offered as an ECDHE group. rsa_pkcs1_sha256 in signature_algorithms_cert; rsa_pss_rsae_sha256 and ecdsa_secp256r1_sha256 in both lists; ecdsa_secp384r1_sha384 advertised last in both lists for certificate algorithm coverage. mldsa44 (0x0904) is added first in both lists only when the user turns on "Enable Pure ML-KEM/DSA".</note>
 
     <reviews>
       <reviewed-by><person>Anthony Cagliano</person></reviewed-by>
@@ -3413,6 +3483,34 @@
         <person>Anthony Cagliano</person>
       </reviewed-by>
     </reviews>
+  </requirement>
+  <requirement>
+    <ref>RFC 9881</ref>
+    <section>2 (Identifiers: id-ml-dsa-44, parameters MUST be absent)</section>
+    <location>src/tls/core/x509.c: tls_x509_parse_certificate (SPKI algorithm), tls_x509_oid_to_sig_alg, tls_x509_signature_algorithm; src/tls/includes/tls_algorithms.h: TLS_OID_ML_DSA_44_BYTES - algorithm identifiers</location>
+    <grade>COMPLIANT</grade>
+    <note>id-ml-dsa-44 (2.16.840.1.101.3.4.3.17) is recognized as both the SubjectPublicKeyInfo algorithm and the signature algorithm. An AlgorithmIdentifier with any parameters, NULL included, is rejected in both places. The ML-DSA-65 and ML-DSA-87 OIDs are not recognized, so such certificates are unsupported. Evidence: tests/host/tls_signatures mldsa_parse_tests (parameters present rejected).</note>
+  </requirement>
+  <requirement>
+    <ref>RFC 9881</ref>
+    <section>3 / 8.3 (ML-DSA signatures in PKIX; HashML-DSA MUST NOT be used)</section>
+    <location>src/tls/core/handshake.c: tls_cert_chain_verify_one (pending_tbs), tls_cert_verify_pending_link, tls_cert_verify_root_entry; src/tls/core/x509.c: tls_x509_signature_verify, tls_x509_signature_verify_digest; src/tls/core/ocsp.c: ocsp_signature_ok - certificate and OCSP signatures</location>
+    <grade>COMPLIANT</grade>
+    <note>Signatures are verified over the DER tbsCertificate, and over the OCSP ResponseData, as pure ML-DSA with the empty context. Pure ML-DSA hashes the issuer key into mu, so the chain walker cannot pre-hash the child certificate. Instead it keeps a heap copy of the child's tbsCertificate (pending_tbs) until the issuer arrives. The digest-form API returns UNSUPPORTED for ML-DSA. ML-DSA links are always verified on the calculator, never offloaded to the Wi-Fi bridge. HashML-DSA OIDs are not recognized. With "Enable Pure ML-KEM/DSA" off, an ML-DSA signature is treated as unsupported and the chain fails closed. Evidence: tests/host/tls_signatures mldsa_chain_tests (the whole tbsCertificate reaches the verifier; the verifier is mocked there); mldsa44_leaf.der is a real OpenSSL 3.5 certificate.</note>
+  </requirement>
+  <requirement>
+    <ref>RFC 9881</ref>
+    <section>4 (ML-DSA public keys in PKIX: raw key in the BIT STRING)</section>
+    <location>src/tls/core/x509.c: tls_x509_parse_certificate (SPKI key); src/tls/core/truststore.c: TLS_TRUSTSTORE_KEY_MAX; src/tls/core/ocsp.c: tls_ocsp_hash_key; .github/workflows/truststore.yml, tests/net/generate_test_truststore.py - public key encoding</location>
+    <grade>COMPLIANT</grade>
+    <note>The subjectPublicKey BIT STRING must hold 0 unused bits followed by exactly 1312 raw key bytes, with no inner encoding. Truststore v4 entries with alg_id 4 (TLS_CERT_SIG_MLDSA44) store the same raw key, and the entry buffer is sized for it. The OCSP issuerKeyHash is SHA-1 over the raw key, the BIT STRING value. Both truststore build tools reject parameters or a wrong key length.</note>
+  </requirement>
+  <requirement>
+    <ref>RFC 9881</ref>
+    <section>5 (Key usage bits)</section>
+    <location>src/tls/core/x509.c: certificate extension parsing (keyUsage) - key usage for ML-DSA keys</location>
+    <grade>NEEDS-REVIEW</grade>
+    <note>keyUsage is checked the same way for every key type: a CA must have keyCertSign when keyUsage is present, and the leaf's digitalSignature bit is read. Section 5 says an ML-DSA certificate MUST NOT set keyEncipherment, dataEncipherment, keyAgreement, encipherOnly or decipherOnly. Those bits are not rejected on ML-DSA keys. The rule binds the issuing CA. Whether the relying party should enforce it too is undecided. Classical key types are not checked for disallowed bits either.</note>
   </requirement>
   <requirement>
     <ref>SEC 1 v2.0</ref>
@@ -3565,5 +3663,40 @@
     <location>src/tls/core/handshake.c: pq_group_order, hy_groups, tls_kem_mode, tls_client_first_kem_share, tls_kem_state_prepare, tls_send_client_hello, tls_recv_server_hello, tls_server_recv_client_hello - group negotiation</location>
     <grade>COMPLIANT</grade>
     <note>supported_groups lists a standalone group only when its user setting is on; the preference order is the hybrid groups, then mlkem768, then mlkem512, then X25519 and P-256, for both client offers and server selection. A server asks for an advertised standalone group without a share by HelloRetryRequest. The client accepts a ServerHello only for the group whose share it sent and an HRR only for a group it offered without a share, and ClientHello2 must carry the requested share. An HRR away from a standalone group wipes the ML-KEM state, and an HRR between the two sets generates a new key pair. Evidence: tests/host/tls_mlkem_pure state (test_default_client_hello, test_hrr_to, test_hrr_from, test_hrr_between, test_order_with_hybrid, test_client_rejects_unoffered_hrr, test_pure_server_rejects) and NETTLS mlkem (s_server forced to each group triggers an HRR).</note>
+  </requirement>
+  <requirement>
+    <ref>draft-ietf-tls-mldsa-06</ref>
+    <section>3 / Table 1 (mldsa44 = 0x0904 SignatureScheme)</section>
+    <location>src/tls/core/handshake.c: tls_send_client_hello (mldsa_tail), TLS_SIG_MLDSA44, tls_recv_certificate_verify - offered and accepted scheme</location>
+    <grade>COMPLIANT</grade>
+    <note>With "Enable Pure ML-KEM/DSA" on, mldsa44 (0x0904) leads both lists: signature_algorithms {0x0904, 0x0403, 0x0804, 0x0503} and signature_algorithms_cert {0x0904, 0x0401, 0x0804, 0x0403, 0x0503}. With it off, the ClientHello is byte-identical to before. mldsa65 and mldsa87 are neither offered nor accepted. A _Static_assert pins the layout of the template tail that is swapped. Evidence: tests/host/tls_signatures mldsa_client_hello_tests (present and first when on, absent when off, record_size_limit preserved).</note>
+  </requirement>
+  <requirement>
+    <ref>draft-ietf-tls-mldsa-06</ref>
+    <section>3.1 (certificate chain: signature_algorithms_cert)</section>
+    <location>src/tls/core/handshake.c: tls_cert_chain_verify_one, tls_cert_walker_validate_one, tls_cert_verify_root_entry - ML-DSA in the chain</location>
+    <grade>COMPLIANT</grade>
+    <note>When mldsa44 is advertised, ML-DSA-44 is accepted throughout the chain: leaf and intermediate keys, link signatures, truststore anchors (alg_id 4) and OCSP responses. Certificate signatures follow RFC 9881 (see the RFC 9881 entries).</note>
+  </requirement>
+  <requirement>
+    <ref>draft-ietf-tls-mldsa-06</ref>
+    <section>3.2 (handshake signature: empty context; end-entity AlgorithmIdentifier)</section>
+    <location>src/tls/core/handshake.c: tls_certverify_mldsa44, tls_recv_certificate_verify - server CertificateVerify</location>
+    <grade>COMPLIANT</grade>
+    <note>The verifier receives the RFC 8446 4.4.3 content: 64 bytes of 0x20, "TLS 1.3, server CertificateVerify", 0x00 and Transcript-Hash(ClientHello..Certificate). It is checked with ML-DSA.Verify (Algorithm 3) and the empty context, and nothing is pre-hashed. The scheme is accepted only when the setting is on and the leaf key parsed as id-ml-dsa-44, so an ML-DSA signature on a classical leaf, or the reverse, fails with decrypt_error. Evidence: tests/host/tls_signatures mldsa_chain_tests (CertificateVerify 0x0904 over the 4.4.3 content).</note>
+  </requirement>
+  <requirement>
+    <ref>draft-ietf-tls-mldsa-06</ref>
+    <section>3.2 / 4 (signing with ML-DSA in TLS)</section>
+    <location>src/tls/core/handshake.c: client CertificateVerify (TLS 1.3, client CertificateVerify); src/apps/altcp_tls/altcp_tls_ce.c: server role - ML-DSA signing</location>
+    <grade>NOT-APPLICABLE</grade>
+    <note>lwIP-CE never signs a TLS handshake with ML-DSA. A client certificate or the server role uses only the classical schemes. tls_key_sign(TLS_ALG_MLDSA44) is available to applications and is hedged (see FIPS 204 3.4).</note>
+  </requirement>
+  <requirement>
+    <ref>draft-ietf-tls-mldsa-06</ref>
+    <section>3 (interoperability with an ML-DSA server)</section>
+    <location>tests/net/generate_test_truststore.py, .github/workflows/truststore.yml: ML-DSA-44 test root; tests/net: no ML-DSA pass - end-to-end evidence</location>
+    <grade>NEEDS-EVIDENCE</grade>
+    <note>The TLS-level ML-DSA path is covered only by host tests, which mock the ML-DSA verifier. The primitive itself is covered separately by ACVP. The truststore generator can build an ML-DSA-44 root, but no NETTLS pass yet completes a handshake against an OpenSSL 3.5 server with an ML-DSA-44 chain and CertificateVerify (compare NETTLS mlkem for the standalone groups). Add that pass to close this item.</note>
   </requirement>
 </tls-specifications>

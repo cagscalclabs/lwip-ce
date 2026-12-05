@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "hash.h"
+#include "mldsa.h"
 #include "rsa.h"
 
 
@@ -64,5 +65,22 @@ bool tls_rsa_pss_verify(const uint8_t *encoded_msg, size_t em_len, const uint8_t
                         size_t mhash_len, uint8_t hash_alg)
 {
     (void)encoded_msg; (void)em_len; (void)mhash; (void)mhash_len; (void)hash_alg;
+    return false;
+}
+
+/* The fuzz harness exercises X.509 parsing and routing, not ML-DSA crypto.
+ * Reject signatures here, just as the classical host crypto stubs do. */
+bool tls_mldsa44_verify(const uint8_t *pk, size_t pk_len, const uint8_t *sig, size_t sig_len,
+                        const uint8_t *context, size_t context_len, const uint8_t *msg,
+                        size_t msg_len)
+{
+    (void)pk;
+    (void)pk_len;
+    (void)sig;
+    (void)sig_len;
+    (void)msg;
+    (void)msg_len;
+    (void)context;
+    (void)context_len;
     return false;
 }
