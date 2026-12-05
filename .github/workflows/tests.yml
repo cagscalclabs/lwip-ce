@@ -119,7 +119,13 @@ jobs:
 
   rfc_compliance:
     name: RFC compliance
-    if: github.ref != 'refs/heads/master'
+    # Only for commits on an open, non-draft pull request. Pushes, manual
+    # runs and draft PRs skip it (the merge gate accepts a skipped RFC job);
+    # marking a draft ready for review re-runs the pipeline (build.yml).
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.state == 'open' &&
+      !github.event.pull_request.draft
     permissions:
       contents: read
       # PR mode reads the PR's files and commits and keeps one status comment
@@ -142,8 +148,8 @@ jobs:
 
       # A pull request from this repository is reviewed in PR mode: only that
       # mode can verify the PR's commit signatures, which the signed-ledger
-      # exception needs. Fork PRs (read-only token, no PR comment) and other
-      # events review the local diff against master in commit mode.
+      # exception needs. Fork PRs (read-only token, no PR comment) review the
+      # local diff against master in commit mode.
       - name: Choose RFC review mode
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -166,7 +172,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          RFC_REVIEW_MODEL: deepseek/deepseek-v4.1-flash
+          RFC_REVIEW_MODEL: anthropic/claude-sonnet-5.5
           RFC_VERIFY_MODEL: ${{ vars.RFC_VERIFY_MODEL || 'gpt-6-astra' }}
           RFC_VERIFY_CYBER_PROGRAM: standard
           RFC_REVIEW_REPORT: ${{ runner.temp }}/rfc-compliance.md

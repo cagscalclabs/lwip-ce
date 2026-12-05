@@ -45,10 +45,46 @@ static bool sign_det(uint8_t *out, const uint8_t *key, const uint8_t *m, size_t 
            tls_mldsa44_sign_mu(out, key, mu_, r);
 }
 
-static int32_t high_bits(int32_t r)
+static int high_bits(mldsa_coeff r)
 {
-    int32_t r0;
+    int r0;
     return decompose(r, &r0);
+}
+
+/* Bit-at-a-time BitsToInteger / IntegerToBits (Algorithms 9-13), the literal
+ * spec form, independent of the library's streaming bit reader/writer. */
+static uint32_t tbits_get(const uint8_t *buf, size_t pos, unsigned n)
+{
+    uint32_t v = 0;
+    for (unsigned i = 0; i < n; i++, pos++)
+        v |= (uint32_t)((buf[pos >> 3] >> (pos & 7)) & 1) << i;
+    return v;
+}
+
+static void tbits_put(uint8_t *buf, size_t pos, unsigned n, uint32_t v)   /* ORs in */
+{
+    for (unsigned i = 0; i < n; i++, pos++)
+        buf[pos >> 3] |= (uint8_t)(((v >> i) & 1) << (pos & 7));
+}
+
+static mldsa_coeff ref_mod_q(int64_t a)
+{
+    int64_t r = a % MLDSA_Q;
+    return (mldsa_coeff)(r < 0 ? r + MLDSA_Q : r);
+}
+
+/* Algorithm 36, literally. */
+static int32_t ref_decompose(int32_t r, int32_t *r0_out)
+{
+    int32_t r0 = r % (2 * MLDSA_GAMMA2);
+    if (r0 > MLDSA_GAMMA2)
+        r0 -= 2 * MLDSA_GAMMA2;
+    if (r - r0 == MLDSA_Q - 1) {
+        *r0_out = r0 - 1;
+        return 0;
+    }
+    *r0_out = r0;
+    return (r - r0) / (2 * MLDSA_GAMMA2);
 }
 
 static uint64_t rng_state = 0x9E3779B97F4A7C15ULL;
@@ -172,18 +208,18 @@ static unsigned bitrev8(unsigned m)
     return r;
 }
 
-static void rnd_poly(int32_t a[MLDSA_N])
+static void rnd_poly(mldsa_coeff a[MLDSA_N])
 {
-    for (int i = 0; i < MLDSA_N; i++) a[i] = (int32_t)(rnd32() % (uint32_t)MLDSA_Q);
+    for (int i = 0; i < MLDSA_N; i++) a[i] = (mldsa_coeff)(rnd32() % (uint32_t)MLDSA_Q);
 }
 
 /* Schoolbook product in Z_q[X]/(X^256 + 1). */
-static void negacyclic_mul(int32_t out[MLDSA_N], const int32_t a[MLDSA_N], const int32_t b[MLDSA_N])
+static void negacyclic_mul(mldsa_coeff out[MLDSA_N], const mldsa_coeff a[MLDSA_N], const mldsa_coeff b[MLDSA_N])
 {
     memset(out, 0, sizeof(mldsa_poly));
     for (int i = 0; i < MLDSA_N; i++)
         for (int j = 0; j < MLDSA_N; j++) {
-            int32_t p = mul_q(a[i], b[j]);
+            mldsa_coeff p = mul_q(a[i], b[j]);
             int k = i + j;
             if (k >= MLDSA_N) out[k - MLDSA_N] = sub_q(out[k - MLDSA_N], p);
             else out[k] = add_q(out[k], p);
@@ -195,28 +231,57 @@ static mldsa_poly pa, pb, pc, pd;
 static void arithmetic_checks(void)
 {
     /* White-box checks below drive internal helpers that use the workspace. */
-    if (!ws_acquire()) { CHECK(0, "workspace for arithmetic checks"); return; }
+    if (!ws_acquire(MLDSA_WS_FULL)) { CHECK(0, "workspace for arithmetic checks"); return; }
     /* zetas[k] = 1753^BitRev8(k) mod q (Section 7.5 / Appendix B). */
     CHECK(mldsa_zetas[0] == 0, "zetas[0]");
     for (unsigned k = 1; k < 256; k++) {
-        int32_t z = 1;
+        mldsa_coeff z = 1;
         for (unsigned e = 0; e < bitrev8(k); e++) z = mul_q(z, 1753);
-        CHECK(mldsa_zetas[k] == z, "zetas[%u]", k);
+        CHECK((mldsa_coeff)mldsa_zetas[k] == z, "zetas[%u]", k);
     }
     CHECK(mul_q(256, MLDSA_NTT_F) == 1, "f = 256^-1 mod q");
+    CHECK(mul_q(MLDSA_NTT_F, (1u << 23) % MLDSA_Q) == MLDSA_NTT_F_MONT, "f * 2^23 mod q");
+    /* Montgomery product (the assembly's reduction) against a*b*2^-23 mod q. */
+    {
+        const mldsa_coeff rinv = 8372232;          /* 2^-23 mod q */
+        CHECK(mul_q(rinv, (1u << 23) % MLDSA_Q) == 1, "2^-23 mod q");
+        mldsa_coeff ed[] = {0, 1, 2, 4095, 4096, 8191, 8192, 1u << 22, MLDSA_Q / 2, MLDSA_Q - 2, MLDSA_Q - 1};
+        unsigned bad_mont = 0;
+        for (unsigned i = 0; i < sizeof ed / sizeof *ed; i++)
+            for (unsigned j = 0; j < sizeof ed / sizeof *ed; j++)
+                bad_mont += mont_mul(ed[i], ed[j]) != mul_q(mul_q(ed[i], ed[j]), rinv);
+        for (int t = 0; t < 3000000; t++) {
+            mldsa_coeff x = rnd32() % MLDSA_Q, y = rnd32() % MLDSA_Q;
+            bad_mont += mont_mul(x, y) != mul_q(mul_q(x, y), rinv);
+        }
+        CHECK(bad_mont == 0, "Montgomery reduction: %u bad", bad_mont);
+    }
 
     for (int t = 0; t < 20; t++) {
         rnd_poly(pa); memcpy(pb, pa, sizeof pa);
-        ntt(pb); ntt_inv(pb);
-        CHECK(!memcmp(pa, pb, sizeof pa), "NTT round trip %d", t);
+        tls_mldsa_ntt(pb); tls_mldsa_invntt(pb);
+        for (int i = 0; i < MLDSA_N; i++) pc[i] = mul_q(pa[i], (1u << 23) % MLDSA_Q);
+        CHECK(!memcmp(pc, pb, sizeof pa), "NTT round trip (times 2^23) %d", t);
+        memcpy(pb, pa, sizeof pa);
+        tls_mldsa_ntt(pb); tls_mldsa_invntt_plain(pb);
+        CHECK(!memcmp(pa, pb, sizeof pa), "NTT round trip (plain inverse) %d", t);
     }
     for (int t = 0; t < 5; t++) {                  /* NTT^-1(NTT(a) o NTT(b)) = a*b */
         rnd_poly(pa); rnd_poly(pb);
         negacyclic_mul(pc, pa, pb);
-        ntt(pa); ntt(pb);
-        for (int i = 0; i < MLDSA_N; i++) pd[i] = mul_q(pa[i], pb[i]);
-        ntt_inv(pd);
-        CHECK(!memcmp(pc, pd, sizeof pc), "NTT product %d", t);
+        tls_mldsa_ntt(pa); tls_mldsa_ntt(pb);
+        memset(pd, 0, sizeof pd);
+        tls_mldsa_pointwise_acc(pd, pa, pb);
+        tls_mldsa_invntt(pd);
+        CHECK(!memcmp(pc, pd, sizeof pc), "NTT product via pointwise_acc + invntt %d", t);
+    }
+    for (int t = 0; t < 20; t++) {                 /* pointwise kernel: acc += a o b */
+        rnd_poly(pa); rnd_poly(pb); rnd_poly(pc);
+        if (t == 0) for (int i = 0; i < MLDSA_N; i++) pa[i] = pb[i] = pc[i] = MLDSA_Q - 1;
+        for (int i = 0; i < MLDSA_N; i++)
+            pd[i] = add_q(pc[i], mul_q(mul_q(pa[i], pb[i]), 8372232));   /* 2^-23 */
+        tls_mldsa_pointwise_acc(pc, pa, pb);
+        CHECK(!memcmp(pc, pd, sizeof pc), "pointwise_acc %d", t);
     }
 
     /* Sparse acc -= c*t1*2^d versus the literal step-9 formula
@@ -227,19 +292,25 @@ static void arithmetic_checks(void)
         if (t == 0)                               /* t1 = 1023 everywhere: t1*2^d = q-1 */
             for (size_t i = 0; i < sizeof t1p; i++) t1p[i] = 0xFF;
         rnd_bytes(ct, sizeof ct);
-        CHECK(sample_in_ball(ws.c, ct), "SampleInBall");
+        CHECK(sample_in_ball(ct), "SampleInBall");
         int weight = 0;
         for (int i = 0; i < MLDSA_N; i++) weight += ws.c[i] != 0;
         CHECK(weight == MLDSA_TAU, "SampleInBall weight %d", weight);
+        for (int i = 0; i < MLDSA_TAU; i++)
+            CHECK(ws.c[ws.cpos[i]] == ws.csgn[i] && ws.csgn[i] != 0 && (i == 0 || ws.cpos[i] > ws.cpos[i - 1]),
+                  "sparse c form %d", i);
         rnd_poly(pa); memcpy(pb, pa, sizeof pa);
-        sub_c_t1(pa, ws.c, t1p);
+        /* verify_core's step: acc += (-c * t1) * 2^d */
+        unpack_poly(ws.apoly, t1p, MLDSA_T1_BITS, 0);
+        sparse_mul(ws.w[1], ws.apoly);
+        for (int i = 0; i < MLDSA_N; i++) pa[i] = add_q(pa[i], shl13_q((int)ws.w[1][i]));
         for (int i = 0; i < MLDSA_N; i++) {
-            pc[i] = ws.c[i] < 0 ? MLDSA_Q - 1 : ws.c[i];
-            pd[i] = (int32_t)bits_get(t1p, (size_t)i * 10, 10) << MLDSA_D;
+            pc[i] = ws.c[i] < 0 ? MLDSA_Q - 1 : (mldsa_coeff)ws.c[i];
+            pd[i] = tbits_get(t1p, (size_t)i * 10, 10) << MLDSA_D;
         }
-        ntt(pc); ntt(pd);
-        for (int i = 0; i < MLDSA_N; i++) pc[i] = mul_q(pc[i], pd[i]);
-        ntt_inv(pc);
+        tls_mldsa_ntt(pc); tls_mldsa_ntt(pd);
+        for (int i = 0; i < MLDSA_N; i++) pc[i] = mul_q(mul_q(pc[i], pd[i]), 8372232);   /* invntt has *2^23 */
+        tls_mldsa_invntt(pc);
         for (int i = 0; i < MLDSA_N; i++) pb[i] = sub_q(pb[i], pc[i]);
         CHECK(!memcmp(pa, pb, sizeof pa), "sparse c*t1 == NTT formula %d", t);
     }
@@ -252,55 +323,62 @@ static void arithmetic_checks(void)
         int32_t b = t & 1 ? 1 << (MLDSA_D - 1) : MLDSA_ETA;
         memset(sp, 0, sizeof sp);
         for (int i = 0; i < MLDSA_N; i++)
-            bits_put(sp, (size_t)i * bits, bits, rnd32() % (t & 1 ? (1u << 13) : 5u));
+            tbits_put(sp, (size_t)i * bits, bits, rnd32() % (t & 1 ? (1u << 13) : 5u));
         rnd_bytes(ct, sizeof ct);
-        sample_in_ball(ws.c, ct);
-        for (unsigned n = 0, k = 0; n < MLDSA_N; n++)
-            if (ws.c[n]) { ws.cpos[k] = (uint8_t)n; ws.csgn[k++] = ws.c[n]; }
+        sample_in_ball(ct);
         for (int i = 0; i < MLDSA_N; i++) {
-            pc[i] = ws.c[i] < 0 ? MLDSA_Q - 1 : ws.c[i];
-            pd[i] = to_q(packed_coeff(sp, bits, b, (unsigned)i));
+            pc[i] = ws.c[i] < 0 ? MLDSA_Q - 1 : (mldsa_coeff)ws.c[i];
+            pd[i] = to_q(b - (int)tbits_get(sp, (size_t)i * bits, bits));
         }
-        ntt(pc); ntt(pd);
-        for (int i = 0; i < MLDSA_N; i++) pc[i] = mul_q(pc[i], pd[i]);
-        ntt_inv(pc);
+        tls_mldsa_ntt(pc); tls_mldsa_ntt(pd);
+        for (int i = 0; i < MLDSA_N; i++) pc[i] = mul_q(mul_q(pc[i], pd[i]), 8372232);   /* invntt has *2^23 */
+        tls_mldsa_invntt(pc);
         unsigned badc = 0;
-        for (unsigned n = 0; n < MLDSA_N; n++) badc += to_q(c_times_packed(n, sp, bits, b)) != pc[n];
+        c_times_packed(ws.vhat[0], ws.vhat[1], sp, bits, b);
+        for (unsigned n = 0; n < MLDSA_N; n++) badc += to_q((int)ws.vhat[0][n]) != pc[n];
         CHECK(badc == 0, "sparse c*s (%u-bit) == NTT formula, case %d: %u bad", bits, t, badc);
     }
+    /* x * 2^13 mod q for every |x| < 2^16 */
+    unsigned bad_shl = 0;
+    for (int32_t x = -(1 << 16) + 1; x < (1 << 16); x++)
+        bad_shl += shl13_q((int)x) != ref_mod_q((int64_t)x * 8192);
+    CHECK(bad_shl == 0, "shl13_q: %u bad", bad_shl);
     /* add/sub/to_q against plain arithmetic at the edges */
-    int32_t edge[] = {0, 1, 2, MLDSA_Q / 2, MLDSA_Q - 2, MLDSA_Q - 1};
+    mldsa_coeff edge[] = {0, 1, 2, MLDSA_Q / 2, MLDSA_Q - 2, MLDSA_Q - 1};
     for (unsigned i = 0; i < 6; i++)
         for (unsigned j = 0; j < 6; j++) {
             CHECK(add_q(edge[i], edge[j]) == (edge[i] + edge[j]) % MLDSA_Q, "add_q");
-            CHECK(sub_q(edge[i], edge[j]) == ((edge[i] - edge[j]) % MLDSA_Q + MLDSA_Q) % MLDSA_Q, "sub_q");
+            CHECK(sub_q(edge[i], edge[j]) == ref_mod_q((int64_t)edge[i] - edge[j]), "sub_q");
         }
 
     /* Decompose (Algorithm 36) and Power2Round (Algorithm 35), all r in Z_q. */
-    unsigned bad_dec = 0, bad_p2r = 0;
+    unsigned bad_dec = 0, bad_p2r = 0, bad_ref = 0;
     for (int32_t r = 0; r < MLDSA_Q; r++) {
-        int32_t r0, r1 = decompose(r, &r0);
+        int r0, r1 = decompose((mldsa_coeff)r, &r0);
+        int32_t f0, f1 = ref_decompose(r, &f0);
+        bad_ref += r1 != f1 || r0 != f0;
         bool special = r - (r0 + 1) == MLDSA_Q - 1 && r1 == 0;
         if (r1 < 0 || r1 > 43 || r0 < -MLDSA_GAMMA2 || r0 > MLDSA_GAMMA2 ||
             (!special && r0 == -MLDSA_GAMMA2) ||
-            mod_q((int64_t)r1 * 2 * MLDSA_GAMMA2 + r0) != r)
+            ref_mod_q((int64_t)r1 * 2 * MLDSA_GAMMA2 + r0) != (mldsa_coeff)r)
             bad_dec++;
-        int32_t s0, s1 = power2round(r, &s0);
+        int s0, s1 = power2round((mldsa_coeff)r, &s0);
         if (s1 < 0 || s1 > 1023 || s0 <= -(1 << 12) || s0 > (1 << 12) || s1 * (1 << 13) + s0 != r)
             bad_p2r++;
     }
-    ws_release();
+    ws_release(MLDSA_WS_FULL);
     CHECK(bad_dec == 0, "Decompose: %u bad", bad_dec);
+    CHECK(bad_ref == 0, "Decompose vs literal Algorithm 36: %u differ", bad_ref);
     CHECK(bad_p2r == 0, "Power2Round: %u bad", bad_p2r);
 
     /* FIPS 204 / Dilithium lemma: UseHint(MakeHint(z, r), r) = HighBits(r + z)
      * for ||z||_inf <= gamma2. */
     unsigned bad_hint = 0;
     for (int t = 0; t < 2000000; t++) {
-        int32_t r = (int32_t)(rnd32() % (uint32_t)MLDSA_Q);
+        mldsa_coeff r = rnd32() % (uint32_t)MLDSA_Q;
         int32_t z = (int32_t)(rnd32() % (uint32_t)(2 * MLDSA_GAMMA2 + 1)) - MLDSA_GAMMA2;
-        if (t < 4) r = (int32_t[]){0, MLDSA_Q - 1, MLDSA_GAMMA2, MLDSA_Q - 1 - MLDSA_GAMMA2}[t];
-        int32_t zq = z < 0 ? z + MLDSA_Q : z;
+        if (t < 4) r = (mldsa_coeff[]){0, MLDSA_Q - 1, MLDSA_GAMMA2, MLDSA_Q - 1 - MLDSA_GAMMA2}[t];
+        mldsa_coeff zq = to_q(z);
         bool h = high_bits(r) != high_bits(add_q(r, zq));
         if (use_hint(h, r) != high_bits(add_q(r, zq))) bad_hint++;
     }
@@ -424,22 +502,22 @@ static void z_bound_checks(void)
         {130994, false}, {-130994, false}, {131072, false}, {-131071, false}, {130995, false},
     };
     unsigned good = 0, n = sizeof cases / sizeof *cases;
-    if (!ws_acquire()) { CHECK(0, "workspace for z checks"); return; }
+    if (!ws_acquire(MLDSA_WS_FULL)) { CHECK(0, "workspace for z checks"); return; }
     for (unsigned i = 0; i < n; i++) {
         size_t where[] = {0, 255, 3 * 256 + 128};  /* first, last-in-poly, middle of last poly */
         for (unsigned w = 0; w < 3; w++) {
             memset(zb, 0, sizeof zb);
             for (size_t c = 0; c < MLDSA_L * MLDSA_N; c++)
-                bits_put(zb, c * MLDSA_Z_BITS, MLDSA_Z_BITS, (uint32_t)MLDSA_GAMMA1);
+                tbits_put(zb, c * MLDSA_Z_BITS, MLDSA_Z_BITS, (uint32_t)MLDSA_GAMMA1);
             size_t bit = where[w] * MLDSA_Z_BITS;
             for (unsigned b = 0; b < MLDSA_Z_BITS; b++) zb[(bit + b) >> 3] &= (uint8_t)~(1u << ((bit + b) & 7));
-            bits_put(zb, bit, MLDSA_Z_BITS, (uint32_t)(MLDSA_GAMMA1 - cases[i].z));
+            tbits_put(zb, bit, MLDSA_Z_BITS, (uint32_t)(MLDSA_GAMMA1 - cases[i].z));
             bool got = decode_zhat(zb);
             good += got == cases[i].ok;
             CHECK(got == cases[i].ok, "z = %d at %zu: decode %d", (int)cases[i].z, where[w], got);
         }
     }
-    ws_release();
+    ws_release(MLDSA_WS_FULL);
     /* And through the full API: put an out-of-bound z into a real signature. */
     rnd_bytes(msg, 40);
     make_signed(40);
@@ -450,7 +528,7 @@ static void z_bound_checks(void)
         size_t bit = (size_t)(17 + i * 300) * MLDSA_Z_BITS;
         uint8_t *zp = sig2 + MLDSA_SIG_Z_OFF;
         for (unsigned b = 0; b < MLDSA_Z_BITS; b++) zp[(bit + b) >> 3] &= (uint8_t)~(1u << ((bit + b) & 7));
-        bits_put(zp, bit, MLDSA_Z_BITS, (uint32_t)(MLDSA_GAMMA1 - outs[i]));
+        tbits_put(zp, bit, MLDSA_Z_BITS, (uint32_t)(MLDSA_GAMMA1 - outs[i]));
         api_rejects += !v1(sig2, msg, 40);
     }
     CHECK(api_rejects == 4, "out-of-bound z through verify: %u/4 rejected", api_rejects);
@@ -616,10 +694,10 @@ static void signing_checks(void)
     CHECK(!tls_mldsa44_sign(sig, sk, sizeof sk, msg, 10, ctxs, 256), "sign context 256");
     CHECK(!tls_mldsa44_sign(sig, sk, sizeof sk, NULL, 10, NULL, 0), "sign NULL msg");
     memcpy(sk2, sk, sizeof sk);
-    bits_put(sk2 + 128, 0, 3, 7);                 /* s1[0][0] raw 7: eta - 7 = -5 */
+    tbits_put(sk2 + 128, 0, 3, 7);                 /* s1[0][0] raw 7: eta - 7 = -5 */
     CHECK(!tls_mldsa44_sign(sig, sk2, sizeof sk2, msg, 10, NULL, 0), "malformed sk (s1) rejected");
     memcpy(sk2, sk, sizeof sk);
-    bits_put(SK_S2(sk2, 3), 255 * 3, 3, 5);       /* last s2 coefficient raw 5 */
+    tbits_put(SK_S2(sk2, 3), 255 * 3, 3, 5);       /* last s2 coefficient raw 5 */
     CHECK(!tls_mldsa44_sign(sig, sk2, sizeof sk2, msg, 10, NULL, 0), "malformed sk (s2) rejected");
     memset(&sc, 0, sizeof sc);
     CHECK(!tls_mldsa44_sign_update(&sc, msg, 1) && !tls_mldsa44_sign_final(&sc, sig), "sign without init");
@@ -663,10 +741,10 @@ static void heap_checks(void)
     heap_shim_fail_next = 0;
 
     /* A nested call while the workspace is held is refused. */
-    CHECK(ws_acquire(), "hold workspace");
+    CHECK(ws_acquire(MLDSA_WS_SMALL), "hold workspace");
     CHECK(!v1(sig, msg, 64), "nested verify refused");
     CHECK(!tls_mldsa44_sign(sig2, sk, sizeof sk, msg, 64, NULL, 0), "nested sign refused");
-    ws_release();
+    ws_release(MLDSA_WS_SMALL);
     CHECK(v1(sig, msg, 64), "verify after release");
     CHECK(heap_shim_live == 0, "%zu allocations live at end", heap_shim_live);
     printf("heap: one %zu-byte workspace per call, %zu live after; alloc failure and nesting fail closed\n",

@@ -269,6 +269,13 @@ Produce:
 
 The final report must include an executive summary, detailed evidence, risk assessment, and prioritized remediation recommendations. Do not fabricate findings or evidence. If you cannot establish a viable attack surface against lwIP-CE, say so.
 
+### Date-stamped report and evidence layout
+
+- Write one human-readable daily summary at `tests/profiling/tls_adversary/YYYY-MM-DD.md`, using the user's local date. Keep only date-stamped summaries at the top level of this directory.
+- List each test/probe run that day, what it was intended to test, and its execution state (`PASS`, `FAIL`, `NOT RUN`, or `INCONCLUSIVE`). Separate execution state from security findings and state whether any viable attack vector was confirmed, not reproduced, or remains inconclusive.
+- Keep PCAPs, raw logs, manifests, machine-readable analysis, and detailed run evidence under `tests/profiling/tls_adversary/runs/<run-id>/`. The `runs/` tree is git-ignored. Link relevant evidence from the dated summary.
+- Merge same-day work into the date summary instead of creating undated or per-run reports at the directory root. Preserve raw evidence when producing the summary.
+
 ### 12. Execution requirements
 
 - Begin with the actual repository and installed tools.

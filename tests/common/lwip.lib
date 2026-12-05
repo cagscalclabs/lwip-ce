@@ -1,4 +1,4 @@
-	library	LWIP, 5
+	library	LWIP, 4
 
 	export	lwip_init_runtime_internal
 	export	lwip_start_last_error

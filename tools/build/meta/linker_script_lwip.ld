@@ -287,6 +287,26 @@ SECTIONS
             KEEP(*(.keccak.reloc.*))
             _keccak_reloc_run_end = .;
         }
+        .keccak.tx.reloc
+        {
+            /* Keccak state <-> slice transposes, copied before round 1 and
+             * after round 24 (followed by their scratch tail). */
+            _keccak_tx_run_start = .;
+            _keccak_tx_load_start = . + (LOADADDR(.keccak.tx.reloc) - ADDR(.keccak.tx.reloc));
+            KEEP(*(.keccak.tx.reloc))
+            KEEP(*(.keccak.tx.reloc.*))
+            _keccak_tx_run_end = .;
+        }
+        .keccak.slow.reloc
+        {
+            /* Compact in-place Keccak-f[1600], used only when the heap
+             * cannot supply the fast path's slice buffers. */
+            _keccak_slow_run_start = .;
+            _keccak_slow_load_start = . + (LOADADDR(.keccak.slow.reloc) - ADDR(.keccak.slow.reloc));
+            KEEP(*(.keccak.slow.reloc))
+            KEEP(*(.keccak.slow.reloc.*))
+            _keccak_slow_run_end = .;
+        }
         .mlkem.reloc
         {
             /* ML-KEM NTT / inverse NTT / base-case multiply kernels (copied
@@ -296,6 +316,16 @@ SECTIONS
             KEEP(*(.mlkem.reloc))
             KEEP(*(.mlkem.reloc.*))
             _mlkem_reloc_run_end = .;
+        }
+        .mldsa.reloc
+        {
+            /* ML-DSA NTT / inverse NTT / pointwise Montgomery kernels
+             * (copied per call) followed by their scratch tail. */
+            _mldsa_reloc_run_start = .;
+            _mldsa_reloc_load_start = . + (LOADADDR(.mldsa.reloc) - ADDR(.mldsa.reloc));
+            KEEP(*(.mldsa.reloc))
+            KEEP(*(.mldsa.reloc.*))
+            _mldsa_reloc_run_end = .;
         }
         .saferam.rng
         {
@@ -324,7 +354,10 @@ SECTIONS
      * LOADADDR. See the comment there. */
     _x25519_reloc_len        = SIZEOF(.x25519.reloc);
     ASSERT(SIZEOF(.mlkem.reloc) <= 0x400, "Error: ML-KEM overlay exceeds the 1 KiB cursorImage window")
-    ASSERT(SIZEOF(.keccak.reloc) <= 0x400, "Error: Keccak overlay exceeds the 1 KiB cursorImage window")
+    ASSERT(SIZEOF(.keccak.reloc) <= 1020, "Error: Keccak overlay exceeds the 1020-byte fastMem window")
+    ASSERT(SIZEOF(.keccak.tx.reloc) <= 1020, "Error: Keccak transpose overlay exceeds the 1020-byte fastMem window")
+    ASSERT(SIZEOF(.keccak.slow.reloc) <= 1020, "Error: Keccak fallback overlay exceeds the 1020-byte fastMem window")
+    ASSERT(SIZEOF(.mldsa.reloc) <= 0x400, "Error: ML-DSA overlay exceeds the 1 KiB cursorImage window")
 
     /* Back-compat aliases for the P-256 MAC-block copy loop in p256.s. */
     _p256_mul_reloc_len      = SIZEOF(.p256.mul.reloc);

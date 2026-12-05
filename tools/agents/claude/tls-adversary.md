@@ -157,6 +157,51 @@ Explicitly distinguish:
 - Verified secret-dependent behavior.
 - Demonstrated secret recovery.
 - Inconclusive results.
+
+### Exact cross-model AES timing reproduction
+
+When asked to independently reproduce the lwIP-CE chosen-plaintext network timing experiment, use the following fixed profile. Do not substitute invalid-tag probes, bulk-transfer throughput, host OpenSSL encryption timings, or one-request-at-a-time RTT samples; those are different experiments.
+
+**Reference implementation and environment**
+
+- Reference lwIP-CE commit: `44a1fcb93e7fe86717c6ab9f239c8650f3916eee`, plus the test-only workload and streaming-capture changes identified by the file hashes below. Do not change production TLS or AES code.
+- Build the `NETTLS` test app with `make -C tests/net/tls`. Reference `tests/net/tls/bin/NETTLS.8xp` SHA-256: `de600e061bbd98a709a7edbaf4bf2660a9e702ecdb17b72abeed69b66e25d70a`.
+- The reference ROM is TI-84 Plus CE OS 5.4.0.0034, SHA-256 `0cb5484bf18dcf3ff061f64480b2bd6a65cbc4aff2de16f227139d5aac1ae929`.
+- The reference isolated runner image is `lwipce-tls-adversary:2026-12-04`, image ID `sha256:9d9c5c484a811f7a03d56eec2e583a453d575c06e06cb1b14835735ec7cf305b`; it contains OpenSSL `3.5.5`. Use Docker `network_mode=none`, mount the ROM read-only, and allow only the private CEbox TAP link. Client is `192.168.84.2`; local gateway/peer is `192.168.84.1`; client-facing proxy port is `7100`; OpenSSL upstream port is `7101`.
+- Reference harness hashes: `tests/net/tls/src/main.c` `3a9e45a56bda5d9c1227e0637ecc332da908b06bb5cc02edcfd83d43cd36dfcb`; `tests/net/run.py` `9e619386fa3edac51b4f027853356df3bf96293361ad9deecfb1b0fd3d560e53`; `tests/profiling/tls_adversary/tls_proxy.py` `4107ed245b8a53149930cde06d391b47e6bfe76c8372a35a77f0096cdfbdde1d`; timing analyzer `8a24fafe943aa9a9fd95e44b37e81bb785fd950165fd5494d6476690d801b0bc`.
+- Before running, compare these hashes. If a required test-only file or probe is absent or differs, do not silently use a stale or merely similar harness. Either obtain the exact reference files or recreate the workload from this protocol in test-only code, verify every acceptance criterion below, record the new hashes, and label the result protocol-equivalent rather than bit-for-bit harness-identical.
+
+**Exact workload**
+
+- Run only the chosen-plaintext timing probe: `--suite tls --psk-only --adversarial-probe aead-plaintext-timing --adversarial-group classical --adversarial-cipher gcm`. Use the existing local PSK NETTLS path and one fresh TLS connection for each run. Negotiate TLS 1.3 `TLS_AES_128_GCM_SHA256` with X25519; the OpenSSL control command is `psk-server gcm x25519 rev`.
+- The transparent proxy forwards records unchanged (`mutation_applied=false`). Capture `cemu0` before the handshake with streaming `tcpdump -U -i cemu0 -w wire.pcap`; retain microsecond-or-better timestamps and verify zero capture drops.
+- On the lwIP-CE client, send exactly 10,000 batches of 100 newline-terminated six-byte messages on that single connection. Every message in a batch is identical: class A is `AAAAA\n`; class B is `ZZZZZ\n`. Each six-byte socket write must create a distinct TLS application record. Read and verify the 100 six-byte echoes before proceeding to the next batch.
+- Assign one class to each batch using this fixed 32-bit schedule: start `state=0x6a09e667`; before each batch set `state=(1664525*state+1013904223) mod 2^32`; choose B if `state >> 31` is 1, otherwise A. This gives 5,073 A batches and 4,927 B batches, or 507,300 and 492,700 client records respectively.
+- Repeat the entire one-connection run twice, with a new TLS session and fresh capture each time, using the same plaintext schedule. Each run therefore contains 1,000,000 client-to-server encrypted application records and 1,000,000 validated server echo records. Do not stop early after a significant result; complete the second run for independent replication.
+- The app data is six bytes. A TLS 1.3 AES-GCM record has 23 bytes of TLSCiphertext payload here: six encrypted app bytes, one encrypted inner content type, and the 16-byte tag. Expected client-direction ciphertext is 184,000,000 bits per run.
+
+**Capture analysis and decision rule**
+
+- Reassemble TCP before parsing TLS records. Verify exactly 1,000,000 client application records of content type 23 and TLSCiphertext length 23, and exactly 1,000,000 matching server echo records. Ignore the one short protected server record emitted before the first client application record. Verify one TCP connection and no capture drops. Any mismatch makes that run incomplete, not a pass.
+- The sole primary measurement is the PCAP timestamp difference from the first through the last outbound client application record in each 100-record batch. Do not use the echo RTT or the calculator's millisecond clock as the primary result; retain them only as secondary measurements.
+- Divide the 10,000 batches into 100 consecutive blocks of 100 batches. For each block calculate mean B batch time minus mean A batch time. For each session report the 100 block differences, the mean difference, standard error, two-sided one-sample Student t-test (`df=99`), and 95% Student t confidence interval. Combine the two sessions only after reporting each separately; the combined analysis has 200 block differences and `df=199`. This is one predeclared primary comparison, so do not add post-hoc plaintext comparisons.
+- PASS means the workload and capture assertions completed; it does not mean the implementation is secure. A statistically significant first session must be repeated independently. Call an effect reproduced only if the second run supports it; otherwise classify it as NOT REPRODUCED. Do not infer recovered key bits from timing differences.
+- Preserve raw PCAP, NETLOG, test rows, metrics, proxy events, campaign metadata, and machine-readable timing samples in a unique ignored directory under `tests/profiling/tls_adversary/runs/`. Record workstation/OS/CPU, emulator and ROM hashes, source revision and dirty-file hashes, Docker image ID, OpenSSL version, capture precision/drop count, start/end times, and exact commands. Compare effect direction and confidence intervals across workstations; do not expect absolute timings to match.
+
+**Codex reference observations for comparison after preserving your own results**
+
+- Run r5: B−A `+0.806 ms` per 100-record batch, `p=0.0166`, 95% CI `[+0.149, +1.462] ms`.
+- Independent run r6: B−A `−0.200 ms`, `p=0.6605`, 95% CI `[−1.101, +0.701] ms`.
+- Combined: B−A `+0.303 ms`, `p=0.2850`, 95% CI `[−0.254, +0.860] ms`.
+- The first small timing result was not reproduced. No key bits were recovered and no repeatable input-class timing correlation was established in those runs. Treat these as comparison data, not as a target answer; save and analyze your own captures first.
+
+### Date-stamped report and evidence layout
+
+- Put one human-readable daily summary at `tests/profiling/tls_adversary/YYYY-MM-DD.md`, using the local date. Keep only date-stamped summaries at that directory level.
+- The summary must list every test/probe run that day, its purpose, and its state (`PASS`, `FAIL`, `NOT RUN`, or `INCONCLUSIVE`). Separate test execution state from security findings. State whether any viable attack vector was confirmed, not reproduced, or remains inconclusive.
+- Keep PCAPs, raw logs, manifests, machine-readable analysis, and detailed per-run evidence under `tests/profiling/tls_adversary/runs/<run-id>/`. The `runs/` tree is git-ignored; link to relevant evidence from the dated summary.
+- Merge same-day work into that day's summary rather than creating an undated or per-run report at the directory root. Do not delete raw evidence when producing the summary.
+
 7. Real-time attack orchestration
 The harness must support ongoing analysis while the test is running.
 

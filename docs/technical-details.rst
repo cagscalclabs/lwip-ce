@@ -60,7 +60,7 @@ supply the block, the handshake waits 2 seconds while the rest of the stack
 keeps running and tries again, up to 3 more times, before the connect fails
 with an out-of-memory error. Cryptographic calls your program makes directly
 take their workspace for the length of the call: P-384 needs about 2.6 KiB and
-ML-DSA-44 about 5.9 KiB. The block and these workspaces are reported as TLS
+ML-DSA-44 about 6.2 KiB (verification, key generation) or 7.7 KiB (signing). The block and these workspaces are reported as TLS
 memory in ``mem_get_stats()``.
 
 The practical consequence for **consumer programs**: you must move your own

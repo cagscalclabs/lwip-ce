@@ -523,8 +523,8 @@ static uint8_t dsa_pk[TLS_MLDSA44_PK_LEN], dsa_sk[TLS_MLDSA44_SK_LEN], dsa_sig[T
 /* keygen draws xi at 192-bit strength, so it runs after bench_rng_192 like
  * ML-KEM. Signing is hedged: its rejection loop runs a random number of
  * times (4.25 on average for ML-DSA-44), so one signature's time varies from
- * run to run. It is timed once, since one signature takes minutes on the
- * calculator. verify_bad flips one signature byte and must reject (aux 1 =
+ * run to run. It is timed once, since one signature takes tens of seconds
+ * on the calculator. verify_bad flips one signature byte and must reject (aux 1 =
  * rejected as expected). */
 static void bench_mldsa(void)
 {

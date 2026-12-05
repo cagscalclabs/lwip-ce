@@ -98,6 +98,142 @@ static void psk_reject(const char *name, const char *server)
     if (sock) close_socket(sock);
 }
 
+/* One isolated transparent-proxy trial. The host labels the injected packet
+ * mutation and preserves the proxy event log beside this NETLOG/PCAP. */
+static void test_adversarial_probe(void)
+{
+    char probe[40] = {0}, result[96] = {0}, group[32] = {0}, cipher[8] = {0};
+    char offset_text[12] = {0}, command[80];
+    struct lwip_socket *sock;
+    uint8_t reply[16] = {0};
+    bool echo = false, expects_success, duplicate_rejected = false;
+    if (!host_call("probe-name", probe, sizeof(probe), 5000) || !strcmp(probe, "none"))
+    {
+        check("adversarial probe configured", false);
+        return;
+    }
+    if (!host_call("probe-group", group, sizeof(group), 5000)) strcpy(group, "x25519");
+    if (!host_call("probe-cipher", cipher, sizeof(cipher), 5000)) strcpy(cipher, "gcm");
+    if (!host_call("probe-offset", offset_text, sizeof(offset_text), 5000)) strcpy(offset_text, "-1");
+    if (strncmp(probe, "aead-", 5)) strcpy(cipher, "gcm");
+    snprintf(command, sizeof(command), "psk-server %s %s rev", cipher, group);
+    if (!host_call(command, NULL, 0, 15000))
+    {
+        check("adversarial OpenSSL peer started", false);
+        return;
+    }
+    sock = psk_socket(NULL);
+    expects_success = !strcmp(probe, "baseline") || !strcmp(probe, "aead-baseline") ||
+                      !strcmp(probe, "aead-plaintext-timing") ||
+                      !strcmp(probe, "split-record");
+    if (sock)
+    {
+        uint32_t t0 = lwip_now_ms();
+        if (!strcmp(probe, "aead-plaintext-timing"))
+        {
+            /* One long-lived TLS session, exactly one million same-length
+             * chosen-plaintext request/response records. A seeded schedule
+             * interleaves two plaintext classes to limit time drift. */
+            uint32_t state = 0x6a09e667u, counts[2] = {0, 0};
+            uint64_t elapsed[2] = {0, 0};
+            bool all_ok = true;
+            /* Batch 100 records per timing sample to avoid a million stop-
+             * and-wait network round trips. Each individual write is still
+             * one chosen-plaintext TLS record; batches are randomized A/B. */
+            for (uint32_t sample = 0; sample < 10000u; sample++)
+            {
+                uint8_t cls;
+                uint32_t before, after;
+                state = state * 1664525u + 1013904223u;
+                cls = (uint8_t)(state >> 31);
+                before = lwip_now_ms();
+                for (uint16_t i = 0; i < 100u; i++)
+                {
+                    if (!write_all(sock, cls ? (const uint8_t *)"ZZZZZ\n" :
+                                               (const uint8_t *)"AAAAA\n", 6))
+                    {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                for (uint16_t off = 0; all_ok && off < 600u;)
+                {
+                    size_t n = 600u - off;
+                    if (n > sizeof(buf)) n = sizeof(buf);
+                    if (read_exact(sock, buf, n, 30000) != n)
+                    {
+                        all_ok = false;
+                        break;
+                    }
+                    for (size_t j = 0; j < n; j++)
+                        if (buf[j] != (cls ? 'Z' : 'A') &&
+                            !(j % 6 == 5 && buf[j] == '\n'))
+                            all_ok = false;
+                    off += (uint16_t)n;
+                }
+                if (!all_ok) break;
+                after = lwip_now_ms();
+                counts[cls] += 100u;
+                elapsed[cls] += (uint32_t)(after - before);
+                if ((sample + 1u) % 1000u == 0)
+                    note("  AES chosen-plaintext progress=%lu/10000 samples, %lu/1000000 records emu_ms=%lu",
+                         (unsigned long)(sample + 1u),
+                         (unsigned long)((sample + 1u) * 100u),
+                         (unsigned long)(lwip_now_ms() - t0));
+            }
+            echo = all_ok && counts[0] + counts[1] == 1000000u;
+            note("  chosen-plaintext timing records=%lu class_A=%lu class_B=%lu "
+                 "emu_ms_A=%llu emu_ms_B=%llu batches=10000 batch_records=100 seed=0x6a09e667",
+                 (unsigned long)(counts[0] + counts[1]), (unsigned long)counts[0],
+                 (unsigned long)counts[1], (unsigned long long)elapsed[0],
+                 (unsigned long long)elapsed[1]);
+        }
+        else
+        {
+            write_all(sock, (const uint8_t *)"probe\n", 6);
+            echo = read_exact(sock, reply, 6, 3000) == 6 && !memcmp(reply, "eborp\n", 6);
+        }
+        if (!strcmp(probe, "aead-plaintext-timing"))
+        {
+            metric("tls_aead_plaintext_timing_million_records_ms", lwip_now_ms() - t0, "ms");
+        }
+        else if (!strncmp(probe, "aead-", 5))
+        {
+            if (!strcmp(probe, "aead-baseline"))
+                snprintf(line, sizeof(line), "tls_aead_%s_baseline_response_ms", cipher);
+            else
+                snprintf(line, sizeof(line), "tls_aead_%s_offset_%s_response_ms", cipher, offset_text);
+            metric(line, lwip_now_ms() - t0, "ms");
+            note("  AES AEAD probe cipher=%s offset=%s echo=%u status=%u error=%u",
+                 cipher, offset_text, echo, lwip_socket_status(sock), lwip_socket_last_error(sock));
+        }
+        if (!strcmp(probe, "app-c2s-duplicate") || !strcmp(probe, "app-s2c-duplicate"))
+        {
+            uint8_t extra;
+            /* The original authenticated record may be processed before the
+             * replay arrives. Require its one echo, then ensure no replay echo. */
+            duplicate_rejected = echo && read_exact(sock, &extra, 1, 3000) == 0;
+        }
+        close_socket(sock);
+    }
+    snprintf(line, sizeof(line), "probe %s expected TLS %s", probe,
+             expects_success ? (!strcmp(probe, "split-record") ? "success across stream framing" :
+                               !strcmp(probe, "aead-plaintext-timing") ? "one million chosen-plaintext records" :
+                               "valid authenticated echo") :
+             ((!strcmp(probe, "app-c2s-duplicate") || !strcmp(probe, "app-s2c-duplicate"))
+                  ? "reject replay after one original response" : "abort after mutation"));
+    check(line, (!strcmp(probe, "app-c2s-duplicate") || !strcmp(probe, "app-s2c-duplicate"))
+                    ? duplicate_rejected :
+                (expects_success ? (sock != NULL && echo) : (sock == NULL || !echo)));
+    check("proxy recorded selected trial",
+          host_call("probe-result", result, sizeof(result), 5000) &&
+          strstr(result, probe) &&
+          ((expects_success && (!strcmp(probe, "baseline") || !strcmp(probe, "aead-baseline") ||
+                                !strcmp(probe, "aead-plaintext-timing")))
+               ? strstr(result, "applied=0") != NULL && strstr(result, "connections=1") != NULL
+               : strstr(result, "applied=1") != NULL));
+}
+
 static void test_psk_key_update(void)
 {
     struct lwip_socket *sock;
@@ -522,10 +658,18 @@ int main(void)
     {
         bool external = host_call("test-mode", test_mode, sizeof(test_mode), 5000) &&
                         !strcmp(test_mode, "external");
+        bool psk_only = !strcmp(test_mode, "psk-only");
+        bool adversarial = !strcmp(test_mode, "adversarial");
         bool time_ok = host_call("time", runner_time, sizeof(runner_time), 5000) &&
                        strtoul(runner_time, NULL, 10) != 0;
         if (time_ok)
             lwip_sntp_set_time(strtoul(runner_time, NULL, 10));
+
+        if (adversarial)
+        {
+            test_adversarial_probe();
+            return net_end();
+        }
 
         if (external)
         {
@@ -600,9 +744,13 @@ int main(void)
         test_psk_bulk("psk-server gcm x25519 www4k", "128 KiB over TLS in 4 KiB records");
         test_raw_alpn_and_resumption();
 
-        if (check("runner-local CA truststore provisioned",
-                  host_call("local-trust", local_trust, sizeof(local_trust), 5000) &&
-                  local_trust[0] == '1'))
+        if (psk_only)
+        {
+            observe("certificate and OCSP cases skipped in PSK-only mode", true);
+        }
+        else if (check("runner-local CA truststore provisioned",
+                       host_call("local-trust", local_trust, sizeof(local_trust), 5000) &&
+                       local_trust[0] == '1'))
         {
             test_ocsp_case("OCSP good checking off", "good",
                            "suite-server gcm ecdsa", true, false);
