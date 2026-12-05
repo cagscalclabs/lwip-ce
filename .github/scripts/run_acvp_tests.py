@@ -47,6 +47,7 @@ UNITS = (
     AcvpUnit("test_shake_128", "SHAKE-128", None, "AVSHK128"),
     AcvpUnit("test_shake_256", "SHAKE-256", None, "AVSHK256"),
     AcvpUnit("test_mlkem", "ML-KEM", "encapDecap", "AVMLKEM"),
+    AcvpUnit("test_tls13_kdf", "TLS-v1.3", "KDF", "AVTLSKDF"),
     AcvpUnit("test_hmac_sha3_256", "HMAC-SHA3-256", None, "AVHS3256"),
     AcvpUnit("test_hmac_sha3_512", "HMAC-SHA3-512", None, "AVHS3512"),
     AcvpUnit("test_mldsa_keygen", "ML-DSA", "keyGen", "AVMLDKG"),

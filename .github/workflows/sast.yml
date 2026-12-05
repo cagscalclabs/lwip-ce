@@ -1,0 +1,253 @@
+name: SAST
+
+# Static analysis of the lwIP-CE sources (files changed from upstream lwIP):
+# Semgrep and CodeQL, both reporting SARIF to code scanning.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+concurrency:
+  group: sast-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CEDEV: ${{ github.workspace }}/CEdev
+  CEDEV_BIN: ${{ github.workspace }}/CEdev/bin
+
+jobs:
+  changes:
+    name: Detect relevant content
+    runs-on: ubuntu-latest
+    outputs:
+      relevant: ${{ steps.detect.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: detect
+        uses: ./.github/actions/detect-changes
+
+  semgrep_scan:
+    needs: [changes]
+    if: needs.changes.outputs.relevant == 'true'
+    name: SAST (semgrep)
+    runs-on: ubuntu-latest
+    container:
+      # A Docker image with Semgrep installed. Do not change this.
+      image: semgrep/semgrep
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build SAST target list
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git remote add source https://github.com/lwip-tcpip/lwip.git || true
+          git fetch --no-tags source master
+
+          BASE="$(git merge-base HEAD FETCH_HEAD || true)"
+          if [ -z "$BASE" ]; then
+            BASE="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
+          fi
+
+          git diff --numstat --diff-filter=ACMR "$BASE" HEAD -- src \
+            | awk '($1 != "0" || $2 != "0") {print $3}' \
+            | grep -E '\.(c|h)$' \
+            | sort -u > semgrep-targets.txt || true
+
+          echo "SAST baseline: $BASE"
+          echo "SAST targets:"
+          cat semgrep-targets.txt
+
+      # Scan files that are new or changed relative to upstream lwIP.
+      - id: semgrep
+        run: |
+          if [ -s semgrep-targets.txt ]; then
+            set --
+            while IFS= read -r target; do
+              set -- "$@" --include "$target"
+            done < semgrep-targets.txt
+            semgrep ci --sarif "$@" > semgrep.sarif
+          else
+            printf '{"version":"2.1.0","runs":[]}\n' > semgrep.sarif
+          fi
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+      - name: Upload Semgrep SARIF
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: semgrep.sarif
+        if: always()
+
+      - name: Normalize SAST row
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py row \
+            --module SAST --test Semgrep --grade "${{ steps.semgrep.outcome }}" \
+            --output test-rows-sast.json
+
+      - name: Upload SAST row
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-rows-sast
+          path: test-rows-sast.json
+          if-no-files-found: warn
+
+      - name: Publish Semgrep summary
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py render \
+            --input test-rows-sast.json \
+            --output "$GITHUB_STEP_SUMMARY" \
+            --fallback "SAST|Semgrep|${{ steps.semgrep.outcome }}"
+
+  analyze:
+    needs: [changes]
+    if: needs.changes.outputs.relevant == 'true'
+    name: CodeQL Analyze
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout lwIP-CE
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: true
+
+      - name: Load pinned CI dependency versions
+        id: ci_versions
+        run: grep -E '^[A-Z_]+=' .github/ci-versions.env >> "$GITHUB_OUTPUT"
+
+      - name: Compute upstream-unchanged paths to ignore
+        id: ignore
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git remote add upstream-lwip https://github.com/lwip-tcpip/lwip.git || true
+          git fetch --no-tags upstream-lwip master
+
+          BASE="$(git merge-base HEAD FETCH_HEAD || true)"
+          if [ -z "$BASE" ]; then
+            BASE="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
+          fi
+          echo "CodeQL exclusion baseline: $BASE"
+
+          # Files genuinely touched since the upstream merge-base (content
+          # changes only -- numstat's own 0/0 filter drops mode-only diffs
+          # like an executable-bit flip with no byte change).
+          git diff --numstat --diff-filter=ACMR "$BASE" HEAD -- src \
+            | awk '($1 != "0" || $2 != "0") {print $3}' \
+            | grep -E '\.(c|h)$' \
+            | sort -u > /tmp/changed_files.txt || true
+
+          find src -type f \( -iname '*.c' -o -iname '*.h' \) \
+            | sed 's|^\./||' | sort -u > /tmp/all_src_files.txt
+
+          comm -23 /tmp/all_src_files.txt /tmp/changed_files.txt > /tmp/unchanged_files.txt
+
+          echo "Excluding $(wc -l < /tmp/unchanged_files.txt) byte-identical-to-upstream files from CodeQL."
+
+          {
+            echo "name: \"lwIP-CE CodeQL config (generated)\""
+            echo "paths-ignore:"
+            while IFS= read -r f; do
+              [ -n "$f" ] && echo "  - \"$f\""
+            done < /tmp/unchanged_files.txt
+          } > "$GITHUB_WORKSPACE/codeql-config.generated.yml"
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: c-cpp
+          build-mode: manual
+          config-file: ${{ github.workspace }}/codeql-config.generated.yml
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make tar curl unzip libxml2-utils unifdef python3 python3-clang libclang-dev
+
+      - name: Cache CEdev Toolchain
+        id: cedev-cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ github.workspace }}/CEdev
+          key: ${{ runner.os }}-cedev-${{ steps.ci_versions.outputs.TOOLCHAIN_REF }}
+
+      - name: Download and extract CEdev
+        if: steps.cedev-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sL "github.com/CE-Programming/toolchain/releases/download/${{ steps.ci_versions.outputs.TOOLCHAIN_REF }}/CEdev-Linux.tar.gz" | tar xz
+
+      - name: Add CEdev to PATH
+        run: |
+          echo "${{ github.workspace }}/CEdev/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout fixed convbin branch
+        uses: actions/checkout@v4
+        with:
+          repository: mateoconlechuga/convbin
+          ref: R_Z80_BYTE012
+          path: ${{ github.workspace }}/convbin
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Build fixed convbin from source
+        run: |
+          make -C "${{ github.workspace }}/convbin" -j"$(nproc)"
+          cmake -E copy "${{ github.workspace }}/convbin/bin/convbin" "${{ env.CEDEV_BIN }}/convbin"
+          "${{ env.CEDEV_BIN }}/convbin" --version || true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Install ce-libify
+        uses: ./.github/actions/install-ce-libify
+        with:
+          ce-libify-ref: ${{ steps.ci_versions.outputs.CE_LIBIFY_REF }}
+          toolchain-ref: ${{ steps.ci_versions.outputs.TOOLCHAIN_REF }}
+          cedev: ${{ env.CEDEV }}
+
+      - name: make dylib (traced by CodeQL)
+        run: make dylib
+
+      - name: Perform CodeQL Analysis
+        id: codeql
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:c-cpp"
+
+      - name: Normalize CodeQL row
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py row \
+            --module SAST --test CodeQL --grade "${{ steps.codeql.outcome }}" \
+            --output test-rows-codeql.json
+
+      - name: Upload CodeQL row
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-rows-codeql
+          path: test-rows-codeql.json
+          if-no-files-found: warn
+
+      - name: Publish CodeQL summary
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py render \
+            --input test-rows-codeql.json \
+            --output "$GITHUB_STEP_SUMMARY" \
+            --fallback "SAST|CodeQL|${{ steps.codeql.outcome }}"

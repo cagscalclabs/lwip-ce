@@ -1,0 +1,44 @@
+name: Delete encrypted ROM artifacts
+description: >
+  Deletes this workflow run's ce-rom-encrypted artifact (created by the
+  prepare-rom action). Run it from a final job with if: always() and
+  actions: write.
+
+inputs:
+  github-token:
+    description: Token with actions write access.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Delete temporary ROM artifacts
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        # The artifacts API occasionally returns an empty body ("unexpected
+        # end of JSON input"), so retry each call before failing.
+        retry() {
+          local attempt
+          for attempt in 1 2 3 4 5; do
+            if "$@"; then return 0; fi
+            echo "Attempt $attempt failed; retrying in $((attempt * 5))s." >&2
+            sleep $((attempt * 5))
+          done
+          return 1
+        }
+        for artifact_name in ce-rom-encrypted; do
+          # Filter by name server-side so pagination can't hide the artifact.
+          ids=$(retry gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts?name=$artifact_name&per_page=100" \
+            --jq '.artifacts[].id')
+          if [ -z "$ids" ]; then
+            echo "No $artifact_name artifact was created."
+            continue
+          fi
+          for artifact_id in $ids; do
+            retry gh api --method DELETE "repos/${{ github.repository }}/actions/artifacts/$artifact_id"
+            echo "Deleted $artifact_name artifact $artifact_id."
+          done
+        done

@@ -1,0 +1,407 @@
+name: Deploy Tests
+
+# Tests of the built release on the emulated calculator: the dylib unit
+# programs, the ACVP fast self-test, the network suites (NETTEST) and the
+# algorithm benchmark. They use this commit's Build artifacts (await_build)
+# and a ROM fetched once for this run (prepare_rom), in parallel.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-tests-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CEDEV: ${{ github.workspace }}/CEdev
+  CEDEV_BIN: ${{ github.workspace }}/CEdev/bin
+
+jobs:
+  changes:
+    name: Detect relevant content
+    runs-on: ubuntu-latest
+    outputs:
+      relevant: ${{ steps.detect.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: detect
+        uses: ./.github/actions/detect-changes
+
+  await_build:
+    name: Wait for Build
+    needs: [changes]
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    outputs:
+      run-id: ${{ steps.build.outputs.run-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: build
+        uses: ./.github/actions/await-build
+        with:
+          github-token: ${{ github.token }}
+
+  prepare_rom:
+    name: Prepare encrypted ROM and CEbox
+    needs: [changes]
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare-rom
+        with:
+          rom-name: ${{ vars.AUTOTESTER_ROM }}
+
+  dylib_unit_tests:
+    needs: [changes, await_build, prepare_rom]
+    if: needs.changes.outputs.relevant == 'true'
+    name: Calculator unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - id: env
+        uses: ./.github/actions/emulator-env
+        with:
+          rom-key: ${{ secrets.AES_ENCRYPT_KEY }}
+          build-run-id: ${{ needs.await_build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Build calculator units
+        run: |
+          for unit in tests/unit/*/; do
+            make -C "$unit"
+          done
+
+      - name: Run calculator units in CEbox
+        id: units
+        uses: alessiodam/CEbox-action@main
+        with:
+          cebox-path: ${{ steps.env.outputs.cebox-path }}
+          rom-path: ${{ env.CEBOX_ROM }}
+          paths: tests/unit.test.lua
+          timeout: "600"
+          artifact-name: cebox-unit-results
+
+      - name: Remove ROM
+        if: always()
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
+
+  acvp_self_test:
+    needs: [changes, await_build, prepare_rom]
+    if: needs.changes.outputs.relevant == 'true'
+    name: ACVP self-test (internal corpus)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host reference dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-cryptography
+
+      - name: Generate differential corpus
+        run: python3 tests/validation/acvp/generate_vectors.py
+
+      - name: Check host ACVP parsing
+        run: |
+          python3 tests/validation/acvp/selftest.py
+          python3 -I tests/acvp-live/test_run_local.py
+          python3 -I tests/acvp-live/test_acvp_offline.py
+          python3 -I tests/acvp-live/test_run_concurrent.py
+
+      - id: env
+        uses: ./.github/actions/emulator-env
+        with:
+          rom-key: ${{ secrets.AES_ENCRYPT_KEY }}
+          build-run-id: ${{ needs.await_build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Process ACVP primitives concurrently through CEbox
+        id: run_acvp
+        run: |
+          set +e
+          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" \
+            python3 .github/scripts/run_acvp_tests.py \
+            tests/acvp-fast \
+            --validation-dir tests/validation/acvp \
+            --prompt tests/validation/acvp/corpus/prompt.json \
+            --expected tests/validation/acvp/corpus/expected.json \
+            --oracle tests/validation/acvp/corpus/oracle.json \
+            --response tests/validation/acvp/response.json \
+            --output tests/validation/acvp/results-units.json \
+            --artifacts-dir tests/validation/acvp/units \
+            --timeout-ms 60000000
+          status=$?
+          sudo chown -R "$(id -un)" tests/acvp-fast tests/validation/acvp/units \
+            tests/validation/acvp/response.json tests/validation/acvp/results-units.json \
+            2>/dev/null || true
+          exit "$status"
+
+      - name: Build ACVP results
+        if: always()
+        run: |
+          python3 tests/validation/acvp/summary.py \
+            --run-outcome "${{ steps.run_acvp.outcome }}"
+
+      - name: Upload ACVP rows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-rows-acvp
+          path: tests/validation/acvp/results-units.json
+          if-no-files-found: warn
+
+      - name: Remove ROM
+        if: always()
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acvp-validation
+          path: |
+            tests/validation/acvp/artifacts/acvp-validation.vectors
+            tests/validation/acvp/summary.md
+            tests/validation/acvp/results.json
+            tests/validation/acvp/results-units.json
+            tests/validation/acvp/units/
+          if-no-files-found: ignore
+
+      - name: Publish ACVP summary
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py render \
+            --input tests/validation/acvp/results-units.json \
+            --output "$GITHUB_STEP_SUMMARY" \
+            --fallback "ACVP|Suite execution|${{ steps.run_acvp.outcome }}"
+
+  nettest:
+    needs: [changes, await_build, prepare_rom]
+    if: needs.changes.outputs.relevant == 'true'
+    name: NETTEST
+    # Pinned: the hybrid ML-KEM checks (NETTLS pq pass, NETSRV hybrid server)
+    # need an openssl CLI with X25519MLKEM768 / SecP256r1MLKEM768 (3.5+).
+    # Ubuntu 24.04 ships 3.0; 26.04 ships 3.5.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require an openssl with the hybrid ML-KEM groups
+        run: |
+          openssl version
+          groups="$(openssl list -kem-algorithms)"
+          for group in X25519MLKEM768 SecP256r1MLKEM768; do
+            if ! grep -q "$group" <<<"$groups"; then
+              echo "::error::runner openssl lacks $group; the hybrid nettests need OpenSSL 3.5+"
+              exit 1
+            fi
+          done
+
+      - id: env
+        uses: ./.github/actions/emulator-env
+        with:
+          rom-key: ${{ secrets.AES_ENCRYPT_KEY }}
+          build-run-id: ${{ needs.await_build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Install scapy
+        run: sudo pip install --break-system-packages scapy
+
+      - name: Test TLS host helpers
+        run: |
+          python3 tests/net/test_host_corroboration.py
+          python3 tests/net/test_local_pki.py
+
+      - name: Prepare truststore signer for local TLS CA
+        env:
+          TRUSTSTORE_SIGNER: ${{ secrets.TRUSTSTORE_SIGNER }}
+        run: |
+          signer="$RUNNER_TEMP/truststore-signer.pem"
+          printf '%s' "$TRUSTSTORE_SIGNER" > "$signer"
+          chmod 600 "$signer"
+          test -s "$signer"
+          openssl pkey -in "$signer" -noout
+          test -x "$CEDEV_BIN/convbin"
+
+      - name: Run network suites concurrently
+        run: |
+          set +e
+          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" \
+            python3 .github/scripts/run_nettests.py \
+            tests/net \
+            --truststore-signer "$RUNNER_TEMP/truststore-signer.pem" \
+            --convbin "$CEDEV_BIN/convbin" \
+            --external-info \
+            --require-pq \
+            --output tests/net/results-net.json \
+            --rows tests/net/test-rows-net.json \
+            --metrics tests/net/metrics.json \
+            --endpoint-probes tests/net/endpoint-probes.json \
+            --artifacts-dir tests/net/artifacts
+          status=$?
+          sudo chown -R "$(id -un)" tests/net/artifacts \
+            tests/net/results-net.json tests/net/test-rows-net.json \
+            tests/net/metrics.json tests/net/endpoint-probes.json 2>/dev/null || true
+          exit "$status"
+
+      - name: Remove ROM
+        if: always()
+        run: |
+          shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
+          shred -u "$RUNNER_TEMP/truststore-signer.pem" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-rows-net
+          path: |
+            tests/net/results-net.json
+            tests/net/metrics.json
+            tests/net/endpoint-probes.json
+            tests/net/artifacts/
+          if-no-files-found: ignore
+
+      - name: Publish network-test summary
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py render \
+            --input tests/net/results-net.json \
+            --output "$GITHUB_STEP_SUMMARY" \
+            --fallback "NETTEST|All network suites|${{ job.status }}"
+
+  bench:
+    needs: [changes, await_build, prepare_rom]
+    if: needs.changes.outputs.relevant == 'true'
+    name: Algorithm benchmark
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - id: env
+        uses: ./.github/actions/emulator-env
+        with:
+          rom-key: ${{ secrets.AES_ENCRYPT_KEY }}
+          build-run-id: ${{ needs.await_build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Build primitives benchmark
+        run: make -C tests/profiling/primitives_bench
+
+      - name: Run primitives benchmark
+        run: timeout 900s python3 tests/profiling/primitives_bench/run.py
+
+      - name: Extract and print benchmark results
+        working-directory: tests/profiling/primitives_bench
+        run: |
+          bench_var=TLSBENCH.8xv
+          if [ ! -f "$bench_var" ]; then
+            echo "::error::TLSBENCH appvar not found; benchmark did not complete"
+            exit 1
+          fi
+          convbin -i "$bench_var" -o TLSBENCH.bin -j 8x -k bin
+          python3 - <<'PY'
+          import json, re, sys
+          TICKS_PER_SEC = 32768.0
+          raw = open('TLSBENCH.bin', 'rb').read().decode('utf-8', errors='replace')
+          in_results = False
+          rows = []
+          for line in raw.splitlines():
+              line = line.strip()
+              if line.startswith('marker_start,'):
+                  in_results = True
+                  continue
+              if line.startswith('marker_done,'):
+                  break
+              if not in_results or not line:
+                  continue
+              parts = line.split(',')
+              if len(parts) != 3:
+                  continue
+              name, ticks_s, units_s = parts
+              try:
+                  ticks = int(ticks_s)
+                  units = int(units_s)
+              except ValueError:
+                  continue
+              if name.startswith(('probe_', 'sink')):
+                  continue
+              secs = ticks / TICKS_PER_SEC
+              if units > 1:
+                  per = secs / units * 1000
+                  rows.append((name, f'{secs*1000:.1f} ms total, {per:.3f} ms/unit, {units} units'))
+              else:
+                  rows.append((name, f'{secs*1000:.1f} ms'))
+          import os
+          if not rows:
+              print('No benchmark rows parsed.')
+              with open('results-benchmark.json', 'w') as f:
+                  json.dump([{"group":"BENCH", "module":"BENCH",
+                              "test":"Algorithm benchmark", "grade":"Skipped",
+                              "stats":"No results parsed"}], f, indent=2)
+              sys.exit(0)
+          col = max(len(r[0]) for r in rows)
+          print(f"{'Algorithm':<{col}}  Elapsed")
+          print('-' * (col + 30))
+          for name, val in rows:
+              print(f'{name:<{col}}  {val}')
+          with open('results-benchmark.json', 'w') as f:
+              json.dump([{"group":"BENCH", "module":"BENCH", "test":name,
+                          "grade":"Pass", "stats":val} for name, val in rows],
+                        f, indent=2)
+          PY
+
+      - name: Remove ROM
+        if: always()
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
+
+      - name: Upload benchmark artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-primitives
+          path: |
+            tests/profiling/primitives_bench/TLSBENCH.8xv
+            tests/profiling/primitives_bench/cebox.log
+            tests/profiling/primitives_bench/results-benchmark.json
+          if-no-files-found: ignore
+
+      - name: Publish benchmark summary
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py render \
+            --input tests/profiling/primitives_bench/results-benchmark.json \
+            --output "$GITHUB_STEP_SUMMARY" \
+            --fallback "BENCH|Algorithm benchmark|${{ job.status }}"
+
+  cleanup_rom:
+    name: Delete encrypted ROM artifacts
+    needs: [prepare_rom, dylib_unit_tests, acvp_self_test, nettest, bench]
+    if: always()
+    permissions:
+      actions: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/cleanup-rom
+        with:
+          github-token: ${{ github.token }}

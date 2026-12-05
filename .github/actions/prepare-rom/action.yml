@@ -1,0 +1,76 @@
+name: Prepare encrypted ROM and CEbox
+description: >
+  Builds (and caches) CEbox once, downloads the encrypted CE ROM once, and
+  shares it with this workflow run's emulator jobs as the short-lived
+  ce-rom-encrypted artifact. Pair every use with the cleanup-rom action in a
+  final always() job. Requires the repository checked out.
+
+inputs:
+  rom-name:
+    description: Encrypted ROM name on the restricted origin (vars.AUTOTESTER_ROM).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Load pinned CI dependency versions
+      id: ci_versions
+      shell: bash
+      run: grep -E '^[A-Z_]+=' .github/ci-versions.env >> "$GITHUB_OUTPUT"
+
+    - name: Build and cache CEbox once
+      uses: alessiodam/CEbox-action@main
+      with:
+        version: ${{ steps.ci_versions.outputs.CEBOX_REF }}
+        run-tests: "false"
+        upload-artifacts: never
+        summary: "false"
+
+    - name: Download encrypted ROM once
+      shell: bash
+      env:
+        ROM_NAME: ${{ inputs.rom-name }}
+      run: |
+        rom_url="https://cagscalclabs.net/restricted/$ROM_NAME.enc"
+        rom_output="$RUNNER_TEMP/CE.rom.enc"
+        rom_partial="$rom_output.part"
+
+        # Cloudflare occasionally closes this dynamic origin response after
+        # sending only part of the body. Preserve those bytes and request
+        # the remainder on the next attempt instead of restarting at zero.
+        for attempt in 1 2 3 4 5 6; do
+          set +e
+          curl -fL --show-error \
+            --connect-timeout 20 --max-time 120 \
+            --speed-limit 1024 --speed-time 30 \
+            --continue-at - --output "$rom_partial" "$rom_url"
+          curl_status=$?
+          set -e
+
+          if [ "$curl_status" -eq 0 ]; then
+            mv "$rom_partial" "$rom_output"
+            chmod 600 "$rom_output"
+            echo "Encrypted ROM downloaded ($(stat -c%s "$rom_output") bytes)"
+            break
+          fi
+          if [ "$curl_status" -eq 33 ]; then
+            # The origin declined a ranged request. Restart once from zero
+            # rather than repeatedly retrying an unusable partial file.
+            : > "$rom_partial"
+          fi
+          if [ "$attempt" -eq 6 ]; then
+            echo "Encrypted ROM download failed after $attempt attempts (curl $curl_status)" >&2
+            exit "$curl_status"
+          fi
+          echo "ROM download attempt $attempt failed (curl $curl_status); resuming after backoff" >&2
+          sleep $((attempt * 3))
+        done
+        test -s "$rom_output"
+
+    - name: Share encrypted ROM with this run's emulator jobs
+      uses: actions/upload-artifact@v4
+      with:
+        name: ce-rom-encrypted
+        path: ${{ runner.temp }}/CE.rom.enc
+        if-no-files-found: error
+        retention-days: 1

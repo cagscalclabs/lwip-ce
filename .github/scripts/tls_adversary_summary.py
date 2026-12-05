@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the TLS smoke-test coverage table for the GitHub Actions summary."""
+"""Render the TLS adversarial coverage table (smoke or full campaign) for the GitHub Actions summary."""
 from __future__ import annotations
 
 import argparse
@@ -53,17 +53,44 @@ def campaign_cases(document) -> list[dict]:
     return [case for case in document["probes"] if isinstance(case, dict)]
 
 
-def campaign_status(cases: list[dict], probes: set[str], expected: int) -> str:
+def load_campaigns(paths: list[Path]) -> tuple[list[dict], dict]:
+    """Merge one campaign.json per shard; evidence paths are re-rooted next to
+    each file, so a campaign downloaded from another runner still resolves."""
+    cases: list[dict] = []
+    info = {"mode": None, "planned": 0, "files": 0, "filtered": False, "shards": set()}
+    for path in paths:
+        document = load_json(path)
+        if not isinstance(document, dict):
+            continue
+        info["files"] += 1
+        info["mode"] = document.get("mode", info["mode"] or "smoke")
+        info["planned"] = max(info["planned"], int(document.get("planned_case_count") or 0))
+        info["filtered"] |= bool(document.get("filtered"))
+        info["shards"].add(document.get("shard", "1/1"))
+        for case in campaign_cases(document):
+            local = path.parent / str(case.get("case_id", ""))
+            if case.get("case_id") and local.is_dir():
+                case = {**case, "evidence_directory": str(local)}
+                if case.get("timing_analysis"):
+                    case["timing_analysis"] = str(local / Path(case["timing_analysis"]).name)
+            cases.append(case)
+    return cases, info
+
+
+def campaign_status(cases: list[dict], probes: set[str], expected: int | None = None) -> str:
     matched = [case for case in cases if case.get("probe") in probes]
     if not matched:
         return "NOT RUN"
+    if expected is None:
+        expected = len(matched)
     passed = sum(case.get("status") == "pass" for case in matched)
     complete = len(matched) == expected
     return f"{'PASS' if complete and passed == expected else 'FAIL / INCOMPLETE'} ({passed}/{expected} probes passed)"
 
 
 def aead_status(cases: list[dict]) -> str:
-    matched = [case for case in cases if case.get("probe") in {"aead-baseline", "aead-bitflip"}]
+    matched = [case for case in cases if case.get("probe") in {"aead-baseline", "aead-bitflip"}
+               and not case.get("audit")]
     if not matched:
         return "NOT RUN"
     passed = sum(case.get("status") == "pass" for case in matched)
@@ -240,73 +267,125 @@ def timing_report(cases: list[dict]) -> tuple[str, str]:
     return cca_text, cpa_text
 
 
-def render(net_results: Path, campaign_path: Path) -> str:
-    tests = tls_tests(load_json(net_results))
-    cases = campaign_cases(load_json(campaign_path))
+def matching(predicate):
+    return lambda cases: [case for case in cases if predicate(str(case.get("probe", "")), case)]
+
+
+def group_status(matched: list[dict]) -> str:
+    if not matched:
+        return "NOT RUN"
+    passed = sum(case.get("status") == "pass" for case in matched)
+    state = "PASS" if passed == len(matched) else "FAIL"
+    failed = [case.get("case_id", "?") for case in matched if case.get("status") != "pass"]
+    detail = f" — failed: {', '.join(failed[:6])}{' …' if len(failed) > 6 else ''}" if failed else ""
+    return f"{state} ({passed}/{len(matched)}){detail}"
+
+
+FULL_ROWS = (
+    ("Handshake message mutation",
+     "Flip, truncate, duplicate and drop ClientHello/ServerHello/Finished; the handshake must abort.",
+     matching(lambda p, c: p.startswith(("clienthello-", "serverhello-")) or p.endswith("-finished-flip"))),
+    ("Key-share and ML-KEM mutation",
+     "Corrupt hybrid key shares (value and length) and the ML-KEM ciphertext.",
+     matching(lambda p, c: p.startswith("keyshare-") or p == "mlkem-ciphertext-flip")),
+    ("HelloRetryRequest mutation",
+     "Corrupt and replay the P-256 HelloRetryRequest.",
+     matching(lambda p, c: p.startswith("hrr-"))),
+    ("Client-to-server record mutation",
+     "Flip, truncate, duplicate, drop, reorder and retype the calculator's records at the server.",
+     matching(lambda p, c: p.startswith("app-c2s-"))),
+    ("Server-to-client record attacks and fatal alerts",
+     "Flipped, truncated, oversized, zero-length, CCS, reordered and replayed records; "
+     "RST/blackhole after the alert; repeated attack sessions then a clean one.",
+     matching(lambda p, c: p.startswith("app-s2c-"))),
+    ("TCP record segmentation control",
+     "A record split across many TCP segments must still parse.",
+     matching(lambda p, c: p == "split-record" and not c.get("audit"))),
+    ("Clean sessions per key-exchange profile",
+     "Unmodified sessions (classical, P-256 HRR, hybrid, ML-KEM; GCM and CCM) for the secret audit.",
+     matching(lambda p, c: p == "baseline" or bool(c.get("audit")))),
+)
+
+
+def render(net_results: Path | None, campaign_paths: list[Path], audit_path: Path | None = None) -> str:
+    tests = tls_tests(load_json(net_results)) if net_results else []
+    cases, info = load_campaigns(campaign_paths)
     cca_state, cpa_state = timing_report(cases)
-    rows = [
-        (
-            "Supported cipher and group negotiation",
-            "Negotiate TLS 1.3 PSK cipher suites and supported key-exchange groups.",
-            test_status(tests, (" negotiated ",)),
-        ),
-        (
-            "Negotiation and authentication rejection",
-            "Reject invalid PSKs and identities, unsupported algorithms, and TLS 1.2-only peers.",
-            test_status(tests, ("wrong psk", "unknown psk", "aes-256 only", "p-384 only", "tls 1.2-only")),
-        ),
-        (
-            "TLS session and application behavior",
-            "Check KeyUpdate, ALPN, ticket resumption, and application data transfer.",
-            test_status(tests, ("keyupdate", "alpn", "ticket", "resumed", "128 kib")),
-        ),
-        (
-            "Handshake and key-share mutation probes",
-            "Flip a ClientHello bit and check handshake rejection.",
-            campaign_status(cases, {"clienthello-flip"}, 1),
-        ),
-        (
-            "Application-record mutation and framing probes",
-            "Mutate encrypted application records in both directions and check rejection.",
-            campaign_status(cases, {"app-c2s-flip", "app-s2c-flip"}, 2),
-        ),
-        (
-            "TCP record segmentation control",
-            "Verify TLS record parsing when a record arrives across many TCP segments.",
-            "NOT RUN",
-        ),
-        (
-            "Chosen-ciphertext AES-GCM/AES-CCM invalid-record timing screen",
-            "Flip ciphertext and tag bits in AES-GCM and AES-CCM records; compare invalid-record response timing.",
-            cca_state,
-        ),
-        (
-            "Chosen-plaintext network timing screen",
-            "Compare outbound timing for randomized equal-length plaintext classes in one TLS session.",
-            cpa_state,
-        ),
+    rows = []
+    if net_results:
+        rows += [
+            ("Supported cipher and group negotiation",
+             "Negotiate TLS 1.3 PSK cipher suites and supported key-exchange groups.",
+             test_status(tests, (" negotiated ",))),
+            ("Negotiation and authentication rejection",
+             "Reject invalid PSKs and identities, unsupported algorithms, and TLS 1.2-only peers.",
+             test_status(tests, ("wrong psk", "unknown psk", "aes-256 only", "p-384 only", "tls 1.2-only"))),
+            ("TLS session and application behavior",
+             "Check KeyUpdate, ALPN, ticket resumption, and application data transfer.",
+             test_status(tests, ("keyupdate", "alpn", "ticket", "resumed", "128 kib"))),
+        ]
+    if info["mode"] == "full":
+        rows += [(name, purpose, group_status(select(cases))) for name, purpose, select in FULL_ROWS]
+    else:
+        rows += [
+            ("Handshake and key-share mutation probes",
+             "Flip a ClientHello bit and check handshake rejection.",
+             campaign_status(cases, {"clienthello-flip"}, 1)),
+            ("Application-record mutation and framing probes",
+             "Mutate encrypted application records in both directions and check rejection.",
+             campaign_status(cases, {"app-c2s-flip", "app-s2c-flip"}, 2)),
+            ("TCP record segmentation control",
+             "Verify TLS record parsing when a record arrives across many TCP segments.",
+             "NOT RUN"),
+        ]
+    rows += [
+        ("Chosen-ciphertext AES-GCM/AES-CCM invalid-record timing screen",
+         "Flip ciphertext and tag bits in AES-GCM and AES-CCM records; compare invalid-record response timing.",
+         cca_state),
+        ("Chosen-plaintext network timing screen",
+         "Compare outbound timing for randomized equal-length plaintext classes in one TLS session.",
+         cpa_state),
     ]
+    audit = load_json(audit_path) if audit_path else None
+    if isinstance(audit, dict):
+        for item in audit.get("rows", []):
+            findings = audit.get("findings", {})
+            rows.append((f"Secret audit: {item.get('test')}", "Key-log ground truth vs RAM, AppVars, wire and records.",
+                         {"Pass": "PASS", "Fail": "FAIL", "Skipped": "NOT RUN — no evidence"}.get(item.get("grade"), "?")))
+        evidence = audit.get("evidence", {})
+    else:
+        findings, evidence = {}, {}
+    title = "full campaign" if info["mode"] == "full" else "smoke subset"
+    complete = (info["planned"] and len(cases) == info["planned"] and not info["filtered"])
     lines = [
         "<details>",
-        "<summary><b>NETTEST — TLS adversarial-testing</b></summary>",
+        f"<summary><b>TLS adversarial testing — {title}</b></summary>",
         "",
-        "CI runs a reduced smoke-test subset; the thorough stress test is run locally.",
+        (f"{len(cases)} of {info['planned']} planned cases reported from {info['files']} shard(s)"
+         + ("." if complete else " — **INCOMPLETE**.")),
         "",
         "| Test | Purpose | Result |",
         "|---|---|---|",
     ]
     lines.extend(f"| {name} | {purpose} | **{state}** |" for name, purpose, state in rows)
+    if evidence:
+        lines += ["", "Secret-audit evidence: " + ", ".join(f"{k} {v}" for k, v in evidence.items())]
+    for name, items in findings.items():
+        for item in items[:5]:
+            lines.append(f"- finding [{name}]: `{json.dumps(item) if isinstance(item, dict) else item}`")
     lines.extend(["", "</details>", ""])
     return "\n".join(lines) + "\n"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--net-results", type=Path, required=True)
-    parser.add_argument("--smoke-campaign", type=Path, required=True)
+    parser.add_argument("--net-results", type=Path, help="NETTEST results (adds negotiation rows)")
+    parser.add_argument("--campaign", "--smoke-campaign", dest="campaigns", type=Path,
+                        action="append", required=True, help="campaign.json; repeat once per shard")
+    parser.add_argument("--secret-audit", type=Path, help="tests/security/secret_audit.py --output report")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    args.output.write_text(render(args.net_results, args.smoke_campaign), encoding="utf-8")
+    args.output.write_text(render(args.net_results, args.campaigns, args.secret_audit), encoding="utf-8")
     return 0
 
 

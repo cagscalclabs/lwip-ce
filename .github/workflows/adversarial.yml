@@ -1,0 +1,336 @@
+name: Adversarial
+
+# Attack this commit's build on the emulated calculator over a live (TAP)
+# network and try to break it:
+#
+#   dast          scapy DAST probes against the IP/TCP/UDP/DHCP/DNS stack
+#                 (tests/profiling/lwip_dast, tools/dast).
+#   tls_campaign  every TLS proxy mutation (tests/security/tls_proxy.py)
+#                 against the key-exchange profile it targets (classical,
+#                 P-256 HRR, X25519MLKEM768 hybrid, pure ML-KEM), AES-CCM
+#                 variants, the AES-GCM/CCM chosen-ciphertext and
+#                 chosen-plaintext timing screens, and clean audit sessions.
+#                 Every case keeps the peer's TLS key log; most also dump
+#                 calculator RAM and AppVars after the program exits.
+#   report        hunts the key-log secrets (and the keys, IVs and finished
+#                 keys derived from them) in RAM, AppVars and the captures,
+#                 decrypts the calculator's records to check strict nonce
+#                 sequencing and post-alert silence, and checks ClientHello
+#                 randoms and key shares for repeats
+#                 (tests/security/secret_audit.py).
+#
+# Uses this commit's Build artifacts (await_build) and a ROM fetched once for
+# this run (prepare_rom). All traffic stays on the runner's TAP interfaces
+# except DAST's NATed DNS/NTP probes.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: adversarial-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CEDEV: ${{ github.workspace }}/CEdev
+  CEDEV_BIN: ${{ github.workspace }}/CEdev/bin
+  TLS_CAMPAIGN_SHARDS: 4
+
+jobs:
+  changes:
+    name: Detect relevant content
+    runs-on: ubuntu-latest
+    outputs:
+      relevant: ${{ steps.detect.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: detect
+        uses: ./.github/actions/detect-changes
+
+  await_build:
+    name: Wait for Build
+    needs: [changes]
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    outputs:
+      run-id: ${{ steps.build.outputs.run-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: build
+        uses: ./.github/actions/await-build
+        with:
+          github-token: ${{ github.token }}
+
+  prepare_rom:
+    name: Prepare encrypted ROM and CEbox
+    needs: [changes]
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare-rom
+        with:
+          rom-name: ${{ vars.AUTOTESTER_ROM }}
+
+  dast:
+    needs: [changes, await_build, prepare_rom]
+    if: needs.changes.outputs.relevant == 'true'
+    name: DAST (live, emulated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check calc-side test list matches the manifest
+        run: |
+          python3 tools/dast/lwip-dast.py --gen-header
+          git diff --exit-code tests/profiling/lwip_dast/src/dast_tests.h
+
+      - id: env
+        uses: ./.github/actions/emulator-env
+        with:
+          rom-key: ${{ secrets.AES_ENCRYPT_KEY }}
+          build-run-id: ${{ needs.await_build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Install scapy
+        run: sudo pip install --break-system-packages scapy
+
+      - name: Build LWDAST
+        run: make -C tests/profiling/lwip_dast RELEASE_ROOT="${{ github.workspace }}/release"
+
+      - name: Create the NATed cemu0 TAP interface
+        run: |
+          sudo ip tuntap add dev cemu0 mode tap
+          sudo ip addr add 192.168.84.1/24 dev cemu0
+          sudo ip link set cemu0 up
+          sudo sysctl -qw net.ipv4.ip_forward=1
+          sudo iptables -t nat -A POSTROUTING -s 192.168.84.0/24 ! -o cemu0 -j MASQUERADE
+          sudo iptables -I FORWARD -i cemu0 -j ACCEPT
+          sudo iptables -I FORWARD -o cemu0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+
+      - name: Run DAST probes
+        run: sudo env PATH="$PATH" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" python3 tests/profiling/lwip_dast/ci.py
+
+      - name: Render report and gate on failures
+        run: python3 tools/dast/dast_report.py
+
+      - name: Normalize DAST rows
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py dast \
+            --results tests/dast.json --output test-rows-dast.json
+
+      - name: Upload DAST rows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-rows-dast
+          path: test-rows-dast.json
+          if-no-files-found: warn
+
+      - name: Remove ROM
+        if: always()
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dast-live
+          path: |
+            tests/dast.json
+            tests/profiling/lwip_dast/cebox.log
+          if-no-files-found: ignore
+
+      - name: Publish DAST summary
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py render \
+            --input test-rows-dast.json \
+            --output "$GITHUB_STEP_SUMMARY" \
+            --fallback "DAST|Suite execution|${{ job.status }}"
+
+  tls_campaign:
+    needs: [changes, await_build, prepare_rom]
+    if: needs.changes.outputs.relevant == 'true'
+    name: TLS attack campaign (shard ${{ matrix.shard }})
+    # The hybrid and pure ML-KEM profiles need an openssl peer with
+    # X25519MLKEM768 / SecP256r1MLKEM768 / MLKEM768 (3.5+): Ubuntu 26.04.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep in step with TLS_CAMPAIGN_SHARDS.
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require an openssl with the post-quantum groups
+        run: |
+          openssl version
+          groups="$(openssl list -kem-algorithms)"
+          for group in X25519MLKEM768 SecP256r1MLKEM768 MLKEM768; do
+            if ! grep -q "$group" <<<"$groups"; then
+              echo "::error::runner openssl lacks $group; the PQ attack profiles need OpenSSL 3.5+"
+              exit 1
+            fi
+          done
+
+      - id: env
+        uses: ./.github/actions/emulator-env
+        with:
+          rom-key: ${{ secrets.AES_ENCRYPT_KEY }}
+          build-run-id: ${{ needs.await_build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Install scapy
+        run: sudo pip install --break-system-packages scapy
+
+      - name: Run campaign shard
+        run: |
+          set +e
+          out=tests/net/adversarial
+          mkdir -p "$out"
+          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" \
+            python3 .github/scripts/run_nettests.py \
+            tests/net --suite tls \
+            --adversarial-campaign full \
+            --shard "${{ matrix.shard }}/$TLS_CAMPAIGN_SHARDS" \
+            --convbin "$CEDEV_BIN/convbin" \
+            --output "$out/results.json" \
+            --rows "$out/test-rows.json" \
+            --metrics "$out/metrics.json" \
+            --endpoint-probes "$out/endpoint-probes.json" \
+            --artifacts-dir "$out/artifacts"
+          status=$?
+          sudo chown -R "$(id -un)" "$out" 2>/dev/null || true
+          exit "$status"
+
+      - name: Remove ROM
+        if: always()
+        run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
+
+      # Evidence for the report job: captures, key logs, RAM/AppVar dumps.
+      # Test-only key material (fixed PSK, per-run ephemeral sessions).
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tls-campaign-shard-${{ matrix.shard }}
+          path: tests/net/adversarial/
+          if-no-files-found: warn
+          retention-days: 7
+
+  report:
+    name: Secret audit and campaign report
+    needs: [changes, tls_campaign]
+    if: always() && needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the audit's AEAD dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-cryptography
+
+      - name: Download every campaign shard
+        uses: actions/download-artifact@v4
+        with:
+          pattern: tls-campaign-shard-*
+          path: campaign
+
+      - name: Audit secrets and record-layer invariants
+        id: audit
+        run: |
+          set +e
+          python3 tests/security/secret_audit.py campaign \
+            --require-evidence \
+            --output secret-audit.json \
+            --rows test-rows-secret-audit.json
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Gate on the campaign and the audit
+        env:
+          CAMPAIGN_RESULT: ${{ needs.tls_campaign.result }}
+          AUDIT_STATUS: ${{ steps.audit.outputs.status }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          campaigns=(campaign/tls-campaign-shard-*/artifacts/adversarial-full/campaign.json)
+          echo "Shard campaign files: ${#campaigns[@]} of $TLS_CAMPAIGN_SHARDS"
+          rows=(campaign/tls-campaign-shard-*/test-rows.json)
+          jq -s 'add' "${rows[@]}" test-rows-secret-audit.json > test-rows-adversarial.json
+          failed=0
+          if [ "${#campaigns[@]}" -ne "$TLS_CAMPAIGN_SHARDS" ]; then
+            echo "::error::only ${#campaigns[@]} of $TLS_CAMPAIGN_SHARDS campaign shards reported"
+            failed=1
+          fi
+          if [ "$CAMPAIGN_RESULT" != success ]; then
+            echo "::error::a TLS campaign shard failed ($CAMPAIGN_RESULT)"
+            failed=1
+          fi
+          if [ "$AUDIT_STATUS" != 0 ]; then
+            echo "::error::the secret audit found a leak or a broken invariant, or had no evidence"
+            failed=1
+          fi
+          exit "$failed"
+
+      - name: Upload audit report and rows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: adversarial-report
+          path: |
+            secret-audit.json
+            test-rows-adversarial.json
+          if-no-files-found: warn
+
+      - name: Publish adversarial summary
+        if: always()
+        run: |
+          shopt -s nullglob
+          args=()
+          for campaign in campaign/tls-campaign-shard-*/artifacts/adversarial-full/campaign.json; do
+            args+=(--campaign "$campaign")
+          done
+          if [ "${#args[@]}" -gt 0 ]; then
+            python3 .github/scripts/tls_adversary_summary.py "${args[@]}" \
+              --secret-audit secret-audit.json \
+              --output "$RUNNER_TEMP/adversarial-summary.md"
+            cat "$RUNNER_TEMP/adversarial-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No TLS campaign shard reported." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f test-rows-adversarial.json ]; then
+            python3 .github/scripts/test_table.py render \
+              --input test-rows-adversarial.json \
+              --output "$GITHUB_STEP_SUMMARY" \
+              --fallback "ADVERSARIAL|TLS campaign|${{ job.status }}"
+          fi
+
+  cleanup_rom:
+    name: Delete encrypted ROM artifacts
+    needs: [prepare_rom, dast, tls_campaign]
+    if: always()
+    permissions:
+      actions: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/cleanup-rom
+        with:
+          github-token: ${{ github.token }}

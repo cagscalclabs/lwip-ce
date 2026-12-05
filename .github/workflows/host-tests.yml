@@ -1,0 +1,146 @@
+name: Host Tests
+
+# Host-side suites: every tests/host/*/run.py and test_*.py, and the libFuzzer
+# targets. Nothing here needs the calculator build or the emulator.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-tests-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: Detect relevant content
+    runs-on: ubuntu-latest
+    outputs:
+      relevant: ${{ steps.detect.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: detect
+        uses: ./.github/actions/detect-changes
+
+  host_tests:
+    needs: [changes]
+    if: needs.changes.outputs.relevant == 'true'
+    name: Host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Run host tests
+        run: |
+          overall=0
+          rows='[]'
+          for test in tests/host/*/run.py tests/host/*/test_*.py; do
+            echo "::group::$test"
+            test_status=0
+            test_start=$(($(date +%s%N)/1000000))
+            python3 "$test" || test_status=$?
+            test_ms=$(($(($(date +%s%N)/1000000)) - test_start))
+            if [ "$test_status" -eq 0 ]; then
+              result=success
+            else
+              result=failure
+              overall=1
+              echo "::error file=$test::$test failed"
+            fi
+            module=$(basename "$(dirname "$test")" | tr '[:lower:]_' '[:upper:] ')
+            name=$(basename "$test" .py | tr '_' ' ')
+            rows=$(jq -c --arg module "$module" --arg test "$name" --arg grade "$result" \
+              --arg stats "${test_ms} ms" \
+              '. + [{group:"HOST",module:$module,test:$test,grade:$grade,stats:$stats}]' <<< "$rows")
+            echo "::endgroup::"
+          done
+          echo "$rows" > test-rows-host.json
+          exit "$overall"
+
+      - name: Upload host-test rows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-rows-host
+          path: test-rows-host.json
+          if-no-files-found: warn
+
+      - name: Publish host-test summary
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py render \
+            --input test-rows-host.json \
+            --output "$GITHUB_STEP_SUMMARY" \
+            --fallback "HOST|Suite execution|${{ job.status }}"
+
+  fuzz:
+    needs: [changes]
+    if: needs.changes.outputs.relevant == 'true'
+    name: Fuzz
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Restore fuzz corpora
+        uses: actions/cache@v5
+        with:
+          path: |
+            tests/fuzz/out/json
+            tests/fuzz/out/xml
+            tests/fuzz/out/url
+            tests/fuzz/out/base64
+            tests/fuzz/out/asn1
+            tests/fuzz/out/pcap
+            tests/fuzz/out/x509
+            tests/fuzz/out/ws
+            tests/fuzz/out/tls
+          key: fuzz-corpus-all-${{ github.run_id }}
+          restore-keys: fuzz-corpus-all-
+
+      - name: Fuzz all targets concurrently
+        id: fuzz_batch
+        run: |
+          python3 .github/scripts/run_fuzz_tests.py tests/fuzz \
+            --seconds 300 \
+            --output tests/fuzz/results-fuzz.json \
+            --rows test-rows-fuzz.json \
+            --artifacts-dir tests/fuzz/out/logs
+
+      - name: Upload fuzz results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-rows-fuzz
+          path: |
+            tests/fuzz/results-fuzz.json
+            tests/fuzz/out/logs/
+          if-no-files-found: warn
+
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: tests/fuzz/out/artifacts/
+          if-no-files-found: ignore
+
+      - name: Publish fuzz summary
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py render \
+            --input tests/fuzz/results-fuzz.json \
+            --output "$GITHUB_STEP_SUMMARY" \
+            --fallback "FUZZ|All targets|${{ steps.fuzz_batch.outcome }}"

@@ -119,10 +119,23 @@ ClientHello bit flip; client-to-server and server-to-client application-record
 bit flips; AES-GCM/AES-CCM controls plus payload flips at byte offsets 0 (the
 encrypted text), 7 (first tag byte) and 22 (last tag byte), eight interleaved
 repetitions each; and one 50,000-record chosen-plaintext session (GCM). It
-gates on the expected TLS behavior and recorded mutation. CI runs this mode
-after the regular network suites; `--adversarial-filter REGEX` runs only the
-matching cases (local debugging; the summary then reports the campaign
-incomplete).
+gates on the expected TLS behavior and recorded mutation.
+`--adversarial-filter REGEX` runs only the matching cases (local debugging;
+the summary then reports the campaign incomplete).
+
+`--adversarial-campaign full` (the Adversarial CI workflow, split with
+`--shard I/N`) runs every probe in `tests/security/tls_proxy.py`, each against
+the key-exchange profile it targets (classical, P-256 HelloRetryRequest,
+X25519MLKEM768 hybrid, pure ML-KEM), AES-CCM variants of the record attacks,
+the timing screens above, and clean audit sessions per profile. Every case
+sets `TLS_ADVERSARY_KEYLOG=1` so the OpenSSL peer writes its key log, and most
+set `NETTEST_MEMORY_DUMP=1`, which dumps calculator RAM (0xD00000–0xD657FF and
+the 0xE30800 safe RAM) and every AppVar after the program exits.
+`tests/security/secret_audit.py <artifacts-dir>` then searches those dumps and
+the captures for every session secret and derived key/IV/finished key,
+decrypts the calculator's records to check strict nonce sequencing and silence
+after its fatal alert, and checks ClientHello randoms and key shares for
+repeats.
 
 Each bit-flip trial is classified from the proxy log by how the calculator
 ended it: `alert+rst`, `alert+fin`, `rst`, `fin`, `alert`, `timeout`, or

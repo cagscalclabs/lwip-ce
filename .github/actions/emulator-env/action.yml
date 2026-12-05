@@ -1,6 +1,7 @@
 name: lwIP-CE emulator environment
 description: >
-  CEdev with this workflow run's lwip-latest build installed, the shared
+  CEdev with the commit's lwip-latest build installed (from the Build
+  workflow run named by build-run-id, or from this run), the shared
   dyload files in tests/common, and CEbox on PATH with CEBOX_ROM pointing at
   the decrypted CE ROM and CEBOX_STATE at a saved state with lwIP installed.
 
@@ -8,6 +9,16 @@ inputs:
   rom-key:
     description: ROM decryption passphrase.
     required: true
+  build-run-id:
+    description: >
+      Id of the Build workflow run whose lwip-latest artifact to install
+      (the await-build action's output). Empty: this workflow run's own.
+    required: false
+    default: ""
+  github-token:
+    description: Token with actions read access, needed with build-run-id.
+    required: false
+    default: ""
   local-assets:
     description: >
       Use release/ and $RUNNER_TEMP/CE.rom.enc already prepared in this job
@@ -46,11 +57,20 @@ runs:
         echo "${{ github.workspace }}/CEdev/bin" >> "$GITHUB_PATH"
 
     - name: Download this run's lwip-latest artifact
-      if: inputs.local-assets != 'true'
+      if: inputs.local-assets != 'true' && inputs.build-run-id == ''
       uses: actions/download-artifact@v4
       with:
         name: lwip-latest
         path: ${{ github.workspace }}/release
+
+    - name: Download the Build run's lwip-latest artifact
+      if: inputs.local-assets != 'true' && inputs.build-run-id != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: lwip-latest
+        path: ${{ github.workspace }}/release
+        run-id: ${{ inputs.build-run-id }}
+        github-token: ${{ inputs.github-token }}
 
     - name: Install lwip.lib + headers into CEdev
       shell: bash

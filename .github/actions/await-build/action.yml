@@ -1,0 +1,56 @@
+name: Wait for this commit's Build run
+description: >
+  Polls the Actions API until the Build workflow (build.yml) run for the same
+  commit and event has completed, and fails unless it succeeded. Its run id is
+  the source of the lwip-latest and lwip-release-zip artifacts for every other
+  workflow (download-artifact with run-id). Requires the repository checked
+  out (for .github/scripts/await_runs.py) and actions: read.
+
+inputs:
+  github-token:
+    description: Token with actions read access.
+    required: true
+  timeout-minutes:
+    description: How long to wait for Build to finish.
+    required: false
+    default: "60"
+
+outputs:
+  run-id:
+    description: The successful Build run's id.
+    value: ${{ steps.await.outputs.run-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Wait for Build
+      id: await
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        EVENT_NAME: ${{ github.event_name }}
+        TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+      run: |
+        set -euo pipefail
+        summary="$RUNNER_TEMP/await-build.json"
+        status=0
+        # A push or pull request starts Build alongside this workflow: match
+        # its event. A manual or scheduled run uses the newest Build run of
+        # the commit, whatever started it (dispatch Build first if none).
+        event_args=()
+        case "$EVENT_NAME" in
+          push|pull_request) event_args=(--event "$EVENT_NAME") ;;
+        esac
+        python3 .github/scripts/await_runs.py build.yml \
+          --sha "$HEAD_SHA" "${event_args[@]}" \
+          --timeout "$((TIMEOUT_MINUTES * 60))" --appear-timeout 600 --interval 20 \
+          --output "$summary" || status=$?
+        run_id=$(jq -r '."build.yml".run_id // empty' "$summary")
+        conclusion=$(jq -r '."build.yml".conclusion' "$summary")
+        echo "Build run: ${run_id:-none} ($conclusion)" >> "$GITHUB_STEP_SUMMARY"
+        if [ "$status" -ne 0 ] || [ -z "$run_id" ]; then
+          echo "::error::Build for ${HEAD_SHA:0:12} did not succeed ($conclusion); nothing to test"
+          exit 1
+        fi
+        echo "run-id=$run_id" >> "$GITHUB_OUTPUT"

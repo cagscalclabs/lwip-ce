@@ -1489,6 +1489,11 @@ def run_suite(suite: str, bridge: TapBridge, timeout_ms: int,
         outcome = calc.run_until_archived("NETLOG", timeout_ms / 1000)
         if outcome == "done":
             calc.save_appvar("NETLOG", log_path)
+            if os.environ.get("NETTEST_MEMORY_DUMP"):
+                # Secret-residue audit (tests/security/secret_audit.py): let the
+                # program finish tearing down, then dump RAM and every AppVar.
+                calc.run(3 * 60)
+                calc.dump_memory(ARTIFACTS / f"memory-{run_name}")
         else:
             calc.call("screenshot", path=str(ARTIFACTS / f"screen-{run_name}.png"))
     wall = time.monotonic() - started

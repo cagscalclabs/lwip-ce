@@ -1,0 +1,127 @@
+name: RFC compliance
+
+# Model-assisted review of the pull request's source changes against the
+# RFC / NIST compliance ledger (docs/tls-specifications.xml). Pull requests
+# only: every commit pushed to an open, non-draft PR, and the moment a draft
+# is marked ready for review.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: rfc-compliance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect relevant content
+    runs-on: ubuntu-latest
+    outputs:
+      relevant: ${{ steps.detect.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: detect
+        uses: ./.github/actions/detect-changes
+
+  rfc_compliance:
+    name: RFC compliance
+    # Only for commits on an open, non-draft pull request; a draft skips it
+    # (Merge Ready accepts that) and marking it ready for review re-runs it.
+    needs: [changes]
+    if: >-
+      needs.changes.outputs.relevant == 'true' &&
+      github.event.pull_request.state == 'open' &&
+      !github.event.pull_request.draft
+    permissions:
+      contents: read
+      # PR mode reads the PR's files and commits and keeps one status comment
+      # on it up to date.
+      pull-requests: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Initialize RFC compliance report
+        run: printf '## RFC compliance\n\nThe RFC review did not complete.\n' > "$RUNNER_TEMP/rfc-compliance.md"
+
+      - name: Check out tested commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch current master baseline
+        run: git fetch --no-tags origin master
+
+      # A pull request from this repository is reviewed in PR mode: only that
+      # mode can verify the PR's commit signatures, which the signed-ledger
+      # exception needs. Fork PRs (read-only token, no PR comment) review the
+      # local diff against master in commit mode.
+      - name: Choose RFC review mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER_IN: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+          TESTED_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$HEAD_REPO" = "$REPOSITORY" ] && [ -n "$PR_NUMBER_IN" ]; then
+            echo "PR_NUMBER=$PR_NUMBER_IN" >> "$GITHUB_ENV"
+            echo "RFC review: PR mode (#$PR_NUMBER_IN)"
+          else
+            { echo "RFC_BASE_SHA=origin/master"; echo "RFC_HEAD_SHA=$TESTED_SHA"; } >> "$GITHUB_ENV"
+            echo "RFC review: commit mode (origin/master..$TESTED_SHA)"
+          fi
+
+      - name: Review source changes for RFC regressions
+        id: rfc_review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          RFC_REVIEW_MODEL: anthropic/claude-sonnet-5.5
+          RFC_VERIFY_MODEL: ${{ vars.RFC_VERIFY_MODEL || 'gpt-6-astra' }}
+          RFC_VERIFY_CYBER_PROGRAM: standard
+          RFC_REVIEW_REPORT: ${{ runner.temp }}/rfc-compliance.md
+          RFC_PUBLISH_STEP_SUMMARY: "0"
+        run: python3 .github/scripts/rfc_review.py
+
+      - name: Normalize RFC row
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py row \
+            --module RFC --test "Compliance review" \
+            --grade "${{ steps.rfc_review.outcome }}" \
+            --output test-rows-rfc.json
+
+      - name: Upload RFC row
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-rows-rfc
+          path: test-rows-rfc.json
+          if-no-files-found: warn
+
+      - name: Upload RFC compliance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rfc-compliance-report
+          path: ${{ runner.temp }}/rfc-compliance.md
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+      - name: Publish RFC summary
+        if: always()
+        run: |
+          python3 .github/scripts/test_table.py render \
+            --input test-rows-rfc.json \
+            --output "$GITHUB_STEP_SUMMARY" \
+            --fallback "RFC|Compliance review|${{ steps.rfc_review.outcome }}"

@@ -131,6 +131,36 @@ class Calculator:
         header = b"**TI83F*\x1a\x0a\x00" + bytes(42) + struct.pack("<H", len(entry))
         Path(path).write_bytes(header + entry + struct.pack("<H", sum(entry) & 0xFFFF))
 
+    def read_range(self, address: int, length: int) -> bytes:
+        return b"".join(
+            bytes.fromhex(self.call("read_memory", address=f"${address + offset:X}",
+                                    length=min(READ_LIMIT, length - offset))["hex"])
+            for offset in range(0, length, READ_LIMIT)
+        )
+
+    # Secret-residue audit: RAM where heap, BSS, stacks and the relocated
+    # crypto scratch (cursorImage / 0xE30800 safe RAM) live.
+    MEMORY_REGIONS = (("ram", 0xD00000, 0x65800), ("safe-ram", 0xE30800, 0x400))
+
+    def dump_memory(self, directory: Path) -> dict:
+        """Write every RAM region and every AppVar's raw bytes under `directory`."""
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        index = {"regions": [], "appvars": []}
+        for label, address, length in self.MEMORY_REGIONS:
+            (directory / f"{label}-{address:06X}.bin").write_bytes(self.read_range(address, length))
+            index["regions"].append({"name": label, "address": address, "length": length})
+        for variable in self.call("variables")["variables"]:
+            if variable.get("type") != "appvar":
+                continue
+            data = self.read_range(int(variable["address"], 16), variable["size"] + 2)
+            safe = "".join(ch if ch.isalnum() else "_" for ch in variable["name"])
+            (directory / f"appvar-{safe}.bin").write_bytes(data)
+            index["appvars"].append({"name": variable["name"], "size": variable["size"],
+                                     "archived": bool(variable.get("archived"))})
+        (directory / "index.json").write_text(json.dumps(index, indent=2) + "\n")
+        return index
+
     def archived(self, name: str) -> bool:
         for variable in self.call("variables")["variables"]:
             if variable["name"] == name and variable["archived"]:

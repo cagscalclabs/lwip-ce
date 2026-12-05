@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Run isolated NETTEST suites or a separate TLS adversarial smoke campaign.
+"""Run isolated NETTEST suites or a separate TLS adversarial campaign.
 
 ``tests/net/run.py`` remains the per-suite engine.  Each invocation gets its
 own Linux network namespace and ``cemu0`` TAP bridged to CEbox, so the fixed addresses,
 ports, packet capture, host-control protocol, and grading code remain intact.
 
 The default run builds and runs every network suite concurrently. The opt-in
-``--adversarial-smoke --suite tls`` mode runs only a fixed TLS mutation subset.
+``--adversarial-campaign smoke --suite tls`` mode runs a fixed TLS mutation
+subset; ``--adversarial-campaign full`` runs every proxy probe (each against
+the key-exchange profile it targets), the AES-GCM/CCM chosen-ciphertext and
+chosen-plaintext timing screens, and secret-audit sessions that keep the
+peer's key log and dump calculator RAM afterwards
+(tests/security/secret_audit.py). ``--shard I/N`` runs one slice of it.
 Both modes use the nested schema as ``run_acvp_tests.py``::
 
     [{"module": "net", "status": "pass", "units": [
@@ -255,38 +260,127 @@ AEAD_CONTROL_REPEATS = 2      # untimed pass/fail controls
 AEAD_CPA_RECORDS = 50_000     # one session; analysed in 20-batch (2,000-record) blocks
 
 
-def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tuple[dict, list[dict], dict, list[dict]]:
-    """Run a small, fixed TLS mutation set as its own opt-in CI campaign."""
-    cases = [
-        {"probe": probe, "cipher": "gcm", "offset": None, "repeat": 1}
-        for probe in ("clienthello-flip", "app-c2s-flip", "app-s2c-flip")
-    ]
+def case_id_of(case: dict) -> str:
+    case_id = f"{case['probe']}-{case['cipher']}"
+    if case.get("group", "classical") != "classical":
+        case_id += f"-{case['group']}"
+    if case["offset"] is not None:
+        case_id += f"-offset-{case['offset']}"
+    if case.get("audit"):
+        case_id += "-audit"
+    return case_id + f"-r{case['repeat']:02d}"
+
+
+def aead_timing_cases(cipher: str) -> list[dict]:
+    cases = [{"probe": "aead-baseline", "cipher": cipher, "offset": None, "repeat": repeat,
+              "block": f"aead-{cipher}"} for repeat in range(1, AEAD_CONTROL_REPEATS + 1)]
+    # Offsets are interleaved (repeat-major) so slow drift in runner speed
+    # spreads over every offset instead of biasing whichever ran last.
+    for repeat in range(1, AEAD_CCA_REPEATS + 1):
+        for offset in AEAD_CCA_OFFSETS:
+            cases.append({"probe": "aead-bitflip", "cipher": cipher, "offset": offset,
+                          "repeat": repeat, "block": f"aead-{cipher}"})
+    return cases
+
+
+def smoke_cases() -> list[dict]:
+    cases = [{"probe": probe, "cipher": "gcm", "offset": None, "repeat": 1}
+             for probe in ("clienthello-flip", "app-c2s-flip", "app-s2c-flip")]
     for cipher in ("gcm", "ccm"):
-        for repeat in range(1, AEAD_CONTROL_REPEATS + 1):
-            cases.append({"probe": "aead-baseline", "cipher": cipher,
-                          "offset": None, "repeat": repeat})
-        # Offsets are interleaved (repeat-major) so slow drift in runner speed
-        # spreads over every offset instead of biasing whichever ran last.
-        for repeat in range(1, AEAD_CCA_REPEATS + 1):
-            for offset in AEAD_CCA_OFFSETS:
-                cases.append({"probe": "aead-bitflip", "cipher": cipher,
-                              "offset": offset, "repeat": repeat})
+        cases.extend(aead_timing_cases(cipher))
     cases.append({"probe": "aead-plaintext-timing", "cipher": "gcm",
                   "offset": None, "repeat": 1, "records": AEAD_CPA_RECORDS})
+    return cases
+
+
+def probe_group(probe: str) -> str:
+    """The key-exchange profile a probe attacks (tests/net/run.py --adversarial-group)."""
+    if probe in {"keyshare-flip", "keyshare-length"}:
+        return "hybrid"
+    if probe == "mlkem-ciphertext-flip":
+        return "mlkem"
+    if probe.startswith("hrr-"):
+        return "p256-hrr"
+    return "classical"
+
+
+# Mutations repeated over AES-CCM: the record layer differs per AEAD.
+CCM_VARIANT_PROBES = ("serverhello-flip", "server-finished-flip", "app-c2s-flip", "app-s2c-flip",
+                      "app-s2c-truncate", "app-s2c-flip-then-valid")
+# Clean sessions whose key log and post-teardown memory feed the secret audit,
+# one per key-exchange profile and AEAD.
+AUDIT_SESSIONS = (("baseline", "gcm", "classical"), ("aead-baseline", "ccm", "classical"),
+                  ("baseline", "gcm", "p256-hrr"), ("baseline", "gcm", "hybrid"),
+                  ("baseline", "gcm", "mlkem"), ("split-record", "gcm", "classical"))
+
+
+def full_cases(probes: set[str]) -> list[dict]:
+    timing = {"aead-baseline", "aead-bitflip", "aead-plaintext-timing"}
+    cases = []
+    for probe in sorted(probes - timing):
+        cases.append({"probe": probe, "cipher": "gcm", "offset": None, "repeat": 1,
+                      "group": probe_group(probe), "memory": True})
+    for probe in CCM_VARIANT_PROBES:
+        cases.append({"probe": probe, "cipher": "ccm", "offset": None, "repeat": 1,
+                      "group": probe_group(probe), "memory": True})
+    for probe, cipher, group in AUDIT_SESSIONS:
+        cases.append({"probe": probe, "cipher": cipher, "offset": None, "repeat": 1,
+                      "group": group, "audit": True, "memory": True})
+    for cipher in ("gcm", "ccm"):
+        cases.extend(aead_timing_cases(cipher))
+    cases.append({"probe": "aead-plaintext-timing", "cipher": "gcm", "offset": None,
+                  "repeat": 1, "records": AEAD_CPA_RECORDS, "block": "cpa"})
+    return cases
+
+
+def case_cost(case: dict) -> float:
+    if case["probe"] == "aead-plaintext-timing":
+        return 1 + case.get("records", AEAD_CPA_RECORDS) / 2000
+    return 1.5 if case.get("memory") else 1.0
+
+
+def select_shard(cases: list[dict], index: int, count: int) -> list[dict]:
+    """Deterministic slice `index` (1-based) of `count`, balanced by estimated cost.
+
+    A timing block (all trials of one AEAD screen) stays in one shard so its
+    statistics compare trials from the same runner.
+    """
+    if count <= 1:
+        return cases
+    blocks: dict[str, list[dict]] = {}
+    for position, case in enumerate(cases):
+        blocks.setdefault(case.get("block") or f"case-{position}", []).append(case)
+    loads = [0.0] * count
+    owner: dict[str, int] = {}
+    for name, members in sorted(blocks.items(), key=lambda item: (-sum(map(case_cost, item[1])), item[0])):
+        target = min(range(count), key=lambda shard: (loads[shard], shard))
+        owner[name] = target
+        loads[target] += sum(map(case_cost, members))
+    return [case for name, members in blocks.items() if owner[name] == index - 1 for case in members]
+
+
+def run_adversarial_campaign(args: argparse.Namespace, ns: NetworkNamespace) -> tuple[dict, list[dict], dict, list[dict]]:
+    """Run the TLS proxy mutation campaign (smoke or full) as its own CI campaign."""
+    mode = args.adversarial_campaign
+    if mode == "full":
+        sys.path.insert(0, str((args.tests_dir / ".." / "security").resolve()))
+        from tls_proxy import PROBES  # noqa: PLC0415
+        cases = full_cases(set(PROBES))
+    else:
+        cases = smoke_cases()
+    total_cases = len(cases)
+    cases = select_shard(cases, *args.shard)
     if args.adversarial_filter:
         # Local debugging only: the summary marks a filtered campaign incomplete.
         pattern = re.compile(args.adversarial_filter)
-        cases = [case for case in cases if pattern.search(
-            f"{case['probe']}-{case['cipher']}"
-            + (f"-offset-{case['offset']}" if case["offset"] is not None else "")
-            + f"-r{case['repeat']:02d}")]
-    root = args.artifacts_dir / "adversarial-smoke"
+        cases = [case for case in cases if pattern.search(case_id_of(case))]
+    root = args.artifacts_dir / f"adversarial-{mode}"
     root.mkdir(parents=True, exist_ok=True)
     build = command(["make", "-C", str(args.tests_dir), "tls"], check=False, capture=True)
     (root / "build.log").write_text(build.stdout or "", encoding="utf-8")
     if build.returncode:
         rows = [{"group": "NETTEST", "module": "NETTEST",
-                 "test": "TLS - adversarial smoke build", "grade": "Fail"}]
+                 "test": f"TLS - adversarial {mode} build", "grade": "Fail"}]
         return nested_unit("tls", build.returncode, rows, build_error=True), rows, {}, []
 
     run_py = (args.tests_dir / "run.py").resolve()
@@ -301,10 +395,8 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
         cipher = case["cipher"]
         offset = case["offset"]
         repeat = case["repeat"]
-        case_id = f"{probe}-{cipher}"
-        if offset is not None:
-            case_id += f"-offset-{offset}"
-        case_id += f"-r{repeat:02d}"
+        group = case.get("group", "classical")
+        case_id = case_id_of(case)
         trial = root / case_id
         trial.mkdir(parents=True, exist_ok=True)
         rows_path = trial / "test-rows.json"
@@ -322,12 +414,20 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
         else:
             case_timeout_ms = smoke_timeout_ms
             case_process_timeout = smoke_process_timeout
+        environment = [f"NETTEST_OUTPUT_DIR={trial.resolve()}"]
+        if mode == "full":
+            # Ground truth for tests/security/secret_audit.py: the peer's key
+            # log (every case), and calculator RAM + AppVars after teardown.
+            environment.append("TLS_ADVERSARY_KEYLOG=1")
+            if case.get("memory"):
+                environment.append("NETTEST_MEMORY_DUMP=1")
         command_line = [
             "ip", "netns", "exec", ns.name,
-            "env", f"NETTEST_OUTPUT_DIR={trial.resolve()}",
+            "env", *environment,
             sys.executable, str(run_py),
             "--suite", "tls", "--psk-only",
             "--adversarial-probe", probe,
+            "--adversarial-group", group,
             "--adversarial-cipher", cipher,
             "--timeout", str(case_timeout_ms),
             "--pcap", str(pcap_path.resolve()),
@@ -339,6 +439,13 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
             command_line.extend(["--adversarial-offset", str(offset)])
         if probe == "aead-plaintext-timing":
             command_line.extend(["--adversarial-records", str(case["records"])])
+        if group in {"hybrid", "mlkem"}:
+            # The PQ key-exchange profiles need the PQ lwIPCFG, packaged by convbin.
+            command_line.append("--require-pq")
+            if args.convbin:
+                command_line.extend(["--convbin", str(args.convbin.resolve())])
+        if case.get("memory"):
+            case_process_timeout += 120
         try:
             run = subprocess.run(command_line, text=True, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, timeout=case_process_timeout)
@@ -346,7 +453,7 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
         except subprocess.TimeoutExpired as exc:
             partial = exc.stdout or ""
             output = partial.decode(errors="replace") if isinstance(partial, bytes) else partial
-            output += "\nTLS adversarial smoke process timed out\n"
+            output += f"\nTLS adversarial {mode} process timed out\n"
             returncode = 124
         log_path.write_text(output, encoding="utf-8")
         timing_analysis_path = None
@@ -380,6 +487,8 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
         campaign.append({
             "probe": probe,
             "cipher": cipher,
+            "group": group,
+            "audit": bool(case.get("audit")),
             "offset": offset,
             "repeat": repeat,
             "record_count": case.get("records"),
@@ -394,20 +503,24 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
         if not passed:
             tail = "\n".join(output.strip().splitlines()[-16:]) or "no host output captured"
             print(f"TLS adversarial case {case_id} failed (exit {returncode}):\n{tail}", flush=True)
-        print(f"TLS adversarial smoke {case_id}: {'PASS' if passed else 'FAIL'}", flush=True)
+        print(f"TLS adversarial {mode} {case_id}: {'PASS' if passed else 'FAIL'}", flush=True)
 
     (root / "campaign.json").write_text(json.dumps({
         "schema": "lwip-ce-tls-adversarial-smoke-v1",
+        "mode": mode,
+        "shard": f"{args.shard[0]}/{args.shard[1]}",
+        "planned_case_count": total_cases,
+        "filtered": bool(args.adversarial_filter),
         "status": "failed" if failed else "passed",
         "case_count": len(campaign),
         "timing_analysis": (f"CCA invalid-record timing uses {AEAD_CCA_REPEATS} interleaved repeats per offset; "
                             f"CPA uses one {AEAD_CPA_RECORDS:,}-record session with "
                             f"{max(10, AEAD_CPA_RECORDS // 2000)} blocked timing comparisons. "
-                            "Exploratory CI smoke data only."),
+                            "Exploratory CI data only."),
         "probes": campaign,
     }, indent=2) + "\n", encoding="utf-8")
     unit = nested_unit("tls", int(failed), all_rows)
-    return unit, all_rows, {"tls_adversarial_smoke": metrics}, []
+    return unit, all_rows, {f"tls_adversarial_{mode}": metrics}, []
 
 
 def main() -> int:
@@ -428,10 +541,21 @@ def main() -> int:
                         help="fail (instead of skip) the hybrid ML-KEM checks when the "
                              "host openssl lacks X25519MLKEM768/SecP256r1MLKEM768")
     parser.add_argument("--adversarial-filter", metavar="REGEX",
-                        help="with --adversarial-smoke, run only cases whose id matches (local debugging)")
-    parser.add_argument("--adversarial-smoke", action="store_true",
-                        help="run only a fixed NETTLS handshake and record-mutation smoke set")
+                        help="with --adversarial-campaign, run only cases whose id matches (local debugging)")
+    parser.add_argument("--adversarial-campaign", choices=("smoke", "full"),
+                        help="run a TLS proxy mutation campaign instead of the suites (needs --suite tls)")
+    parser.add_argument("--adversarial-smoke", action="store_const", const="smoke",
+                        dest="adversarial_campaign", help="same as --adversarial-campaign smoke")
+    parser.add_argument("--shard", default="1/1", metavar="I/N",
+                        help="with --adversarial-campaign, run slice I of N (default 1/1)")
     args = parser.parse_args()
+    try:
+        index, count = (int(part) for part in args.shard.split("/"))
+        if not 1 <= index <= count:
+            raise ValueError
+    except ValueError:
+        parser.error("--shard must be I/N with 1 <= I <= N")
+    args.shard = (index, count)
 
     rom = os.environ.get("CEBOX_ROM")
     if not rom or not Path(rom).is_file():
@@ -440,9 +564,9 @@ def main() -> int:
         parser.error("network namespace isolation requires root")
     suites = args.suite or list(SUITES)
     required_paths = []
-    if args.adversarial_smoke and suites != ["tls"]:
-        parser.error("--adversarial-smoke requires exactly --suite tls")
-    if "tls" in suites and not args.adversarial_smoke:
+    if args.adversarial_campaign and suites != ["tls"]:
+        parser.error("--adversarial-campaign requires exactly --suite tls")
+    if "tls" in suites and not args.adversarial_campaign:
         required_paths.extend(((args.truststore_signer, "truststore signer"),
                                (args.convbin, "convbin")))
     for path, label in required_paths:
@@ -460,8 +584,8 @@ def main() -> int:
             namespaces[suite] = ns
             setup_namespace(ns)
 
-        if args.adversarial_smoke:
-            results["tls"] = run_adversarial_smoke(args, namespaces["tls"])
+        if args.adversarial_campaign:
+            results["tls"] = run_adversarial_campaign(args, namespaces["tls"])
         else:
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(suites)) as pool:
                 futures = {pool.submit(run_suite, args, suite, namespaces[suite]): suite

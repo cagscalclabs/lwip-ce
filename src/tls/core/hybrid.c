@@ -178,12 +178,24 @@ bool tls_kem_client_keygen(uint16_t group, uint8_t state[TLS_HYBRID_CLIENT_STATE
     bool ok = false;
     if (g && state) {
         const struct mlkem_set *k = set_of(g);
+#ifndef TLS_HYBRID_GROUP_API
         if (k->name == 768)
             ok = tls_mlkem768_keygen_seeded(ek, state, state + k->dk_len);
         else if (k->name == 512)
             ok = tls_mlkem512_keygen_seeded(ek, state, state + k->dk_len);
         else
             ok = k->keygen(ek, state);
+#else
+        /* Built into a calculator test program (tests/unit/tls_hybrid,
+         * tests/profiling/primitives_bench) and linked against lwip.lib,
+         * which does not export the seeded keygen. Use the exported
+         * randomized keygen and leave the seed slot zeroed: only the Wi-Fi
+         * bridge offload reads the seed, and those programs never use it.
+         * (A zero seed offloaded by mistake decapsulates to the wrong
+         * secret, so the handshake fails closed.) */
+        ok = k->keygen(ek, state);
+        tls_secure_memzero(state + k->dk_len, 64);
+#endif
     }
     tls_secure_memzero(ek, sizeof ek);
     return ok;

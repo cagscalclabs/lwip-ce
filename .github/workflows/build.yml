@@ -1,4 +1,11 @@
-name: Build, Run Checks, and Deploy
+name: Build
+
+# Builds the dylib release, its examples and the release zip once per commit.
+# The other CI workflows (Host Tests, Deploy Tests, SAST, Adversarial, RFC
+# compliance) start from the same event in parallel; the ones that need these
+# artifacts wait for this run (.github/actions/await-build) and download
+# lwip-latest / lwip-release-zip by run id. Merge Ready and Deploy master live
+# in pipeline.yml.
 
 on:
   workflow_dispatch:
@@ -6,17 +13,13 @@ on:
     branches:
       - master
   pull_request:
-    # ready_for_review: a draft skips the RFC review (tests.yml), so leaving
-    # draft must re-run the pipeline for the review to happen.
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
-  actions: write
-  security-events: write
 
 concurrency:
-  group: pipeline-${{ github.ref }}
+  group: build-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -28,53 +31,18 @@ jobs:
     name: Detect relevant content
     runs-on: ubuntu-latest
     outputs:
-      content_new: ${{ steps.detect.outputs.content_new }}
+      relevant: ${{ steps.detect.outputs.relevant }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Detect relevant changes
-        id: detect
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          content_new=false
-
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
-            content_new=true
-          else
-            changed_paths="$RUNNER_TEMP/changed-paths"
-            if [ -z "$BASE_SHA" ] || [[ "$BASE_SHA" =~ ^0+$ ]] || ! git cat-file -e "$BASE_SHA" 2>/dev/null; then
-              git diff-tree --root --no-commit-id --name-only -r -z "$HEAD_SHA" > "$changed_paths"
-            elif [ "${{ github.event_name }}" = pull_request ]; then
-              git diff --name-only -z "$BASE_SHA...$HEAD_SHA" > "$changed_paths"
-            else
-              git diff --name-only -z "$BASE_SHA" "$HEAD_SHA" > "$changed_paths"
-            fi
-
-            while IFS= read -r -d '' path; do
-              case "$path" in
-                src/*|tests/*|examples/*|contrib/*|wifi_bridge/*|submodules/*|upstream-lwip/*|tools/build/*|bin/*|makefile|ce-libify.toml|exports.txt|reduce.sh|.gitmodules|.github/actions/*|.github/scripts/*|.github/workflows/build.yml|.github/workflows/tests.yml|.github/ci-versions.env|.github/rfc-review-schema.json)
-                  content_new=true
-                  echo "Relevant content: $path"
-                  ;;
-                *)
-                  echo "Ignored content: $path"
-                  ;;
-              esac
-            done < "$changed_paths"
-          fi
-
-          echo "content_new=$content_new" >> "$GITHUB_OUTPUT"
-          echo "Relevant content changed: $content_new" >> "$GITHUB_STEP_SUMMARY"
+      - id: detect
+        uses: ./.github/actions/detect-changes
 
   build:
     name: Build lwIP
     needs: changes
-    if: needs.changes.outputs.content_new == 'true'
+    if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout lwIP-CE
@@ -222,257 +190,4 @@ jobs:
             echo "| examples artifact | ${{ steps.upload_examples.outcome }} |"
             echo "| build artifact | ${{ steps.upload_build_artifact.outcome }} |"
             echo "| release artifact | ${{ steps.upload_zip_artifact.outcome }} |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  tests:
-    name: Run Checks
-    needs: [changes, build]
-    if: >-
-      needs.changes.outputs.content_new == 'true' &&
-      needs.build.result == 'success'
-    uses: ./.github/workflows/tests.yml
-    secrets: inherit
-    # A called workflow gets at most these. The workflow defaults plus
-    # pull-requests: write for the RFC review's PR mode (tests.yml).
-    permissions:
-      contents: read
-      actions: write
-      security-events: write
-      pull-requests: write
-
-  state:
-    name: Collect pipeline state
-    needs: [changes, build, tests]
-    if: always()
-    runs-on: ubuntu-latest
-    outputs:
-      bitmap: ${{ steps.collect.outputs.bitmap }}
-    steps:
-      - name: Build result bitmap
-        id: collect
-        env:
-          CONTENT_NEW: ${{ needs.changes.outputs.content_new }}
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          BUILD_RESULT: ${{ needs.build.result }}
-          TESTS_RESULT: ${{ needs.tests.result }}
-          TEST_JOB_RESULTS: ${{ needs.tests.outputs.results }}
-        run: |
-          set -euo pipefail
-          bitmap=$(jq -nc \
-            --arg content "$CONTENT_NEW" \
-            --arg changes "$CHANGES_RESULT" \
-            --arg build "$BUILD_RESULT" \
-            --arg tests "$TESTS_RESULT" \
-            --arg test_jobs "$TEST_JOB_RESULTS" '
-              def bit:
-                if . == "success" then true
-                elif . == "failure" or . == "cancelled" or . == "timed_out" then false
-                else null
-                end;
-              ($test_jobs | fromjson? // {}) as $jobs |
-              {
-                content_new: ($content == "true"),
-                content_detection_succeeded: ($changes | bit),
-                build_succeeded: ($build | bit),
-                checks_succeeded: ($tests | bit),
-                checks: ($jobs | with_entries(.value |= bit))
-              }')
-
-          echo "bitmap=$bitmap" >> "$GITHUB_OUTPUT"
-          {
-            echo "## Pipeline state"
-            echo
-            echo '```json'
-            echo "$bitmap" | jq .
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  can_merge:
-    name: Merge Ready
-    needs: [changes, build, tests, state]
-    if: always() && github.ref != 'refs/heads/master'
-    runs-on: ubuntu-latest
-    outputs:
-      can_merge: ${{ steps.evaluate.outputs.can_merge }}
-    steps:
-      - name: Evaluate merge readiness
-        id: evaluate
-        env:
-          STATE_RESULT: ${{ needs.state.result }}
-          BITMAP: ${{ needs.state.outputs.bitmap }}
-        run: |
-          set -euo pipefail
-          can_merge=false
-          reason="Pipeline state was unavailable."
-
-          if [ "$STATE_RESULT" = success ] && [ -n "$BITMAP" ]; then
-            content_new=$(jq -r '.content_new' <<< "$BITMAP")
-            detection_ok=$(jq -r '.content_detection_succeeded' <<< "$BITMAP")
-
-            if [ "$detection_ok" != true ]; then
-              reason="Relevant-content detection failed."
-            elif [ "$content_new" = false ]; then
-              can_merge=true
-              reason="No build-relevant content changed."
-            elif jq -e '
-              .build_succeeded == true and
-              .checks_succeeded == true and
-              (.checks | length > 0) and
-              ([.checks | to_entries[]
-                | select(.key != "rfc" or .value != null)
-                | .value] | all(. == true))
-            ' <<< "$BITMAP" >/dev/null; then
-              can_merge=true
-              if jq -e '.checks.rfc == null' <<< "$BITMAP" >/dev/null; then
-                reason="Build prerequisites and every test passed; RFC compliance was skipped (it runs only on open, non-draft pull requests)."
-              else
-                reason="Build prerequisites and every test, including RFC compliance, passed."
-              fi
-            else
-              reason="The build or at least one required test did not pass."
-            fi
-          fi
-
-          echo "can_merge=$can_merge" >> "$GITHUB_OUTPUT"
-          {
-            echo "## Merge Ready"
-            echo
-            echo "**Ready:** \`$can_merge\`"
-            echo
-            echo "$reason"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [ "$can_merge" != true ]; then
-            echo "::error::$reason"
-            exit 1
-          fi
-
-  deploy:
-    name: Deploy master
-    needs: [changes, build, tests, state]
-    if: >-
-      always() &&
-      github.ref == 'refs/heads/master' &&
-      needs.state.result == 'success' &&
-      fromJSON(needs.state.outputs.bitmap).build_succeeded == true &&
-      fromJSON(needs.state.outputs.bitmap).checks.rom_setup == true &&
-      fromJSON(needs.state.outputs.bitmap).checks.rom_cleanup == true &&
-      fromJSON(needs.state.outputs.bitmap).checks.unit == true &&
-      (fromJSON(needs.state.outputs.bitmap).checks.rfc == true ||
-       fromJSON(needs.state.outputs.bitmap).checks.rfc == null) &&
-      fromJSON(needs.state.outputs.bitmap).checks.acvp == true &&
-      fromJSON(needs.state.outputs.bitmap).checks.sast == true &&
-      fromJSON(needs.state.outputs.bitmap).checks.codeql == true &&
-      fromJSON(needs.state.outputs.bitmap).checks.network == true &&
-      fromJSON(needs.state.outputs.bitmap).checks.dast == true &&
-      fromJSON(needs.state.outputs.bitmap).checks.host == true &&
-      fromJSON(needs.state.outputs.bitmap).checks.fuzz == true
-    permissions:
-      actions: read
-      contents: write
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout tested commit
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Download tested release archive
-        uses: actions/download-artifact@v4
-        with:
-          name: lwip-release-zip
-          path: ${{ runner.temp }}/tested-release
-
-      - name: Verify tested release archive
-        run: |
-          test -f "${{ runner.temp }}/tested-release/lwip.zip"
-          unzip -Z1 "${{ runner.temp }}/tested-release/lwip.zip" > "$RUNNER_TEMP/tested-release-files.txt"
-          grep -Fx 'lwip/lwip.8xv' "$RUNNER_TEMP/tested-release-files.txt"
-          grep -Fx 'lwip/lwip.lib' "$RUNNER_TEMP/tested-release-files.txt"
-          grep -Fx 'lwip/tools/lwip-cert-converter' "$RUNNER_TEMP/tested-release-files.txt"
-          grep -Fx 'lwip/examples/pcb/src/main.c' "$RUNNER_TEMP/tested-release-files.txt"
-          grep -Fx 'lwip/examples/socket/src/main.c' "$RUNNER_TEMP/tested-release-files.txt"
-          grep -Fx 'lwip/examples/template/src/main.c' "$RUNNER_TEMP/tested-release-files.txt"
-          grep -Fx 'lwip/examples/wifi_api/src/main.c' "$RUNNER_TEMP/tested-release-files.txt"
-
-      - name: Create deterministic release archive
-        run: |
-          set -euo pipefail
-          source_date_epoch=$(git show -s --format=%ct HEAD)
-          release_root="${{ runner.temp }}/release-root"
-          mkdir -p "$release_root"
-          unzip -q "${{ runner.temp }}/tested-release/lwip.zip" -d "$release_root"
-          find "$release_root/lwip" -exec touch -d "@$source_date_epoch" {} +
-          cd "$release_root"
-          find lwip -type f -print | LC_ALL=C sort > "$RUNNER_TEMP/release-files.txt"
-          TZ=UTC zip -X "$RUNNER_TEMP/lwip.zip" -@ < "$RUNNER_TEMP/release-files.txt"
-          test -s "$RUNNER_TEMP/lwip.zip"
-
-      - name: Compare latest stable archive
-        id: compare
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          archive="${{ runner.temp }}/lwip.zip"
-          current_hash=$(sha256sum "$archive" | awk '{print $1}')
-          changed=true
-          mkdir -p "$RUNNER_TEMP/previous-release"
-          if gh release download latest-stable --repo "${{ github.repository }}" \
-            --pattern lwip.zip --dir "$RUNNER_TEMP/previous-release" 2>/dev/null; then
-            previous_hash=$(sha256sum "$RUNNER_TEMP/previous-release/lwip.zip" | awk '{print $1}')
-            if [ "$current_hash" = "$previous_hash" ]; then
-              changed=false
-            fi
-            echo "previous_hash=$previous_hash" >> "$GITHUB_OUTPUT"
-          fi
-          echo "current_hash=$current_hash" >> "$GITHUB_OUTPUT"
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
-
-      - name: Publish latest stable release
-        id: publish
-        if: steps.compare.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARCHIVE_HASH: ${{ steps.compare.outputs.current_hash }}
-        run: |
-          set -euo pipefail
-          notes="$RUNNER_TEMP/release-notes.md"
-          {
-            echo "Automated build from \`master\`."
-            echo
-            echo "- Commit: [\`${{ github.sha }}\`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})"
-            echo "- SHA-256 (lwip.zip): \`$ARCHIVE_HASH\`"
-            echo "- [Workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
-          } > "$notes"
-
-          git tag --force latest-stable "${{ github.sha }}"
-          git push --force origin refs/tags/latest-stable
-
-          # This is a rolling build, not the repository's manually promoted
-          # versioned release. Never move GitHub's "Latest release" badge.
-          if gh release view latest-stable --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit latest-stable --repo "${{ github.repository }}" \
-              --title "latest-stable" --notes-file "$notes"
-          else
-            gh release create latest-stable --repo "${{ github.repository }}" \
-              --verify-tag --title "latest-stable" \
-              --notes-file "$notes" --latest=false
-          fi
-          gh release upload latest-stable "${{ runner.temp }}/lwip.zip" \
-            --repo "${{ github.repository }}" --clobber
-
-      - name: Publish deployment summary
-        if: always()
-        run: |
-          {
-            echo "## Deployment"
-            echo
-            if [ "${{ job.status }}" != success ]; then
-              echo "Deployment failed."
-            elif [ "${{ steps.compare.outputs.changed }}" = true ]; then
-              echo "Published \`latest-stable\` at commit \`${{ github.sha }}\`."
-            else
-              echo "\`latest-stable\` is unchanged because the archive hash matched."
-            fi
           } >> "$GITHUB_STEP_SUMMARY"

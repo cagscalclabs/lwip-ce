@@ -1,0 +1,55 @@
+name: Detect build-relevant changes
+description: >
+  Decides whether the commit range of this push or pull request touches
+  anything that can change a build or test result. Every CI workflow uses the
+  same answer, so a documentation-only change skips them all consistently
+  (their jobs show as skipped, and Merge Ready reports why). A manual run
+  always counts as relevant.
+
+outputs:
+  relevant:
+    description: "'true' when build-relevant content changed."
+    value: ${{ steps.detect.outputs.relevant }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect relevant changes
+      id: detect
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      run: |
+        set -euo pipefail
+        relevant=false
+        if [ "$EVENT_NAME" = workflow_dispatch ] || [ "$EVENT_NAME" = schedule ]; then
+          relevant=true
+        else
+          changed_paths="$RUNNER_TEMP/changed-paths"
+          if [ -z "$BASE_SHA" ] || [[ "$BASE_SHA" =~ ^0+$ ]] || ! git cat-file -e "$BASE_SHA" 2>/dev/null; then
+            git diff-tree --root --no-commit-id --name-only -r -z "$HEAD_SHA" > "$changed_paths"
+          elif [ "$EVENT_NAME" = pull_request ]; then
+            git diff --name-only -z "$BASE_SHA...$HEAD_SHA" > "$changed_paths"
+          else
+            git diff --name-only -z "$BASE_SHA" "$HEAD_SHA" > "$changed_paths"
+          fi
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              src/*|tests/*|examples/*|contrib/*|wifi_bridge/*|submodules/*|upstream-lwip/*|tools/*|bin/*|makefile|ce-libify.toml|exports.txt|reduce.sh|.gitmodules|.github/actions/*|.github/scripts/*|.github/ci-versions.env|.github/rfc-review-schema.json|.github/rfc-review-prompt.md|.github/workflows/build.yml|.github/workflows/host-tests.yml|.github/workflows/deploy-tests.yml|.github/workflows/sast.yml|.github/workflows/adversarial.yml|.github/workflows/rfc-compliance.yml|.github/workflows/pipeline.yml)
+                relevant=true
+                echo "Relevant content: $path"
+                ;;
+              *)
+                echo "Ignored content: $path"
+                ;;
+            esac
+          done < "$changed_paths"
+        fi
+        echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+        if [ "$relevant" = true ]; then
+          echo "Build-relevant content changed: the suites in this workflow run." >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "**No build-relevant content changed: this workflow's suites were NOT run.** A skipped job here is not a pass." >> "$GITHUB_STEP_SUMMARY"
+        fi

@@ -467,7 +467,9 @@ static void bench_sha3(void)
 
 /* --- ML-KEM (FIPS 203) and TLS hybrid key shares ------------------------- */
 
-static uint8_t kem_ek[TLS_MLKEM768_EK_LEN], kem_dk[TLS_MLKEM768_DK_LEN];
+/* kem_dk is also the hybrid client state, which holds dk plus the 64-byte
+ * FIPS 203 seed: size it for the larger of the two. */
+static uint8_t kem_ek[TLS_MLKEM768_EK_LEN], kem_dk[TLS_HYBRID_CLIENT_STATE_LEN];
 static uint8_t kem_ct[TLS_HYBRID_SERVER_SHARE_MAX], kem_share[TLS_HYBRID_CLIENT_SHARE_MAX];
 static uint8_t kem_ss[64], kem_ss2[64];
 

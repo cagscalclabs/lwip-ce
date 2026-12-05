@@ -23,7 +23,10 @@ Implemented ACVP adapters:
 - `HMAC-SHA3-256` and `HMAC-SHA3-512` revision 1.0 and 2.0 AFT groups, through
   the generic HMAC and hash front ends (block size = SHA-3 rate)
 - `ACVP-AES-CBC` AFT and MCT, plus `ACVP-AES-GCM` and `ACVP-AES-CCM` AFT
-- PBKDF2-HMAC-SHA-256 and SP 800-56C rev. 1 KDA/HKDF-SHA-256
+- PBKDF2-HMAC-SHA-256 and SP 800-56C rev. 1 KDA/HKDF-SHA-256. KDA/HKDF is
+  registered and validated offline only: the NIST ACVP server rejects the
+  `KDA` / `HKDF` / `Sp800-56Cr1` registration ("Unable to map ... to an
+  internal algorithm id"), so `tests/acvp-live/capabilities.json` omits it
 - RSA PSS and PKCS#1 v1.5 signature verification with SHA2-256 and e=65537
 - P-256 ECDSA verification, deterministic ECDSA generation, and CDH component
 - X25519 shared-secret computation (`XECDH` SSC)
@@ -41,17 +44,13 @@ the shipping RNG; private material is zeroized after use. Hash_DRBG is not
 advertised: the production RNG intentionally has no API for injecting ACVP's
 deterministic entropy, nonce, and reseed strings.
 
-The `TLS-v1.3` / `KDF` capability is temporarily omitted from the offline and
-live registrations and the fast calculator test matrix. Its implementation
-and standalone validation remain available; PBKDF2 and KDA/HKDF stay registered.
-
 `fixtures/prompt.json` remains a small parser smoke test. The workflow uses
-`generate_vectors.py` to build a 388-vector self-test corpus (16 vectors per
+`generate_vectors.py` to build a 400-vector self-test corpus (16 vectors per
 primitive by default; pass `--samples N` to change). Formal NIST validation
 runs separately via the live ACVP workflow in `tests/acvp-live/`. It covers MCT,
 both cipher directions, valid and invalid authentication/signature cases,
 boundary lengths, and all generated-key operations. The CI orchestrator runs
-each registered primitive/mode unit concurrently. Each gets its own filtered vector
+all 16 primitive/mode units concurrently. Each gets its own filtered vector
 document, RPC handler, CEbox instance, and isolated `cemu0`. The runner maps
 each RPC connection to the algorithm selected for that worker, while the
 calculator binary independently rejects operations from other primitives.
