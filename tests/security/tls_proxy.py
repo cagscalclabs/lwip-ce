@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import socket
+import struct
+import subprocess
 import threading
 import time
 from datetime import datetime, timezone
@@ -19,7 +21,18 @@ PROBES = {
     "keyshare-length", "hrr-flip", "hrr-duplicate", "app-c2s-truncate",
     "app-s2c-drop", "app-s2c-duplicate", "app-s2c-reorder",
     "aead-baseline", "aead-bitflip", "aead-plaintext-timing",
+    # Calculator receive-path fatal-alert probes (server-to-client mutations).
+    "app-s2c-ccs", "app-s2c-content-type", "app-s2c-flip-then-valid",
+    "app-s2c-truncate", "app-s2c-oversize", "app-s2c-oversize-max", "app-s2c-zero-length",
+    "app-s2c-flip-rst", "app-s2c-flip-blackhole",
+    "app-s2c-flip-repeat", "app-s2c-flip-blackhole-repeat", "app-s2c-oversize-max-repeat",
 }
+
+# Repeat probes mutate this many consecutive sessions; the next one is clean.
+REPEAT_SESSIONS = 6
+REPEAT_PROBES = {"app-s2c-flip-repeat", "app-s2c-flip-blackhole-repeat", "app-s2c-oversize-max-repeat"}
+BLACKHOLE_PROBES = {"app-s2c-flip-blackhole", "app-s2c-flip-blackhole-repeat"}
+CALC_ADDRESS = "192.168.84.2"
 
 
 def utc() -> str:
@@ -85,7 +98,8 @@ class TLSProxy:
             client.close()
             return
         self._event(connection=number, event="connection-open", client=str(peer))
-        state = {"c2s_type23": 0, "s2c_type23": 0, "probe_forwarded_monotonic": None}
+        state = {"c2s_type23": 0, "s2c_type23": 0, "probe_forwarded_monotonic": None,
+                 "client_port": peer[1], "server_socket": server, "done": False}
         threads = [threading.Thread(target=self._forward,
                                     args=(client, server, "c2s", number, state), daemon=True),
                    threading.Thread(target=self._forward,
@@ -153,6 +167,9 @@ class TLSProxy:
                                     likely_alert=(record[0] == 21 or (record[0] == 23 and length == 19)),
                                     reaction_seconds=round(time.monotonic() - state["probe_forwarded_monotonic"], 6))
                     out, action = self._mutate(record, direction, connection, state)
+                    if action and self.probe in BLACKHOLE_PROBES:
+                        # Before forwarding, so the calculator's alert can never be acked.
+                        self._blackhole(connection, state["client_port"])
                     if action:
                         self.mutated = True
                         self._event(connection=connection, direction=direction, event="probe-applied",
@@ -173,6 +190,25 @@ class TLSProxy:
                         state["probe_forwarded_monotonic"] = time.monotonic()
                         self._event(connection=connection, direction=direction, event="probe-forwarded",
                                     byte_count=len(out), action=action)
+                        if self.probe == "app-s2c-flip-rst":
+                            # Peer resets while the calculator drains its fatal alert.
+                            try:
+                                dest.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                                dest.close()
+                                self._event(connection=connection, direction=direction,
+                                            event="proxy-rst-sent", note="SO_LINGER 0 close of client socket")
+                            except OSError as exc:
+                                self._event(connection=connection, event="proxy-rst-failed", error=str(exc))
+                            break
+                        if self.probe in BLACKHOLE_PROBES:
+                            # s_server serves sessions one at a time and the calculator's
+                            # close can no longer reach us: end the upstream session so the
+                            # next one is served. The FIN this sends the calculator does not
+                            # acknowledge its (dropped) alert.
+                            try:
+                                state["server_socket"].shutdown(socket.SHUT_RDWR)
+                            except OSError:
+                                pass
                     if action and action.startswith("truncated "):
                         try:
                             dest.shutdown(socket.SHUT_WR)
@@ -194,10 +230,19 @@ class TLSProxy:
                 state["client_app_seen"] = True
         else:
             ordinal = 0
-        if self.mutated or connection != 1 or self.probe in {"baseline", "aead-baseline"}:
+        if self.probe in REPEAT_PROBES:
+            # One mutation per session for the first REPEAT_SESSIONS sessions.
+            if state["done"] or connection > REPEAT_SESSIONS:
+                return record, None
+        elif self.mutated or connection != 1 or self.probe in {"baseline", "aead-baseline"}:
             return record, None
         if self.probe == "split-record":
             return record, None
+        if self.probe.startswith("app-s2c-") and direction == "s2c" and ctype == 23 and state.get("client_app_seen"):
+            new = self._mutate_s2c_alert_probe(record)
+            if new is not None:
+                state["done"] = True
+                return new
         if self.probe.startswith("clienthello-") and direction == "c2s" and ctype == 22:
             if self.probe == "clienthello-flip":
                 changed = bytearray(record); changed[-1] ^= 1
@@ -332,6 +377,58 @@ class TLSProxy:
             changed = bytearray(record); changed[0] = 21
             return bytes(changed), "changed first client application-data outer content type 23 to alert 21"
         return record, None
+
+    def _mutate_s2c_alert_probe(self, record: bytes):
+        """Server-to-client probes for the calculator's fatal-alert path, or None."""
+        probe = self.probe
+        if probe in {"app-s2c-flip-rst", "app-s2c-flip-blackhole", "app-s2c-flip-repeat",
+                     "app-s2c-flip-blackhole-repeat"}:
+            changed = bytearray(record); changed[-1] ^= 1
+            return bytes(changed), "flipped last tag byte of first server application response"
+        if probe == "app-s2c-ccs":
+            return (bytes.fromhex("140303000101") + record,
+                    "inserted plaintext ChangeCipherSpec record before first server application response")
+        if probe == "app-s2c-content-type":
+            changed = bytearray(record); changed[0] = 21
+            return bytes(changed), "changed first server application response outer content type 23 to alert 21"
+        if probe == "app-s2c-flip-then-valid":
+            changed = bytearray(record); changed[-1] ^= 1
+            return (bytes(changed) + record,
+                    "sent tag-flipped first server application response followed by the valid original")
+        if probe == "app-s2c-truncate":
+            return (record[:max(5, len(record) // 2)],
+                    "truncated first server application response then FIN")
+        if probe == "app-s2c-oversize":
+            length = 16384 + 256 + 1  # one byte over the TLS 1.3 TLSCiphertext limit
+            return (bytes((23, 3, 3)) + length.to_bytes(2, "big") + bytes(length),
+                    f"replaced first server application response with a {length}-byte type 23 record")
+        if probe in {"app-s2c-oversize-max", "app-s2c-oversize-max-repeat"}:
+            # Maximum 16-bit length claim (4x the TLS 1.3 limit), fully sent plus
+            # 5 extra bytes, to see whether the receiver buffers before rejecting.
+            return (bytes((23, 3, 3, 0xFF, 0xFF)) + bytes(0xFFFF + 5),
+                    "replaced first server application response with a 65535-byte type 23 record (+5 bytes)")
+        if probe == "app-s2c-zero-length":
+            return (bytes.fromhex("1703030000") + record,
+                    "inserted zero-length type 23 record before first server application response")
+        return None
+
+    def _blackhole(self, connection: int, client_port: int):
+        """Drop the calculator's TCP segments for this session so its fatal alert is never acked."""
+        rule = ["INPUT", "-i", "cemu0", "-p", "tcp", "-s", CALC_ADDRESS, "--sport", str(client_port), "-j", "DROP"]
+        try:
+            subprocess.run(["iptables", "-I", *rule], check=True, capture_output=True, timeout=5)
+            self._event(connection=connection, event="blackhole-installed", client_port=client_port,
+                        note="calculator TCP segments dropped after capture point (tcpdump still sees them)")
+        except (OSError, subprocess.SubprocessError) as exc:
+            self._event(connection=connection, event="blackhole-failed", error=str(exc))
+            return
+
+        def remove():
+            subprocess.run(["iptables", "-D", *rule], check=False, capture_output=True, timeout=5)
+            self._event(connection=connection, event="blackhole-removed", client_port=client_port)
+        timer = threading.Timer(12.0, remove)
+        timer.daemon = True
+        timer.start()
 
     def result(self) -> dict:
         with self.lock:

@@ -117,6 +117,45 @@ static void test_adversarial_probe(void)
     if (!host_call("probe-offset", offset_text, sizeof(offset_text), 5000)) strcpy(offset_text, "-1");
     if (!host_call("probe-count", count_text, sizeof(count_text), 5000)) strcpy(count_text, "1000000");
     if (strncmp(probe, "aead-", 5)) strcpy(cipher, "gcm");
+    if (strstr(probe, "-repeat"))
+    {
+        /* Rapid repeated receive-path fatal errors: the proxy corrupts the
+         * first server response of sessions 1..6; session 7 is untouched and
+         * must still work (no leaked pcb/heap or stuck state). */
+        unsigned accepted = 0, connected = 0;
+        bool clean_ok = false;
+        if (!host_call("psk-server gcm x25519 rev good good 7", NULL, 0, 15000))
+        {
+            check("adversarial OpenSSL peer started", false);
+            return;
+        }
+        for (uint8_t session = 0; session < 7; session++)
+        {
+            sock = psk_socket(NULL);
+            echo = false;
+            if (sock)
+            {
+                connected++;
+                write_all(sock, (const uint8_t *)"probe\n", 6);
+                echo = read_exact(sock, reply, 6, 3000) == 6 && !memcmp(reply, "eborp\n", 6);
+                note("  repeat session=%u echo=%u status=%u error=%u", session + 1u, echo,
+                     lwip_socket_status(sock), lwip_socket_last_error(sock));
+                close_socket(sock);
+            }
+            else
+                note("  repeat session=%u handshake failed", session + 1u);
+            if (session < 6 && echo) accepted++;
+            if (session == 6) clean_ok = echo;
+        }
+        snprintf(line, sizeof(line), "probe %s rejected 6 corrupted sessions (accepted %u, connected %u)",
+                 probe, accepted, connected);
+        check(line, accepted == 0);
+        check("repeat clean session after 6 fatal errors echoes", clean_ok);
+        check("proxy recorded selected trial",
+              host_call("probe-result", result, sizeof(result), 5000) &&
+              strstr(result, probe) && strstr(result, "applied=1") != NULL);
+        return;
+    }
     snprintf(command, sizeof(command), "psk-server %s %s rev", cipher, group);
     if (!host_call(command, NULL, 0, 15000))
     {

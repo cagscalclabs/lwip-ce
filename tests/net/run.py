@@ -1072,6 +1072,10 @@ class Control:
                          PSK_IDENTITY if ident == "good" else "someone-else")
         args += {"rev": ["-rev"], "www": ["-WWW"], "www4k": ["-WWW", "-max_send_frag", "4096"], "plain": [],
                  "alpn": ["-rev", "-alpn", "lwip/1,http/1.1"]}[mode]
+        if self.adversarial_probe and os.environ.get("TLS_ADVERSARY_KEYLOG"):
+            # Test-only ground truth: lets the capture's encrypted alerts be
+            # decrypted offline to check their keys, sequence numbers and codes.
+            args += ["-keylogfile", str(ARTIFACTS / "keylog.txt")]
         self.peer = OpenSSL(args, self.tmp, "ACCEPT")
         if not self.peer.ready.wait(10):
             return f"ERR s_server did not start: {self.peer.output[-80:]}"
