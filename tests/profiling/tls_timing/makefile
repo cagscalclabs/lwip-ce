@@ -18,6 +18,11 @@ COMPRESSED = NO
 # os_GetKey() after the first primitive (BYTES) and CI sees only that one
 # result. Omit this define for interactive/manual runs on real hardware.
 CFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN -DTLS_HYBRID_GROUP_API
+# CYC_ONLY=1 builds only the CPU-cycle rows (quick local check; not for
+# captures that go to statistics/timing).
+ifeq ($(CYC_ONLY),1)
+CFLAGS += -DTLS_TIMING_CYC_ONLY
+endif
 # MLDSA=1 adds the opt-in MLDSA44-SG row (many hours; see README.md).
 ifeq ($(MLDSA),1)
 CFLAGS += -DTLS_TIMING_MLDSA

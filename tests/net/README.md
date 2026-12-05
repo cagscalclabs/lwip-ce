@@ -116,11 +116,27 @@ OpenSSL 3.5+ and `convbin` to package the post-quantum calculator settings.
 Ordinary NETTEST runs do not load or start a traffic proxy. The separate
 `--adversarial-smoke` mode runs a fixed set of isolated TLS mutations: a
 ClientHello bit flip; client-to-server and server-to-client application-record
-bit flips; and AES-GCM/AES-CCM controls plus ciphertext flips at byte offsets 0,
-7, and 22 (two repetitions per case). It gates on the expected TLS behavior
-and recorded mutation. The small AEAD sample is functional CI coverage, not a
-timing-significance analysis. CI runs this mode after the regular network
-suites.
+bit flips; AES-GCM/AES-CCM controls plus payload flips at byte offsets 0 (the
+encrypted text), 7 (first tag byte) and 22 (last tag byte), eight interleaved
+repetitions each; and one 50,000-record chosen-plaintext session (GCM). It
+gates on the expected TLS behavior and recorded mutation. CI runs this mode
+after the regular network suites; `--adversarial-filter REGEX` runs only the
+matching cases (local debugging; the summary then reports the campaign
+incomplete).
+
+Each bit-flip trial is classified from the proxy log by how the calculator
+ended it: `alert+rst`, `alert+fin`, `rst`, `fin`, `alert`, `timeout`, or
+`data-after-mutation` (investigate: possible acceptance). TLS 1.3 alerts are
+encrypted, so an alert is inferred from a 19-byte type-23 record. Every trial
+is counted, and timing is compared only between trials that ended the same
+way. The expected ending is `alert+rst`: the calculator sends its
+`bad_record_mac` alert, then resets once the alert is acknowledged.
+
+These are network/emulator timings, 1 ms resolution with a standard deviation
+of tens of ms, against tag-compare differences of a few microseconds. They
+screen for gross differences and for rejection behavior, not compare-level
+leaks; the cycle-level check of the tag comparison, with a positive control,
+is `tests/profiling/tls_timing` (`-CYC` rows).
 
 For the full authorized local wire-manipulation campaign,
 `tests/security/tls_proxy.py` provides a one-shot TLS-record-aware TCP proxy

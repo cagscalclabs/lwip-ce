@@ -54,7 +54,48 @@ Current primitives, in run order (the name is the capture label):
   so its 136 signatures take many hours. Build it with
   `make -C tests/profiling/tls_timing clean` followed by
   `make -C tests/profiling/tls_timing MLDSA=1`.
-  Default builds produce 18 rows.
+  Default builds produce 26 rows (18 plus the 8 `-CYC` rows).
+
+### CPU-cycle rows (`-CYC`)
+
+The rows above use `clock()`, which ticks at 32768 Hz: about 1465 CPU cycles
+at 48 MHz, too coarse to see a tag-compare leak of a few hundred cycles. The
+`-CYC` rows, appended last, run the same classes and grading but count CPU
+cycles on hardware timer 3 (timer 1 is `clock()`/`sys_now`, timer 2 belongs
+to usbdrvce once the network is up), with interrupts disabled around each
+call. The timer is started and stopped around the measured call and read only
+while stopped. On CEmu/CEbox the remaining noise is about 10 to 60 cycles MAD,
+from emulated memory contention.
+
+- `BYTES16-CYC`: `tls_bytes_compare` on 16 bytes, the tag comparison.
+- `LEAKCTL-CYC`: **positive control.** A deliberately leaky early-exit
+  compare built into this test program only, never into the library. It must
+  FAIL: if the harness cannot flag it, passes on the other rows prove nothing.
+  `check_timing_stats.py` fails the gate if any profile does not flag it, and
+  leaves it out of the pass-rate totals.
+- `GCMTAG-CYC` / `CCMTAG-CYC`: `tls_aes_verify` on a 7-byte TLS 1.3 record
+  (`"eborp\n"` + inner type) with an invalid tag.
+- `AESGCM-E-CYC`, `AESGCM-DV-CYC`, `AESCCM-E-CYC`, `AESCCM-D-CYC`: the
+  existing AEAD rows (plaintext classes) in cycles.
+
+For the compare and tag rows every class is an **invalid** tag (a rejected
+record's validity is public: the peer sees the alert), and only the first
+mismatch moves: byte 0 (`best`, the baseline), byte 15 (`worst`), a random
+byte (`random`), all 16 bytes (`edge`). An early-exit compare differs between
+byte 0 and byte 15; `edge` matches `best` because both fail at byte 0.
+
+First CEbox run (median cycles; best / worst / random / edge):
+
+| Row | best | worst | random | edge | Result |
+|---|---|---|---|---|---|
+| `LEAKCTL-CYC` | 956 | 4423 | 3045 | 956 | flagged (100% / 94% over) |
+| `BYTES16-CYC` | 2917 | 2938 | 2943 | 2943 | pass (accept ±160) |
+| `GCMTAG-CYC` | 270852 | 270864 | 270839 | 270820 | pass (accept ±534) |
+| `CCMTAG-CYC` | 171634 | 171714 | 171554 | 171651 | pass (accept ±552) |
+
+`make CYC_ONLY=1` builds only the `-CYC` rows, for a quick local check. Its
+captures do not match a known row layout, so do not commit them to
+`statistics/timing/`.
 
 The post-quantum rows are appended after `P384-SG`, `MLKEM512-D` after
 `SHA3-256`, and `MLDSA44-SG` last, so reports captured before they existed

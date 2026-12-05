@@ -8,7 +8,9 @@ Exit codes:
      Warnings are printed for primitives where max c=6 over% > 50% or any
      profile's c=4 (rigorous) differential_pass is False, but these do not
      fail the workflow.
-  1  One or more primitives exceed the 75% c=6 over-percent limit.
+  1  One or more primitives exceed the 75% c=6 over-percent limit, or a
+     positive control (a deliberately leaky row) was NOT flagged in every
+     profile that measured it.
   2  No *_ctstats.json files found, or a file cannot be parsed.
 """
 
@@ -23,6 +25,11 @@ FAIL_THRESHOLD = 75.0   # c=6 over% at which a primitive fails the gate
 WARN_THRESHOLD = 50.0   # c=6 over% at which a warning icon is shown
 
 CLASSES = ("best", "worst", "random", "edge")
+
+# Deliberately leaky rows. Each must reach the fail threshold in every
+# profile; if one does not, the harness could not have seen a real leak and
+# the other rows' passes say nothing.
+POSITIVE_CONTROLS = frozenset({"LEAKCTL-CYC"})
 
 # Bar chart dimensions (characters)
 BAR_WIDTH = 40
@@ -93,6 +100,8 @@ def main() -> int:
         name: {cls: [] for cls in CLASSES} for name in primitive_names
     }
     c4_any_fail: dict[str, bool] = {name: False for name in primitive_names}
+    # Per profile: did this row reach the c=6 fail threshold in any class?
+    c6_detected: dict[str, list[bool]] = {name: [] for name in primitive_names}
 
     for profile in profiles:
         for prim_row in profile["data"]["primitives"]:
@@ -108,6 +117,9 @@ def main() -> int:
                 )
             if not prim_row["rigorous"]["differential_pass"]:
                 c4_any_fail[name] = True
+            c6_detected[name].append(max(
+                prim_row["classes"][cls]["over_percent"] for cls in CLASSES
+            ) >= FAIL_THRESHOLD)
 
     # Evaluate each primitive
     failing: list[str] = []
@@ -126,7 +138,13 @@ def main() -> int:
             v for cls_vals in c4_by_class[name].values() for v in cls_vals
         )
 
-        if max_c6 >= FAIL_THRESHOLD:
+        if name in POSITIVE_CONTROLS:
+            if all(c6_detected[name]):
+                status = "✅ control detected"
+            else:
+                status = "❌ FAIL (control NOT detected: harness insensitive)"
+                failing.append(name)
+        elif max_c6 >= FAIL_THRESHOLD:
             status = "❌ FAIL"
             failing.append(name)
         elif max_c6 > WARN_THRESHOLD:
@@ -157,7 +175,9 @@ def main() -> int:
         }
         max_avg = max(class_avgs.values())
         flag = ""
-        if name in failing:
+        if name in POSITIVE_CONTROLS:
+            flag = " (positive control)" + (" ❌" if name in failing else "")
+        elif name in failing:
             flag = " ❌"
         elif name in warning_over50 or name in warning_c4:
             flag = " ⚠️"
@@ -174,6 +194,7 @@ def main() -> int:
     n_fail = len(failing)
     n_warn = len(warning_over50) + len(warning_c4)
     n_pass = total - n_fail - len(warning_over50) - len(warning_c4)
+    # A detected control is shown with its own status; count it with the passes.
 
     print("=" * 72)
     print(f"Result: {total} primitives — {n_pass} pass, {n_warn} warn, {n_fail} fail")
@@ -182,7 +203,7 @@ def main() -> int:
     if warning_over50:
         print(f"  c=6 >50% warnings:       {', '.join(warning_over50)}")
     if failing:
-        print(f"  FAILING (c=6 ≥75%):      {', '.join(failing)}")
+        print(f"  FAILING:                 {', '.join(failing)}")
     print("=" * 72)
 
     return 1 if failing else 0

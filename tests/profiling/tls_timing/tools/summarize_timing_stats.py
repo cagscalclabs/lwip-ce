@@ -41,6 +41,33 @@ LEGACY_COUNT = 14
 PQ768_COUNT = 17
 # Reports from before MLDSA44-SG was appended carry the first 18 entries.
 PQ512_COUNT = 18
+
+# CPU-cycle rows, appended after the base rows (and after MLDSA44-SG in
+# MLDSA=1 builds). LEAKCTL-CYC is a deliberately leaky positive control: it
+# must FAIL the differential test, or the harness lacks the sensitivity to
+# make the other rows' passes meaningful.
+CYCLE_PRIMITIVES = (
+    "BYTES16-CYC",
+    "LEAKCTL-CYC",
+    "GCMTAG-CYC",
+    "CCMTAG-CYC",
+    "AESGCM-E-CYC",
+    "AESGCM-DV-CYC",
+    "AESCCM-E-CYC",
+    "AESCCM-D-CYC",
+)
+POSITIVE_CONTROLS = frozenset({"LEAKCTL-CYC"})
+ALL_PRIMITIVES = PRIMITIVES + CYCLE_PRIMITIVES
+_BASE = PRIMITIVES[:PQ512_COUNT]
+# Every row layout a capture may have, in run order.
+LAYOUTS = (
+    PRIMITIVES[:LEGACY_COUNT],
+    PRIMITIVES[:PQ768_COUNT],
+    _BASE,
+    PRIMITIVES,
+    _BASE + CYCLE_PRIMITIVES,
+    PRIMITIVES + CYCLE_PRIMITIVES,
+)
 CLASSES = {"best", "worst", "random", "edge"}
 CONFIGURATION = {"c": 6, "c_rig": 4, "sigma_scale": 14826}
 
@@ -118,13 +145,16 @@ def validate_profile(path: Path, stored: Any) -> dict[str, Any]:
     if stored.get("configuration") != CONFIGURATION:
         raise ValueError(f"{path}: unsupported timing configuration")
     rows = stored.get("primitives")
-    if not isinstance(rows, list) or len(rows) not in (LEGACY_COUNT, PQ768_COUNT, PQ512_COUNT, len(PRIMITIVES)):
-        raise ValueError(
-            f"{path}: expected {LEGACY_COUNT}, {PQ768_COUNT}, {PQ512_COUNT} or {len(PRIMITIVES)} primitives"
-        )
+    names = tuple(row.get("name") if isinstance(row, dict) else None
+                  for row in rows) if isinstance(rows, list) else ()
+    layout = next((candidate for candidate in LAYOUTS if candidate == names), None)
+    if layout is None:
+        lengths = ", ".join(str(len(candidate)) for candidate in LAYOUTS)
+        raise ValueError(f"{path}: primitive order or name is invalid "
+                         f"(expected one of the known layouts: {lengths} rows)")
 
     primitives: list[dict[str, Any]] = []
-    for expected_name, row in zip(PRIMITIVES, rows):
+    for expected_name, row in zip(layout, rows):
         label = f"{path}:{expected_name}"
         if not isinstance(row, dict) or row.get("name") != expected_name:
             raise ValueError(f"{label}: primitive order or name is invalid")
@@ -182,9 +212,13 @@ def load_profiles(stats_dir: Path) -> list[dict[str, Any]]:
 
 
 def summarize_scope(name: str, profiles: list[dict[str, Any]]) -> dict[str, Any]:
-    evaluations = sum(len(row["primitives"]) for row in profiles)
-    standard_passes = sum(row["summary"]["standard_passes"] for row in profiles)
-    rigorous_passes = sum(row["summary"]["rigorous_passes"] for row in profiles)
+    # Positive controls fail by design; they are reported per primitive, not
+    # counted against the pass rate.
+    rows = [row for profile in profiles for row in profile["primitives"]
+            if row["name"] not in POSITIVE_CONTROLS]
+    evaluations = len(rows)
+    standard_passes = sum(row["robust"]["differential_pass"] for row in rows)
+    rigorous_passes = sum(row["rigorous"]["differential_pass"] for row in rows)
     return {
         "scope": name,
         "profiles": len(profiles),
@@ -199,13 +233,13 @@ def summarize_scope(name: str, profiles: list[dict[str, Any]]) -> dict[str, Any]
 
 
 def summarize_primitive(name: str, profiles: list[dict[str, Any]]) -> dict[str, Any]:
-    index = PRIMITIVES.index(name)
-    rows = [profile["primitives"][index] for profile in profiles
-            if index < len(profile["primitives"])]
+    rows = [row for profile in profiles for row in profile["primitives"]
+            if row["name"] == name]
     standard_passes = sum(row["robust"]["differential_pass"] for row in rows)
     rigorous_passes = sum(row["rigorous"]["differential_pass"] for row in rows)
     return {
         "primitive": name,
+        "positive_control": name in POSITIVE_CONTROLS,
         "profiles": len(rows),
         "standard_passes": standard_passes,
         "standard_failures": len(rows) - standard_passes,
@@ -224,8 +258,8 @@ def summarize_primitive(name: str, profiles: list[dict[str, Any]]) -> dict[str, 
 
 def measured(profiles: list[dict[str, Any]]) -> list[str]:
     """Primitives present in at least one of the profiles, in run order."""
-    count = max(len(profile["primitives"]) for profile in profiles)
-    return list(PRIMITIVES[:count])
+    present = {row["name"] for profile in profiles for row in profile["primitives"]}
+    return [name for name in ALL_PRIMITIVES if name in present]
 
 
 def build_report(profiles: list[dict[str, Any]]) -> dict[str, Any]:
@@ -266,6 +300,11 @@ def ratio(passes: int, failures: int) -> str:
 
 
 def timing_result(primitive: dict[str, Any]) -> str:
+    if primitive.get("positive_control"):
+        # Must be flagged in every profile that measured it.
+        if primitive["standard_passes"] == 0:
+            return "✅ Control detected"
+        return "❌ Control not detected"
     if primitive["standard_failures"]:
         return "❌ Fail"
     if (primitive["worst_standard_over_percent"] > 50.0
@@ -362,6 +401,7 @@ def write_markdown(path: Path, report: dict[str, Any]) -> None:
 def write_csv(path: Path, report: dict[str, Any]) -> None:
     fields = [
         "primitive",
+        "positive_control",
         "profiles",
         "standard_passes",
         "standard_failures",

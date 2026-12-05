@@ -107,6 +107,11 @@ class TLSProxy:
             while True:
                 chunk = source.recv(65536)
                 if not chunk:
+                    forwarded = state.get("probe_forwarded_monotonic")
+                    if direction == "c2s" and forwarded is not None:
+                        # Orderly close (FIN) from the calculator after the mutation.
+                        self._event(connection=connection, direction=direction, event="client-fin",
+                                    reaction_seconds=round(time.monotonic() - forwarded, 6))
                     if pending and self.probe == "clienthello-truncate" and direction == "c2s" and not self.mutated:
                         self.mutated = True
                         self._event(connection=connection, direction=direction, event="truncated-stream",
@@ -138,6 +143,15 @@ class TLSProxy:
                         break
                     record = bytes(pending[:total])
                     del pending[:total]
+                    if direction == "c2s" and state.get("probe_forwarded_monotonic") is not None:
+                        # Classify what the calculator sent after the mutation. TLS 1.3
+                        # encrypts post-handshake alerts: outer type 23 with a 19-byte
+                        # payload (2 alert bytes + inner type + 16-byte tag).
+                        self._event(connection=connection, direction=direction,
+                                    event="client-record-after-mutation",
+                                    tls_content_type=record[0], payload_length=length,
+                                    likely_alert=(record[0] == 21 or (record[0] == 23 and length == 19)),
+                                    reaction_seconds=round(time.monotonic() - state["probe_forwarded_monotonic"], 6))
                     out, action = self._mutate(record, direction, connection, state)
                     if action:
                         self.mutated = True

@@ -242,7 +242,7 @@ def main() -> int:
                              "wire_client_batch_ms": duration_ms,
                              "wire_round_trip_ms": round_trip_ms})
     # Remove slow environmental drift by comparing the two classes inside
-    # each consecutive block of 100 randomized batches.
+    # each consecutive block of block_size randomized batches.
     for offset in range(0, batch_count, block_size):
         a = [observations[i]["wire_client_batch_ms"] for i in range(offset, offset + block_size)
              if observations[i]["class"] == "A"]
@@ -277,7 +277,11 @@ def main() -> int:
             "blocks": len(blocked), "class_order": "randomized within consecutive equal-sized blocks",
             "measure": "time from first to last outbound client TLS application record in each 100-record batch",
             "mean_B_minus_A_ms_per_100_record_batch": difference,
-            "percent_B_minus_A_vs_A": (statistics.mean(class_times[1]) - statistics.mean(class_times[0])) * 100 / statistics.mean(class_times[0]),
+            # Blocked: the tested statistic. Unblocked: raw class means, which
+            # slow runner drift can move without any plaintext effect.
+            "percent_blocked_B_minus_A_vs_A": difference * 100 / statistics.mean(class_times[0]),
+            "unblocked_B_minus_A_ms": statistics.mean(class_times[1]) - statistics.mean(class_times[0]),
+            "percent_unblocked_B_minus_A_vs_A": (statistics.mean(class_times[1]) - statistics.mean(class_times[0])) * 100 / statistics.mean(class_times[0]),
             "class_A_batch": stats(class_times[0]), "class_B_batch": stats(class_times[1]),
             "standard_error_ms": se, "z_approx": z,
             "two_sided_normal_p_approx": math.erfc(abs(z) / math.sqrt(2)),

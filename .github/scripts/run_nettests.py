@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import re
 import os
 import subprocess
 import sys
@@ -272,6 +273,13 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
                               "offset": offset, "repeat": repeat})
     cases.append({"probe": "aead-plaintext-timing", "cipher": "gcm",
                   "offset": None, "repeat": 1, "records": AEAD_CPA_RECORDS})
+    if args.adversarial_filter:
+        # Local debugging only: the summary marks a filtered campaign incomplete.
+        pattern = re.compile(args.adversarial_filter)
+        cases = [case for case in cases if pattern.search(
+            f"{case['probe']}-{case['cipher']}"
+            + (f"-offset-{case['offset']}" if case["offset"] is not None else "")
+            + f"-r{case['repeat']:02d}")]
     root = args.artifacts_dir / "adversarial-smoke"
     root.mkdir(parents=True, exist_ok=True)
     build = command(["make", "-C", str(args.tests_dir), "tls"], check=False, capture=True)
@@ -419,6 +427,8 @@ def main() -> int:
     parser.add_argument("--require-pq", action="store_true",
                         help="fail (instead of skip) the hybrid ML-KEM checks when the "
                              "host openssl lacks X25519MLKEM768/SecP256r1MLKEM768")
+    parser.add_argument("--adversarial-filter", metavar="REGEX",
+                        help="with --adversarial-smoke, run only cases whose id matches (local debugging)")
     parser.add_argument("--adversarial-smoke", action="store_true",
                         help="run only a fixed NETTLS handshake and record-mutation smoke set")
     args = parser.parse_args()

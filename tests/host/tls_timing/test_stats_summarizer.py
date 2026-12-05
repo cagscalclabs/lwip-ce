@@ -25,10 +25,12 @@ COUNT = len(SUMMARIZER.PRIMITIVES)
 
 
 def fixture(model: str = "TI-84 Plus CE / M", failure: str = "BYTES",
-            count: int = COUNT) -> dict:
+            count: int = COUNT, names: tuple[str, ...] | None = None,
+            failures: frozenset[str] = frozenset()) -> dict:
     primitives = []
-    for index, name in enumerate(SUMMARIZER.PRIMITIVES[:count]):
-        standard_pass = name != failure
+    names = SUMMARIZER.PRIMITIVES[:count] if names is None else names
+    for index, name in enumerate(names):
+        standard_pass = name != failure and name not in failures
         classes = {
             class_name: {
                 "mean": 1001 + index,
@@ -73,11 +75,11 @@ def fixture(model: str = "TI-84 Plus CE / M", failure: str = "BYTES",
         "profiler": "lwIP-CE tests/profiling/tls_timing",
         "configuration": dict(SUMMARIZER.CONFIGURATION),
         "summary": {
-            "primitives": count,
+            "primitives": len(primitives),
             "samples_per_class": 32,
-            "standard_passes": count - 1,
-            "standard_failures": 1,
-            "rigorous_passes": count,
+            "standard_passes": sum(r["robust"]["differential_pass"] for r in primitives),
+            "standard_failures": sum(not r["robust"]["differential_pass"] for r in primitives),
+            "rigorous_passes": len(primitives),
             "rigorous_failures": 0,
         },
         "primitives": primitives,
@@ -102,6 +104,36 @@ class TimingStatisticsTests(unittest.TestCase):
         self.assertEqual(rows["BYTES"]["profiles"], 2)
         self.assertEqual(rows["MLKEM768-D"]["profiles"], 1)
         self.assertEqual(rows["MLKEM768-D"]["standard_failures"], 1)
+
+    def test_cycle_rows_and_positive_control(self) -> None:
+        base = SUMMARIZER.PRIMITIVES[:SUMMARIZER.PQ512_COUNT]
+        layouts = (base + SUMMARIZER.CYCLE_PRIMITIVES,
+                   SUMMARIZER.PRIMITIVES + SUMMARIZER.CYCLE_PRIMITIVES)
+        for names in layouts:
+            for control_flagged, expected in ((True, "✅ Control detected"),
+                                              (False, "❌ Control not detected")):
+                with self.subTest(rows=len(names), control_flagged=control_flagged):
+                    with tempfile.TemporaryDirectory() as temporary:
+                        stats_dir = Path(temporary)
+                        failures = frozenset({"LEAKCTL-CYC"}) if control_flagged else frozenset()
+                        (stats_dir / "cyc_ctstats.json").write_text(json.dumps(
+                            fixture(failure="", names=names, failures=failures)), encoding="utf-8")
+                        report = SUMMARIZER.build_report(SUMMARIZER.load_profiles(stats_dir))
+                        rows = {row["primitive"]: row for row in report["primitives"]}
+                        self.assertEqual(SUMMARIZER.timing_result(rows["LEAKCTL-CYC"]), expected)
+                        self.assertEqual(SUMMARIZER.timing_result(rows["GCMTAG-CYC"]), "✅ Pass")
+                        # A flagged control does not count against the pass rate.
+                        self.assertEqual(report["scopes"][0]["standard_failures"], 0)
+
+    def test_rejects_cycle_rows_out_of_order(self) -> None:
+        names = (SUMMARIZER.PRIMITIVES[:SUMMARIZER.PQ512_COUNT]
+                 + tuple(reversed(SUMMARIZER.CYCLE_PRIMITIVES)))
+        with tempfile.TemporaryDirectory() as temporary:
+            stats_dir = Path(temporary)
+            (stats_dir / "bad_ctstats.json").write_text(
+                json.dumps(fixture(failure="", names=names)), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                SUMMARIZER.load_profiles(stats_dir)
 
     def test_rejects_other_primitive_counts(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
