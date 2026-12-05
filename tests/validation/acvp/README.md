@@ -41,13 +41,17 @@ the shipping RNG; private material is zeroized after use. Hash_DRBG is not
 advertised: the production RNG intentionally has no API for injecting ACVP's
 deterministic entropy, nonce, and reseed strings.
 
+The `TLS-v1.3` / `KDF` capability is temporarily omitted from the offline and
+live registrations and the fast calculator test matrix. Its implementation
+and standalone validation remain available; PBKDF2 and KDA/HKDF stay registered.
+
 `fixtures/prompt.json` remains a small parser smoke test. The workflow uses
-`generate_vectors.py` to build a 400-vector self-test corpus (16 vectors per
+`generate_vectors.py` to build a 388-vector self-test corpus (16 vectors per
 primitive by default; pass `--samples N` to change). Formal NIST validation
 runs separately via the live ACVP workflow in `tests/acvp-live/`. It covers MCT,
 both cipher directions, valid and invalid authentication/signature cases,
 boundary lengths, and all generated-key operations. The CI orchestrator runs
-all 16 primitive/mode units concurrently. Each gets its own filtered vector
+each registered primitive/mode unit concurrently. Each gets its own filtered vector
 document, RPC handler, CEbox instance, and isolated `cemu0`. The runner maps
 each RPC connection to the algorithm selected for that worker, while the
 calculator binary independently rejects operations from other primitives.

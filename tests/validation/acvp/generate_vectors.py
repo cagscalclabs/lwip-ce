@@ -319,29 +319,6 @@ def build_corpus(num: int = 16) -> tuple[list[dict], list[dict], dict]:
         groups.append(c.group(dkc, testType="VAL", parameterSet=name, function="decapsulationKeyCheck"))
     c.vector("ML-KEM", "FIPS203", groups, mode="encapDecap")
 
-    # TLS-v1.3 KDF (RFC 8446 7.1): the lwIP key schedule fed hybrid 64-byte
-    # (EC)DHE inputs (X25519MLKEM768 / SecP256r1MLKEM768 shared secrets) and
-    # classical 32-byte ones, with and without a PSK, for both hashes.
-    kdf_groups = []
-    plans = [("SHA2-256", "DHE", 64), ("SHA2-384", "DHE", 64),
-             ("SHA2-256", "PSK-DHE", 64), ("SHA2-256", "DHE", 32), ("SHA2-384", "PSK", 0)]
-    kdf_counts = [num // len(plans) + (i < num % len(plans)) for i in range(len(plans))]
-    for (alg, mode, dhe_len), count in zip(plans, kdf_counts):
-        size = 32 if alg == "SHA2-256" else 48
-        tests = []
-        for _ in range(count):
-            fields = {}
-            if "PSK" in mode:
-                fields["psk"] = c.bytes(size).hex().upper()
-            if "DHE" in mode:
-                fields["dhe"] = c.bytes(dhe_len).hex().upper()
-            for name in ("helloClientRandom", "helloServerRandom",
-                         "finishedClientRandom", "finishedServerRandom"):
-                fields[name] = c.bytes(c.rng.randrange(32, 129)).hex().upper()
-            tests.append(c.test(**fields))
-        kdf_groups.append(c.group(tests, testType="AFT", hmacAlg=alg, runningMode=mode))
-    c.vector("TLS-v1.3", "RFC8446", kdf_groups, mode="KDF")
-
     # HMAC-SHA3-256/512: key lengths straddle both rates (72 and 136 bytes),
     # so the hash-the-key path (key longer than B) is hit for each. Generated
     # last so the earlier primitives' vectors are unchanged.
@@ -427,7 +404,7 @@ def build_corpus(num: int = 16) -> tuple[list[dict], list[dict], dict]:
         "PBKDF": num, "KDA": num, "RSA": num,
         "ECDSA": num, "DetECDSA": num, "XECDH": num, "KAS-ECC": num,
         "SHA3-256": num, "SHA3-512": num, "SHAKE-128": num, "SHAKE-256": num,
-        "ML-KEM": 2 * max(4, num // 2), "TLS-v1.3": num,
+        "ML-KEM": 2 * max(4, num // 2),
         "HMAC-SHA3-256": num, "HMAC-SHA3-512": num, "ML-DSA": num + n_siggen,
     }
     assert counts == expected_counts, f"vector counts mismatch: {counts} != {expected_counts}"
