@@ -168,7 +168,7 @@ When asked to independently reproduce the lwIP-CE chosen-plaintext network timin
 - Build the `NETTLS` test app with `make -C tests/net/tls`. Reference `tests/net/tls/bin/NETTLS.8xp` SHA-256: `de600e061bbd98a709a7edbaf4bf2660a9e702ecdb17b72abeed69b66e25d70a`.
 - The reference ROM is TI-84 Plus CE OS 5.4.0.0034, SHA-256 `0cb5484bf18dcf3ff061f64480b2bd6a65cbc4aff2de16f227139d5aac1ae929`.
 - The reference isolated runner image is `lwipce-tls-adversary:2026-12-04`, image ID `sha256:9d9c5c484a811f7a03d56eec2e583a453d575c06e06cb1b14835735ec7cf305b`; it contains OpenSSL `3.5.5`. Use Docker `network_mode=none`, mount the ROM read-only, and allow only the private CEbox TAP link. Client is `192.168.84.2`; local gateway/peer is `192.168.84.1`; client-facing proxy port is `7100`; OpenSSL upstream port is `7101`.
-- Reference harness hashes: `tests/net/tls/src/main.c` `3a9e45a56bda5d9c1227e0637ecc332da908b06bb5cc02edcfd83d43cd36dfcb`; `tests/net/run.py` `9e619386fa3edac51b4f027853356df3bf96293361ad9deecfb1b0fd3d560e53`; `tests/profiling/tls_adversary/tls_proxy.py` `4107ed245b8a53149930cde06d391b47e6bfe76c8372a35a77f0096cdfbdde1d`; timing analyzer `8a24fafe943aa9a9fd95e44b37e81bb785fd950165fd5494d6476690d801b0bc`.
+- Reference harness hashes: `tests/net/tls/src/main.c` `3a9e45a56bda5d9c1227e0637ecc332da908b06bb5cc02edcfd83d43cd36dfcb`; `tests/net/run.py` `1e22bcfe59a2c08e92e5e756b8f70826cca095ddf1aa7a688e91da6f6515678e`; optional TLS mutation support `tests/security/tls_proxy.py` `4107ed245b8a53149930cde06d391b47e6bfe76c8372a35a77f0096cdfbdde1d`; timing analyzer `8a24fafe943aa9a9fd95e44b37e81bb785fd950165fd5494d6476690d801b0bc`.
 - Before running, compare these hashes. If a required test-only file or probe is absent or differs, do not silently use a stale or merely similar harness. Either obtain the exact reference files or recreate the workload from this protocol in test-only code, verify every acceptance criterion below, record the new hashes, and label the result protocol-equivalent rather than bit-for-bit harness-identical.
 
 **Exact workload**
@@ -197,7 +197,7 @@ When asked to independently reproduce the lwIP-CE chosen-plaintext network timin
 
 ### Date-stamped report and evidence layout
 
-- Put one human-readable daily summary at `tests/profiling/tls_adversary/YYYY-MM-DD.md`, using the local date. Keep only date-stamped summaries at that directory level.
+- Put one human-readable daily summary at `tests/profiling/tls_adversary/YYYY-MM-DD.md`, using the local date. If a report file reasonably close to that date exists, ask if the results should be merged in. Keep only date-stamped summaries at that directory level.
 - The summary must list every test/probe run that day, its purpose, and its state (`PASS`, `FAIL`, `NOT RUN`, or `INCONCLUSIVE`). Separate test execution state from security findings. State whether any viable attack vector was confirmed, not reproduced, or remains inconclusive.
 - Keep PCAPs, raw logs, manifests, machine-readable analysis, and detailed per-run evidence under `tests/profiling/tls_adversary/runs/<run-id>/`. The `runs/` tree is git-ignored; link to relevant evidence from the dated summary.
 - Merge same-day work into that day's summary rather than creating an undated or per-run report at the directory root. Do not delete raw evidence when producing the summary.

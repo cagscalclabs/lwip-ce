@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Build and run every network suite concurrently in isolated namespaces.
+"""Run isolated NETTEST suites or a separate TLS adversarial smoke campaign.
 
 ``tests/net/run.py`` remains the per-suite engine.  Each invocation gets its
 own Linux network namespace and ``cemu0`` TAP bridged to CEbox, so the fixed addresses,
 ports, packet capture, host-control protocol, and grading code remain intact.
 
-The primary output uses the same nested schema as ``run_acvp_tests.py``::
+The default run builds and runs every network suite concurrently. The opt-in
+``--adversarial-smoke --suite tls`` mode runs only a fixed TLS mutation subset.
+Both modes use the nested schema as ``run_acvp_tests.py``::
 
     [{"module": "net", "status": "pass", "units": [
         {"unit": "sockets", "status": "pass", "tests": [...]}
@@ -244,6 +246,84 @@ def run_suite(args: argparse.Namespace, suite: str, ns: NetworkNamespace) -> tup
     return nested_unit(suite, returncode, rows), rows, metrics_doc, probes
 
 
+def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tuple[dict, list[dict], dict, list[dict]]:
+    """Run a small, fixed TLS mutation set as its own opt-in CI campaign."""
+    probes_to_run = ("clienthello-flip", "app-c2s-flip", "app-s2c-flip")
+    root = args.artifacts_dir / "adversarial-smoke"
+    root.mkdir(parents=True, exist_ok=True)
+    build = command(["make", "-C", str(args.tests_dir), "tls"], check=False, capture=True)
+    (root / "build.log").write_text(build.stdout or "", encoding="utf-8")
+    if build.returncode:
+        rows = [{"group": "NETTEST", "module": "NETTEST",
+                 "test": "TLS - adversarial smoke build", "grade": "Fail"}]
+        return nested_unit("tls", build.returncode, rows, build_error=True), rows, {}, []
+
+    run_py = (args.tests_dir / "run.py").resolve()
+    all_rows: list[dict] = []
+    metrics: dict = {}
+    campaign: list[dict] = []
+    failed = False
+    smoke_timeout_ms = min(args.timeout, 90_000)
+    smoke_process_timeout = min(args.process_timeout, 180)
+    for probe in probes_to_run:
+        trial = root / probe
+        trial.mkdir(parents=True, exist_ok=True)
+        rows_path = trial / "test-rows.json"
+        metrics_path = trial / "metrics.json"
+        endpoint_path = trial / "endpoint-probes.json"
+        log_path = trial / "host.log"
+        pcap_path = trial / "wire.pcap"
+        command_line = [
+            "ip", "netns", "exec", ns.name,
+            "env", f"NETTEST_OUTPUT_DIR={trial.resolve()}",
+            sys.executable, str(run_py),
+            "--suite", "tls", "--psk-only",
+            "--adversarial-probe", probe,
+            "--timeout", str(smoke_timeout_ms),
+            "--pcap", str(pcap_path.resolve()),
+            "--rows", str(rows_path.resolve()),
+            "--metrics", str(metrics_path.resolve()),
+            "--endpoint-probes", str(endpoint_path.resolve()),
+        ]
+        try:
+            run = subprocess.run(command_line, text=True, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, timeout=smoke_process_timeout)
+            output, returncode = run.stdout or "", run.returncode
+        except subprocess.TimeoutExpired as exc:
+            partial = exc.stdout or ""
+            output = partial.decode(errors="replace") if isinstance(partial, bytes) else partial
+            output += "\nTLS adversarial smoke process timed out\n"
+            returncode = 124
+        log_path.write_text(output, encoding="utf-8")
+        rows = json.loads(rows_path.read_text()) if rows_path.is_file() else []
+        if not rows:
+            rows = [{"group": "NETTEST", "module": "NETTEST",
+                     "test": f"TLS - adversarial probe {probe}", "grade": "Fail"}]
+        passed = returncode == 0 and all(row.get("grade") == "Pass" for row in rows)
+        failed |= not passed
+        all_rows.extend(rows)
+        metrics[probe] = json.loads(metrics_path.read_text()) if metrics_path.is_file() else {}
+        proxy_path = trial / "proxy-events.json"
+        proxy = json.loads(proxy_path.read_text()) if proxy_path.is_file() else {}
+        campaign.append({
+            "probe": probe,
+            "status": "pass" if passed else "fail",
+            "returncode": returncode,
+            "mutation_applied": proxy.get("mutation_applied", False),
+            "pcap_bytes": pcap_path.stat().st_size if pcap_path.is_file() else 0,
+            "evidence_directory": str(trial),
+        })
+        print(f"TLS adversarial smoke {probe}: {'PASS' if passed else 'FAIL'}", flush=True)
+
+    (root / "campaign.json").write_text(json.dumps({
+        "schema": "lwip-ce-tls-adversarial-smoke-v1",
+        "status": "failed" if failed else "passed",
+        "probes": campaign,
+    }, indent=2) + "\n", encoding="utf-8")
+    unit = nested_unit("tls", int(failed), all_rows)
+    return unit, all_rows, {"tls_adversarial_smoke": metrics}, []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tests_dir", type=Path)
@@ -261,6 +341,8 @@ def main() -> int:
     parser.add_argument("--require-pq", action="store_true",
                         help="fail (instead of skip) the hybrid ML-KEM checks when the "
                              "host openssl lacks X25519MLKEM768/SecP256r1MLKEM768")
+    parser.add_argument("--adversarial-smoke", action="store_true",
+                        help="run only a fixed NETTLS handshake and record-mutation smoke set")
     args = parser.parse_args()
 
     rom = os.environ.get("CEBOX_ROM")
@@ -270,7 +352,9 @@ def main() -> int:
         parser.error("network namespace isolation requires root")
     suites = args.suite or list(SUITES)
     required_paths = []
-    if "tls" in suites:
+    if args.adversarial_smoke and suites != ["tls"]:
+        parser.error("--adversarial-smoke requires exactly --suite tls")
+    if "tls" in suites and not args.adversarial_smoke:
         required_paths.extend(((args.truststore_signer, "truststore signer"),
                                (args.convbin, "convbin")))
     for path, label in required_paths:
@@ -281,26 +365,29 @@ def main() -> int:
     args.artifacts_dir.mkdir(parents=True, exist_ok=True)
     command(["sysctl", "-qw", "net.ipv4.ip_forward=1"])
     namespaces: dict[str, NetworkNamespace] = {}
+    results = {}
     try:
         for index, suite in enumerate(suites):
             ns = namespace_for(index)
             namespaces[suite] = ns
             setup_namespace(ns)
 
-        results = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(suites)) as pool:
-            futures = {pool.submit(run_suite, args, suite, namespaces[suite]): suite
-                       for suite in suites}
-            for future in concurrent.futures.as_completed(futures):
-                suite = futures[future]
-                try:
-                    results[suite] = future.result()
-                except Exception as exc:  # noqa: BLE001
-                    text = f"{type(exc).__name__}: {exc}"
-                    (args.artifacts_dir / suite / "host.log").write_text(text + "\n")
-                    rows = [{"group": "NETTEST", "module": "NETTEST",
-                             "test": f"{suite.upper()} - Suite execution", "grade": "Fail"}]
-                    results[suite] = (nested_unit(suite, 1, rows), rows, {}, [])
+        if args.adversarial_smoke:
+            results["tls"] = run_adversarial_smoke(args, namespaces["tls"])
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(suites)) as pool:
+                futures = {pool.submit(run_suite, args, suite, namespaces[suite]): suite
+                           for suite in suites}
+                for future in concurrent.futures.as_completed(futures):
+                    suite = futures[future]
+                    try:
+                        results[suite] = future.result()
+                    except Exception as exc:  # noqa: BLE001
+                        text = f"{type(exc).__name__}: {exc}"
+                        (args.artifacts_dir / suite / "host.log").write_text(text + "\n")
+                        rows = [{"group": "NETTEST", "module": "NETTEST",
+                                 "test": f"{suite.upper()} - Suite execution", "grade": "Fail"}]
+                        results[suite] = (nested_unit(suite, 1, rows), rows, {}, [])
     finally:
         for ns in namespaces.values():
             cleanup_namespace(ns)

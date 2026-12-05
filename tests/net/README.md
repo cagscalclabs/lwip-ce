@@ -113,13 +113,21 @@ For certificate-free TLS 1.3 external-PSK and key-exchange-group coverage,
 and OCSP cases and does not require a truststore signer. It still requires
 OpenSSL 3.5+ and `convbin` to package the post-quantum calculator settings.
 
-For authorized local wire manipulation, `tests/profiling/tls_adversary/tls_proxy.py`
-provides a one-shot TLS-record-aware TCP proxy between the calculator and the
-OpenSSL PSK endpoint. `run_adversarial.py` runs a clean baseline followed by
-named, isolated probes and saves a per-trial PCAP, proxy event log, NETLOG, and
-controller log. It refuses to run unless the designated Docker container uses
-`network_mode=none` and requires the exact lab manifest and mounted ROM used by
-the ordinary runner. Example inside the prepared container:
+Ordinary NETTEST runs do not load or start a traffic proxy. The separate
+`--adversarial-smoke` mode runs three fixed TLS mutations in isolated trial
+directories: a ClientHello bit flip and client-to-server and server-to-client
+application-record bit flips. It uses the same NETTLS workload and gates on
+the expected rejection and recorded mutation. CI runs this small mode after
+the regular network suites.
+
+For the full authorized local wire-manipulation campaign,
+`tests/security/tls_proxy.py` provides a one-shot TLS-record-aware TCP proxy
+between the calculator and the OpenSSL PSK endpoint. The local
+`run_adversarial.py` controller runs named, isolated probes and saves a
+per-trial PCAP, proxy event log, NETLOG, and controller log. It refuses to run
+unless the designated Docker container uses `network_mode=none` and requires
+the exact lab manifest and mounted ROM used by the ordinary runner. Example
+inside the prepared container:
 
 ```sh
 python3 tests/profiling/tls_adversary/run_adversarial.py \

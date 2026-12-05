@@ -35,6 +35,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+import importlib.util
 
 HERE = Path(__file__).resolve().parent
 COMMON = HERE.parent / "common"
@@ -42,9 +43,22 @@ sys.path.insert(0, str(COMMON))
 
 from cebox import Calculator, TapBridge
 
-TLS_ADVERSARY = HERE.parent / "profiling" / "tls_adversary"
-sys.path.insert(0, str(TLS_ADVERSARY))
-from tls_proxy import TLSProxy, PROBES
+TLSProxy = None
+
+
+def load_tls_proxy():
+    """Load optional adversarial support only for explicitly requested probes."""
+    path = HERE.parent / "security" / "tls_proxy.py"
+    if not path.is_file():
+        raise FileNotFoundError(f"TLS mutation proxy support is missing: {path}")
+    name = "_lwip_ce_tls_proxy"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load TLS mutation proxy support: {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
 
 ARTIFACTS = Path(os.environ.get("NETTEST_OUTPUT_DIR", HERE)).resolve()
 MANIFEST_PATH = (Path(os.environ["TLS_ADVERSARY_MANIFEST"]).resolve()
@@ -1581,7 +1595,7 @@ def main() -> int:
     ap.add_argument("--require-pq", action="store_true",
                     help="fail instead of skipping the hybrid and standalone ML-KEM checks "
                          "when the host openssl lacks the groups or convbin is missing")
-    ap.add_argument("--adversarial-probe", choices=sorted(PROBES),
+    ap.add_argument("--adversarial-probe", metavar="PROBE",
                     help="run one named, one-shot TLS mutation through the local TCP proxy")
     ap.add_argument("--adversarial-group", choices=("classical", "p256-hrr", "hybrid", "mlkem"),
                     default="classical", help="client configuration for the key-share mutation probe")
@@ -1591,6 +1605,17 @@ def main() -> int:
     ap.add_argument("--convbin", type=Path, default=shutil.which("convbin"),
                     help="convbin executable used to package the temporary TLS truststore")
     args = ap.parse_args()
+
+    if args.adversarial_probe:
+        try:
+            adversarial_support = load_tls_proxy()
+        except (FileNotFoundError, ImportError) as exc:
+            ap.error(str(exc))
+        if args.adversarial_probe not in adversarial_support.PROBES:
+            ap.error(f"unknown adversarial probe {args.adversarial_probe!r}; choose from "
+                     f"{sorted(adversarial_support.PROBES)}")
+        global TLSProxy
+        TLSProxy = adversarial_support.TLSProxy
 
     requested_suites = args.suite or list(SUITES)
     if args.psk_only and requested_suites != ["tls"]:

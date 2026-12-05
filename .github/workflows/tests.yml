@@ -578,6 +578,25 @@ jobs:
             tests/net/metrics.json tests/net/endpoint-probes.json 2>/dev/null || true
           exit "$status"
 
+      - id: adversarial_smoke
+        name: Run isolated TLS adversarial smoke probes
+        run: |
+          set +e
+          sudo env PATH="$PATH" CEDEV="$CEDEV" CEBOX_ROM="$CEBOX_ROM" CEBOX_STATE="$CEBOX_STATE" \
+            python3 .github/scripts/run_nettests.py \
+            tests/net --suite tls --adversarial-smoke \
+            --output tests/net/results-adversarial.json \
+            --rows tests/net/test-rows-adversarial.json \
+            --metrics tests/net/metrics-adversarial.json \
+            --endpoint-probes tests/net/endpoint-probes-adversarial.json \
+            --artifacts-dir tests/net/artifacts-adversarial
+          status=$?
+          sudo chown -R "$(id -un)" tests/net/artifacts-adversarial \
+            tests/net/results-adversarial.json tests/net/test-rows-adversarial.json \
+            tests/net/metrics-adversarial.json tests/net/endpoint-probes-adversarial.json \
+            2>/dev/null || true
+          exit "$status"
+
       - name: Remove ROM
         if: always()
         run: |
@@ -593,6 +612,11 @@ jobs:
             tests/net/metrics.json
             tests/net/endpoint-probes.json
             tests/net/artifacts/
+            tests/net/results-adversarial.json
+            tests/net/test-rows-adversarial.json
+            tests/net/metrics-adversarial.json
+            tests/net/endpoint-probes-adversarial.json
+            tests/net/artifacts-adversarial/
           if-no-files-found: ignore
 
       - name: Publish network-test summary
@@ -602,6 +626,12 @@ jobs:
             --input tests/net/results-net.json \
             --output "$GITHUB_STEP_SUMMARY" \
             --fallback "NETTEST|All network suites|${{ job.status }}"
+          adversarial_summary="$RUNNER_TEMP/network-adversarial-summary.md"
+          python3 .github/scripts/test_table.py render \
+            --input tests/net/test-rows-adversarial.json \
+            --output "$adversarial_summary" \
+            --fallback "NETTEST|TLS adversarial smoke|${{ steps.adversarial_smoke.outcome }}"
+          cat "$adversarial_summary" >> "$GITHUB_STEP_SUMMARY"
 
   dast:
     needs: prepare_rom

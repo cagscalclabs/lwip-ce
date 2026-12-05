@@ -1,5 +1,5 @@
 name = "LWIP"
-lib-version = 4
+lib-version = 6
 exports = "exports.txt"
 depend = ["usbdrvce", "fileioc"]
 exclude = [

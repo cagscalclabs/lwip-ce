@@ -568,7 +568,6 @@ def call_openrouter_model(
             },
             {"role": "user", "content": user_prompt},
         ],
-        "temperature": 0,
         "max_tokens": OPENROUTER_MAX_TOKENS,
         "response_format": {
             "type": "json_schema",
@@ -582,6 +581,10 @@ def call_openrouter_model(
         # the structured-output requirement.
         "provider": {"require_parameters": True},
     }
+    # Claude models on OpenRouter take no sampling parameters; asking for
+    # temperature there leaves require_parameters with no endpoint (404).
+    if not model.startswith("anthropic/"):
+        payload["temperature"] = 0
     response: Any = None
     for token_limit in (OPENROUTER_MAX_TOKENS, OPENROUTER_LENGTH_RETRY_MAX_TOKENS):
         payload["max_tokens"] = token_limit
