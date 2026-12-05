@@ -310,6 +310,44 @@ def md(text: str) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
+def case_of(location: str) -> str:
+    """'tls-campaign-shard-3/artifacts/adversarial-full/<case>/wire.pcap port 1#1' -> '<case>'."""
+    path = location.split(" port ")[0]
+    parts = Path(path).parts
+    for index, part in enumerate(parts):
+        if part.startswith("adversarial-") and index + 1 < len(parts):
+            return parts[index + 1]
+    return Path(path).parent.name or path
+
+
+def describe_finding(kind: str, finding) -> str:
+    if isinstance(finding, str):           # client_hello: "<path> port N#G: message"
+        location, _, message = finding.partition(": ")
+        message = message.replace(location, "")
+        message = " ".join(case_of(word) if "/" in word else word for word in message.split())
+        return f"{case_of(location)}: {message}"
+    if kind in ("ram", "appvars", "wire"):
+        where = {"ram": "RAM", "appvars": "AppVar", "wire": "capture"}[kind]
+        offsets = ", ".join(finding.get("offsets", []))
+        return (f"{case_of(finding.get('file', ''))}: {finding.get('secret')} found in {where} "
+                f"{Path(finding.get('file', '')).name} at {offsets}")
+    return f"{case_of(finding.get('connection', ''))}: {finding.get('problem')}"
+
+
+AUDIT_EVIDENCE = {
+    "ram": lambda e: f"{e.get('sessions_with_secrets', 0)} sessions' secrets searched in {e.get('ram_images', 0)} RAM images",
+    "appvars": lambda e: f"searched {e.get('appvars', 0)} AppVars",
+    "wire": lambda e: f"searched {e.get('pcaps', 0)} captures",
+    "records": lambda e: (f"{e.get('decrypted_sessions', 0)} sessions decrypted"
+                          + (f"; {e['unverifiable_record_tails']} ended under keys the peer never derived "
+                             "(rejected handshake or diverged key exchange)"
+                             if e.get("unverifiable_record_tails") else "")),
+    "post_alert": lambda e: f"{e.get('decrypted_sessions', 0)} sessions checked",
+    "client_hello": lambda e: (f"{e.get('client_hellos', 0)} ClientHellos; repeats across emulator boots "
+                               f"(same snapshot, not a finding): {e.get('cross_boot_repeated_client_randoms', 0)}"),
+}
+
+
 def render(campaign_paths: list[Path], audit_path: Path | None = None) -> str:
     cases, info = load_campaigns(campaign_paths)
     cca_text, cpa_text = timing_report(cases)
@@ -330,11 +368,14 @@ def render(campaign_paths: list[Path], audit_path: Path | None = None) -> str:
         for item, key in zip(audit.get("rows", []), keys):
             grade = {"Pass": True, "Fail": False}.get(item.get("grade"))
             found = findings.get(key, [])
-            detail = (f"{len(found)} finding(s): " + "; ".join(
-                json.dumps(f) if isinstance(f, dict) else str(f) for f in found[:3])) if found else (
-                f"{evidence.get('sessions_with_secrets', 0)} sessions, {evidence.get('ram_images', 0)} RAM images, "
-                f"{evidence.get('appvars', 0)} AppVars, {evidence.get('decrypted_sessions', 0)} decrypted"
-                if grade is not None else "no evidence")
+            if found:
+                shown = "; ".join(describe_finding(key, finding) for finding in found[:3])
+                more = f" (+{len(found) - 3} more in secret-audit.json)" if len(found) > 3 else ""
+                detail = f"{len(found)} finding(s): {shown}{more}"
+            elif grade is None:
+                detail = "no evidence to examine"
+            else:
+                detail = AUDIT_EVIDENCE[key](evidence)
             rows.append((f"Secret audit: {item.get('test')}", detail, grade))
     passed = sum(state is True for _, _, state in rows)
     failed = any(state is False for _, _, state in rows)

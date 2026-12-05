@@ -126,6 +126,19 @@ def test_nonce_reuse_is_detected() -> None:
         assert grades(report)[3] == "Fail", report["findings"]
 
 
+def test_record_under_unlogged_keys_is_unverifiable_not_a_finding() -> None:
+    # e.g. the server rejected the client Finished and never derived the
+    # client application secret, or a tampered key exchange diverged.
+    with tempfile.TemporaryDirectory() as tmp:
+        keys = secrets()
+        records = clean_records(keys)
+        records[-1] = encrypted(os.urandom(32), 1, b"world", 23)
+        session(Path(tmp) / "a", random=os.urandom(32), share=os.urandom(32), records=records, secrets=keys)
+        report = AUDIT.audit(Path(tmp))
+        assert grades(report)[3] == "Pass", report["findings"]
+        assert report["evidence"]["unverifiable_record_tails"] == 1
+
+
 def test_record_after_fatal_alert_is_detected() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         keys = secrets()
@@ -180,6 +193,7 @@ if __name__ == "__main__":
     test_clean_campaign_passes_every_check()
     test_derived_key_left_in_ram_fails()
     test_nonce_reuse_is_detected()
+    test_record_under_unlogged_keys_is_unverifiable_not_a_finding()
     test_record_after_fatal_alert_is_detected()
     test_repeat_within_one_boot_fails()
     test_repeat_across_boots_is_evidence_not_a_finding()

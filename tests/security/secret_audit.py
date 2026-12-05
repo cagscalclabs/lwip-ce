@@ -59,6 +59,7 @@ SUITES = {
 }
 MAX_CIPHERTEXT = 2 ** 14 + 256
 MAX_PLAINTEXT = 2 ** 14
+SEQUENCE_SEARCH = 64   # sequence numbers tried when a record fails at the expected one
 
 
 # ---------------------------------------------------------------- key schedule
@@ -293,6 +294,7 @@ def check_client_records(records, secrets: dict[str, bytes], suite: int) -> dict
     chain = client_key_chain(secrets, suite)
     index, seq = 0, 0
     problems: list[str] = []
+    unverifiable: str | None = None
     decrypted = 0
     alert_at: int | None = None
     for number, (content_type, header, body) in enumerate(records):
@@ -316,9 +318,31 @@ def check_client_records(records, secrets: dict[str, bytes], suite: int) -> dict
             index, seq = candidate, candidate_seq + 1
             break
         if plaintext is None:
-            label = chain[index][0] if index < len(chain) else "none"
-            problems.append(f"record {number} does not decrypt at {label} seq {seq} or the next key's seq 0 "
-                            "(nonce reuse, skipped sequence number or wrong key)")
+            expected = chain[index][0] if index < len(chain) else "none"
+            # A finding needs proof: the record must decrypt under a known key
+            # at a sequence number other than the expected one (reuse/skip).
+            # If no logged key decrypts it at any sequence, the peer's key log
+            # does not cover the calculator's keys - e.g. the server rejected
+            # the handshake before deriving them, or a tampered key exchange
+            # (ML-KEM implicit rejection) left both sides with different keys.
+            found = None
+            for label, aead, iv in chain:
+                for other in range(seq + SEQUENCE_SEARCH):
+                    nonce = bytes(a ^ b for a, b in zip(iv, other.to_bytes(12, "big")))
+                    try:
+                        aead.decrypt(nonce, body, header)
+                    except Exception:  # noqa: BLE001 - InvalidTag
+                        continue
+                    found = (label, other)
+                    break
+                if found:
+                    break
+            if found:
+                problems.append(f"record {number} decrypts at {found[0]} seq {found[1]}, expected {expected} "
+                                f"seq {seq} or the next key's seq 0 (nonce reuse or skipped sequence number)")
+            else:
+                unverifiable = (f"record {number}: no logged key decrypts it at any sequence "
+                                f"(expected {expected} seq {seq}); the peer never held the calculator's keys")
             break
         decrypted += 1
         inner = plaintext.rstrip(b"\0")
@@ -329,7 +353,8 @@ def check_client_records(records, secrets: dict[str, bytes], suite: int) -> dict
             problems.append(f"record {number} plaintext exceeds 2^14")
         if inner[-1] == 21 and len(inner) >= 3 and inner[0] == 2:
             alert_at = number
-    return {"decrypted": decrypted, "problems": problems, "fatal_alert": alert_at is not None}
+    return {"decrypted": decrypted, "problems": problems, "unverifiable": unverifiable,
+            "fatal_alert": alert_at is not None}
 
 
 # ---------------------------------------------------------------- audit
@@ -369,6 +394,7 @@ def audit(root: Path) -> dict:
     appvar_hits: list[dict] = []
     wire_hits: list[dict] = []
     record_problems: list[dict] = []
+    unverifiable_records: list[dict] = []
     alert_problems: list[dict] = []
     hello_problems: list[str] = []
     cross_boot: dict[str, int] = {"client_random": 0, "key_share": 0}
@@ -441,6 +467,8 @@ def audit(root: Path) -> dict:
                     continue
                 result = check_client_records(client_records, secrets, suite)
                 decrypted_sessions += 1
+                if result["unverifiable"]:
+                    unverifiable_records.append({"connection": where, "note": result["unverifiable"]})
                 for problem in result["problems"]:
                     target = alert_problems if "after the calculator's fatal alert" in problem else record_problems
                     target.append({"connection": where, "problem": problem})
@@ -469,6 +497,9 @@ def audit(root: Path) -> dict:
                      "appvars": len(appvar_files), "pcaps": len(pcaps), "connections": connections,
                      "client_hellos": hellos, "decrypted_sessions": decrypted_sessions,
                      "needles": needle_count,
+                     # Connections whose remaining records the peer's key log
+                     # cannot decrypt at all (not findings; see check_client_records).
+                     "unverifiable_record_tails": len(unverifiable_records),
                      # Informational: every trial boots the emulator from the same
                      # snapshot, whose emulated entropy source is deterministic, so
                      # separate boots can repeat randoms. Not a device finding.
@@ -477,6 +508,7 @@ def audit(root: Path) -> dict:
         "findings": {"ram": ram_hits, "appvars": appvar_hits, "wire": wire_hits,
                      "records": record_problems, "post_alert": alert_problems,
                      "client_hello": hello_problems},
+        "unverifiable_records": unverifiable_records,
         "rows": rows,
     }
 
