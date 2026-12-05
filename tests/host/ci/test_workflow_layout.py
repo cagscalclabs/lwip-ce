@@ -28,6 +28,17 @@ def test_every_ci_workflow_exists_and_detects_changes() -> None:
             assert "changes" in (job.get("needs") or []) or job_name == "changes", (name, job_name)
 
 
+def test_every_needs_names_an_existing_job() -> None:
+    # A dangling `needs` (e.g. after renaming a job id) makes GitHub reject the
+    # whole file: the run shows only its path and starts no jobs.
+    for name in CI + ["pipeline.yml"]:
+        jobs = load(name)["jobs"]
+        for job_name, job in jobs.items():
+            needs = job.get("needs") or []
+            for need in [needs] if isinstance(needs, str) else needs:
+                assert need in jobs, (name, job_name, need)
+
+
 def test_detect_changes_covers_every_ci_workflow() -> None:
     action = (ROOT / ".github/actions/detect-changes/action.yml").read_text()
     for name in CI + ["pipeline.yml"]:
@@ -57,7 +68,7 @@ def test_emulator_jobs_install_this_commits_build() -> None:
 
 def test_tls_campaign_shard_count_matches_matrix() -> None:
     workflow = load("adversarial.yml")
-    shards = workflow["jobs"]["tls_campaign"]["strategy"]["matrix"]["shard"]
+    shards = workflow["jobs"]["tls_adversarial_testing"]["strategy"]["matrix"]["shard"]
     assert shards == list(range(1, int(workflow["env"]["TLS_CAMPAIGN_SHARDS"]) + 1))
 
 
@@ -68,6 +79,7 @@ def test_rfc_compliance_runs_only_on_pull_requests() -> None:
 
 if __name__ == "__main__":
     test_every_ci_workflow_exists_and_detects_changes()
+    test_every_needs_names_an_existing_job()
     test_detect_changes_covers_every_ci_workflow()
     test_merge_ready_polls_every_ci_workflow()
     test_emulator_jobs_install_this_commits_build()

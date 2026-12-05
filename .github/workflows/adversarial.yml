@@ -5,7 +5,7 @@ name: Adversarial
 #
 #   dast          scapy DAST probes against the IP/TCP/UDP/DHCP/DNS stack
 #                 (tests/profiling/lwip_dast, tools/dast).
-#   tls_campaign  every TLS proxy mutation (tests/security/tls_proxy.py)
+#   tls_adversarial_testing  every TLS proxy mutation (tests/security/tls_proxy.py)
 #                 against the key-exchange profile it targets (classical,
 #                 P-256 HRR, X25519MLKEM768 hybrid, pure ML-KEM), AES-CCM
 #                 variants, the AES-GCM/CCM chosen-ciphertext and
@@ -236,7 +236,7 @@ jobs:
 
   report:
     name: Secret audit and campaign report
-    needs: [changes, tls_campaign]
+    needs: [changes, tls_adversarial_testing]
     if: always() && needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -265,7 +265,7 @@ jobs:
 
       - name: Gate on the campaign and the audit
         env:
-          CAMPAIGN_RESULT: ${{ needs.tls_campaign.result }}
+          CAMPAIGN_RESULT: ${{ needs.tls_adversarial_testing.result }}
           AUDIT_STATUS: ${{ steps.audit.outputs.status }}
         run: |
           set -euo pipefail
@@ -318,7 +318,7 @@ jobs:
 
   cleanup_rom:
     name: Delete encrypted ROM artifacts
-    needs: [prepare_rom, dast, tls_campaign]
+    needs: [prepare_rom, dast, tls_adversarial_testing]
     if: always()
     permissions:
       actions: write
