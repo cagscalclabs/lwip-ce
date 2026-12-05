@@ -23,7 +23,12 @@ Checks (each one row in the output):
    calculator's own records are never mutated).
 5. The calculator sends nothing after a fatal alert of its own.
 6. ClientHello randoms, legacy session ids and key shares never repeat
-   across sessions (RNG health) and every ClientHello offers TLS 1.3 only.
+   across the sessions of one emulator boot (RNG health), and every
+   ClientHello offers TLS 1.3 only. Trials boot from the same snapshot and
+   CEmu's entropy source is deterministic, so repeats across boots are
+   counted (evidence) but are not a finding.
+
+Secrets are matched only within their own trial directory.
 
 Exit status 1 when any check fails, or, with --require-evidence, when the
 campaign produced no key log, memory dump or decryptable session to check.
@@ -334,91 +339,115 @@ def row(test: str, passed: bool | None) -> dict:
             "grade": "Skipped" if passed is None else ("Pass" if passed else "Fail")}
 
 
+def trial_of(path: Path, root: Path) -> Path:
+    """The trial directory (one emulator boot) a file belongs to."""
+    path = path.parent
+    while path.name.startswith("memory-") and path != root:
+        path = path.parent
+    return path
+
+
 def audit(root: Path) -> dict:
     root = root.resolve()
     keylogs = sorted(root.rglob("keylog.txt"))
-    sessions: dict[bytes, dict[str, bytes]] = {}
-    for path in keylogs:
-        for client_random, secrets in parse_keylog(path).items():
-            sessions.setdefault(client_random, {}).update(secrets)
-    needles = [(client_random.hex()[:16], label, value)
-               for client_random, secrets in sessions.items()
-               for label, value in needles_for(secrets)]
-
-    def scan(paths: list[Path]) -> list[dict]:
-        found = []
-        for path in paths:
-            blob = path.read_bytes()
-            for session, label, value in needles:
-                hits = find_all(blob, value)
-                if hits:
-                    found.append({"file": str(path.relative_to(root)), "session": session,
-                                  "secret": label, "offsets": [f"0x{hit:X}" for hit in hits]})
-        return found
-
     memory_dirs = sorted(path for path in root.rglob("memory-*") if path.is_dir())
-    ram_files = [path for directory in memory_dirs for path in sorted(directory.glob("*.bin"))
-                 if not path.name.startswith("appvar-")]
-    appvar_files = [path for directory in memory_dirs for path in sorted(directory.glob("appvar-*.bin"))]
     pcaps = sorted(root.rglob("*.pcap"))
+    # Every trial is its own emulator boot with its own peer key log. Secrets
+    # are matched within a trial only: separate boots from one snapshot can
+    # legitimately repeat a client random, so a global map would mix sessions.
+    trials: dict[Path, dict] = defaultdict(lambda: {"sessions": {}, "ram": [], "appvars": [], "pcaps": []})
+    for path in keylogs:
+        trials[path.parent]["sessions"] = parse_keylog(path)
+    for directory in memory_dirs:
+        trial = trials[trial_of(directory / "x", root)]
+        for path in sorted(directory.glob("*.bin")):
+            trial["appvars" if path.name.startswith("appvar-") else "ram"].append(path)
+    for path in pcaps:
+        trials[path.parent]["pcaps"].append(path)
 
-    ram_hits = scan(ram_files)
-    appvar_hits = scan(appvar_files)
-    wire_hits = scan(pcaps)
-
+    ram_hits: list[dict] = []
+    appvar_hits: list[dict] = []
+    wire_hits: list[dict] = []
     record_problems: list[dict] = []
     alert_problems: list[dict] = []
     hello_problems: list[str] = []
-    seen_random: dict[bytes, str] = {}
-    seen_sid: dict[bytes, str] = {}
-    seen_share: dict[bytes, str] = {}
-    connections = decrypted_sessions = hellos = 0
-    for pcap in pcaps:
-        try:
-            parsed = read_pcap(pcap)
-        except (OSError, ValueError) as exc:
-            hello_problems.append(f"{pcap.relative_to(root)}: {exc}")
-            continue
-        for (port, generation), streams in parsed.items():
-            where = f"{pcap.relative_to(root)} port {port}#{generation}"
-            client_records = streams["client"].records()
-            messages = handshake_messages(client_records)
-            client_hellos = [parse_client_hello(body) for msg_type, body in messages if msg_type == 1]
-            client_hellos = [hello for hello in client_hellos if hello]
-            if not client_hellos:
-                continue
-            connections += 1
-            first = client_hellos[0]
-            for hello in client_hellos:
-                hellos += 1
-                if hello["legacy_version"] != 0x0303 or hello["versions"] != [0x0304]:
-                    hello_problems.append(f"{where}: ClientHello versions legacy=0x{hello['legacy_version']:04X} "
-                                          f"supported={[hex(v) for v in hello['versions']]} (TLS 1.3 only expected)")
-                if not hello["suites"] or not set(hello["suites"]) <= TLS13_SUITES:
-                    hello_problems.append(f"{where}: ClientHello offers non-TLS 1.3 suites "
-                                          f"{[hex(s) for s in hello['suites']]}")
-                for group, share in hello["shares"]:
-                    if share in seen_share and seen_share[share] != where:
-                        hello_problems.append(f"{where}: key share for group 0x{group:04X} repeats {seen_share[share]}")
-                    seen_share.setdefault(share, where)
-            if first["random"] in seen_random:
-                hello_problems.append(f"{where}: ClientHello random repeats {seen_random[first['random']]}")
-            seen_random.setdefault(first["random"], where)
-            if len(first["session_id"]) == 32:
-                if first["session_id"] in seen_sid:
-                    hello_problems.append(f"{where}: legacy session id repeats {seen_sid[first['session_id']]}")
-                seen_sid.setdefault(first["session_id"], where)
-            secrets = sessions.get(first["random"])
-            suite = server_suite(handshake_messages(streams["server"].records()))
-            if not secrets or suite not in SUITES:
-                continue
-            result = check_client_records(client_records, secrets, suite)
-            decrypted_sessions += 1
-            for problem in result["problems"]:
-                target = alert_problems if "after the calculator's fatal alert" in problem else record_problems
-                target.append({"connection": where, "problem": problem})
+    cross_boot: dict[str, int] = {"client_random": 0, "key_share": 0}
+    global_random: dict[bytes, Path] = {}
+    global_share: dict[bytes, Path] = {}
+    connections = decrypted_sessions = hellos = needle_count = sessions_total = 0
 
-    have_keys = bool(sessions)
+    for trial_dir, trial in sorted(trials.items()):
+        sessions = trial["sessions"]
+        sessions_total += len(sessions)
+        needles = [(client_random.hex()[:16], label, value)
+                   for client_random, secrets in sessions.items()
+                   for label, value in needles_for(secrets)]
+        needle_count += len(needles)
+        for kind, sink in (("ram", ram_hits), ("appvars", appvar_hits), ("pcaps", wire_hits)):
+            for path in trial[kind]:
+                blob = path.read_bytes()
+                for session, label, value in needles:
+                    hits = find_all(blob, value)
+                    if hits:
+                        sink.append({"file": str(path.relative_to(root)), "session": session,
+                                     "secret": label, "offsets": [f"0x{hit:X}" for hit in hits]})
+        seen_random: dict[bytes, str] = {}
+        seen_sid: dict[bytes, str] = {}
+        seen_share: dict[bytes, str] = {}
+        for pcap in trial["pcaps"]:
+            try:
+                parsed = read_pcap(pcap)
+            except (OSError, ValueError) as exc:
+                hello_problems.append(f"{pcap.relative_to(root)}: {exc}")
+                continue
+            for (port, generation), streams in parsed.items():
+                where = f"{pcap.relative_to(root)} port {port}#{generation}"
+                client_records = streams["client"].records()
+                messages = handshake_messages(client_records)
+                client_hellos = [parse_client_hello(body) for msg_type, body in messages if msg_type == 1]
+                client_hellos = [hello for hello in client_hellos if hello]
+                if not client_hellos:
+                    continue
+                connections += 1
+                first = client_hellos[0]
+                for hello in client_hellos:
+                    hellos += 1
+                    if hello["legacy_version"] != 0x0303 or hello["versions"] != [0x0304]:
+                        hello_problems.append(f"{where}: ClientHello versions legacy=0x{hello['legacy_version']:04X} "
+                                              f"supported={[hex(v) for v in hello['versions']]} (TLS 1.3 only expected)")
+                    if not hello["suites"] or not set(hello["suites"]) <= TLS13_SUITES:
+                        hello_problems.append(f"{where}: ClientHello offers non-TLS 1.3 suites "
+                                              f"{[hex(s) for s in hello['suites']]}")
+                    for group, share in hello["shares"]:
+                        if share in seen_share and seen_share[share] != where:
+                            hello_problems.append(f"{where}: key share for group 0x{group:04X} repeats {seen_share[share]}")
+                        seen_share.setdefault(share, where)
+                        if global_share.get(share, trial_dir) != trial_dir:
+                            cross_boot["key_share"] += 1
+                        global_share.setdefault(share, trial_dir)
+                if first["random"] in seen_random:
+                    hello_problems.append(f"{where}: ClientHello random repeats {seen_random[first['random']]}")
+                seen_random.setdefault(first["random"], where)
+                if global_random.get(first["random"], trial_dir) != trial_dir:
+                    cross_boot["client_random"] += 1
+                global_random.setdefault(first["random"], trial_dir)
+                if len(first["session_id"]) == 32:
+                    if first["session_id"] in seen_sid:
+                        hello_problems.append(f"{where}: legacy session id repeats {seen_sid[first['session_id']]}")
+                    seen_sid.setdefault(first["session_id"], where)
+                secrets = sessions.get(first["random"])
+                suite = server_suite(handshake_messages(streams["server"].records()))
+                if not secrets or suite not in SUITES:
+                    continue
+                result = check_client_records(client_records, secrets, suite)
+                decrypted_sessions += 1
+                for problem in result["problems"]:
+                    target = alert_problems if "after the calculator's fatal alert" in problem else record_problems
+                    target.append({"connection": where, "problem": problem})
+
+    have_keys = sessions_total > 0
+    ram_files = [path for trial in trials.values() for path in trial["ram"]]
+    appvar_files = [path for trial in trials.values() for path in trial["appvars"]]
     rows = [
         row("Session secrets and derived keys absent from calculator RAM after teardown",
             None if not (have_keys and ram_files) else not ram_hits),
@@ -430,16 +459,21 @@ def audit(root: Path) -> dict:
             None if not decrypted_sessions else not record_problems),
         row("Calculator sends nothing after its own fatal alert",
             None if not decrypted_sessions else not alert_problems),
-        row("ClientHello randoms, session ids and key shares unique; TLS 1.3 only offered",
+        row("ClientHello randoms, session ids and key shares unique within a boot; TLS 1.3 only offered",
             None if not hellos else not hello_problems),
     ]
     return {
-        "schema": "lwip-ce-secret-audit-v1",
-        "evidence": {"keylogs": len(keylogs), "sessions_with_secrets": len(sessions),
+        "schema": "lwip-ce-secret-audit-v2",
+        "evidence": {"trials": len(trials), "keylogs": len(keylogs), "sessions_with_secrets": sessions_total,
                      "memory_dumps": len(memory_dirs), "ram_images": len(ram_files),
                      "appvars": len(appvar_files), "pcaps": len(pcaps), "connections": connections,
                      "client_hellos": hellos, "decrypted_sessions": decrypted_sessions,
-                     "needles": len(needles)},
+                     "needles": needle_count,
+                     # Informational: every trial boots the emulator from the same
+                     # snapshot, whose emulated entropy source is deterministic, so
+                     # separate boots can repeat randoms. Not a device finding.
+                     "cross_boot_repeated_client_randoms": cross_boot["client_random"],
+                     "cross_boot_repeated_key_shares": cross_boot["key_share"]},
         "findings": {"ram": ram_hits, "appvars": appvar_hits, "wire": wire_hits,
                      "records": record_problems, "post_alert": alert_problems,
                      "client_hello": hello_problems},

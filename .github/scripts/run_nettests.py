@@ -109,6 +109,20 @@ def setup_namespace(ns: NetworkNamespace) -> None:
              "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"])
 
 
+def kill_namespace_processes(ns: NetworkNamespace) -> list[str]:
+    """SIGKILL whatever a finished case left running in its namespace.
+
+    A case whose calculator hangs exits without the "end" request that stops
+    its OpenSSL peer; that orphan keeps the peer port bound and every later
+    case in the namespace then fails to start its server.
+    """
+    listed = command(["ip", "netns", "pids", ns.name], check=False, capture=True)
+    pids = [pid for pid in (listed.stdout or "").split() if pid.isdigit()]
+    if pids:
+        command(["kill", "-9", *pids], check=False, capture=True)
+    return pids
+
+
 def cleanup_namespace(ns: NetworkNamespace) -> None:
     commands = [
         ["iptables", "-D", "FORWARD", "-i", ns.root_interface, "-j", "ACCEPT"],
@@ -336,7 +350,8 @@ def full_cases(probes: set[str]) -> list[dict]:
 def case_cost(case: dict) -> float:
     if case["probe"] == "aead-plaintext-timing":
         return 1 + case.get("records", AEAD_CPA_RECORDS) / 2000
-    return 1.5 if case.get("memory") else 1.0
+    cost = 3.0 if case["probe"].endswith("-repeat") else 1.0
+    return cost + (0.5 if case.get("memory") else 0.0)
 
 
 def select_shard(cases: list[dict], index: int, count: int) -> list[dict]:
@@ -411,6 +426,15 @@ def run_adversarial_campaign(args: argparse.Namespace, ns: NetworkNamespace) -> 
             # (300 s + 10 ms/record) leaves ~2.5x headroom over that.
             case_timeout_ms = 120_000 + 60 * case["records"]
             case_process_timeout = 300 + case["records"] // 100
+        elif mode == "full" and probe.endswith("-repeat"):
+            # Repeat probes attack several consecutive sessions (blackholed
+            # ones wait out the calculator's read timeout each time); the
+            # local campaign runs them with 600 s.
+            case_timeout_ms = 600_000
+            case_process_timeout = 240
+        elif mode == "full":
+            case_timeout_ms = 120_000
+            case_process_timeout = smoke_process_timeout
         else:
             case_timeout_ms = smoke_timeout_ms
             case_process_timeout = smoke_process_timeout
@@ -455,6 +479,9 @@ def run_adversarial_campaign(args: argparse.Namespace, ns: NetworkNamespace) -> 
             output = partial.decode(errors="replace") if isinstance(partial, bytes) else partial
             output += f"\nTLS adversarial {mode} process timed out\n"
             returncode = 124
+        leftovers = kill_namespace_processes(ns)
+        if leftovers:
+            output += f"\nkilled {len(leftovers)} process(es) left running in {ns.name}\n"
         log_path.write_text(output, encoding="utf-8")
         timing_analysis_path = None
         if probe == "aead-plaintext-timing" and returncode == 0:

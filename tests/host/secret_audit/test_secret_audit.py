@@ -136,16 +136,37 @@ def test_record_after_fatal_alert_is_detected() -> None:
         assert grades(report)[3:5] == ["Pass", "Fail"], report["findings"]
 
 
-def test_repeated_client_random_and_key_share_fail() -> None:
+def test_repeat_within_one_boot_fails() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        trial = Path(tmp) / "a"
+        trial.mkdir()
+        random, share = os.urandom(32), os.urandom(32)
+        hello = record(22, client_hello(random, share))
+        server = record(22, server_hello())
+        packets = []
+        for port in (50000, 50001):   # two sessions in the same emulator boot
+            packets += [segment(CALC, HOST, port, 7100, 999, b"", 0x02),
+                        segment(CALC, HOST, port, 7100, 1000, hello),
+                        segment(HOST, CALC, 7100, port, 5000, server)]
+        (trial / "wire.pcap").write_bytes(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+                                          + b"".join(packets))
+        report = AUDIT.audit(Path(tmp))
+        assert grades(report)[5] == "Fail"
+        problems = " ".join(report["findings"]["client_hello"])
+        assert "random repeats" in problems and "key share" in problems
+
+
+def test_repeat_across_boots_is_evidence_not_a_finding() -> None:
+    # Every trial boots CEmu from one snapshot with a deterministic entropy source.
     with tempfile.TemporaryDirectory() as tmp:
         random, share = os.urandom(32), os.urandom(32)
         for name in ("a", "b"):
             keys = secrets()
             session(Path(tmp) / name, random=random, share=share, records=clean_records(keys), secrets=keys)
         report = AUDIT.audit(Path(tmp))
-        assert grades(report)[5] == "Fail"
-        problems = " ".join(report["findings"]["client_hello"])
-        assert "random repeats" in problems and "key share" in problems
+        assert grades(report) == ["Pass"] * 6, report["findings"]
+        assert report["evidence"]["decrypted_sessions"] == 2   # each trial used its own key log
+        assert report["evidence"]["cross_boot_repeated_client_randoms"] == 1
 
 
 def test_no_evidence_is_skipped_not_passed() -> None:
@@ -160,6 +181,7 @@ if __name__ == "__main__":
     test_derived_key_left_in_ram_fails()
     test_nonce_reuse_is_detected()
     test_record_after_fatal_alert_is_detected()
-    test_repeated_client_random_and_key_share_fail()
+    test_repeat_within_one_boot_fails()
+    test_repeat_across_boots_is_evidence_not_a_finding()
     test_no_evidence_is_skipped_not_passed()
     print("secret audit self-test: PASS")
