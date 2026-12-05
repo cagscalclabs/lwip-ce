@@ -365,6 +365,9 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
             "evidence_directory": str(trial),
             "timing_analysis": str(timing_analysis_path) if timing_analysis_path and timing_analysis_path.is_file() else None,
         })
+        if not passed:
+            tail = "\n".join(output.strip().splitlines()[-16:]) or "no host output captured"
+            print(f"TLS adversarial case {case_id} failed (exit {returncode}):\n{tail}", flush=True)
         print(f"TLS adversarial smoke {case_id}: {'PASS' if passed else 'FAIL'}", flush=True)
 
     (root / "campaign.json").write_text(json.dumps({

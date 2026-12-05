@@ -622,6 +622,10 @@ jobs:
       - name: Publish network-test summary
         if: always()
         run: |
+          python3 .github/scripts/test_table.py render \
+            --input tests/net/results-net.json \
+            --output "$GITHUB_STEP_SUMMARY" \
+            --fallback "NETTEST|All network suites|${{ job.status }}"
           tls_coverage_summary="$RUNNER_TEMP/nettest-adversarial-summary.md"
           python3 .github/scripts/tls_adversary_summary.py \
             --net-results tests/net/results-net.json \
