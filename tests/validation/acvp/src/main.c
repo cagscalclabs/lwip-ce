@@ -85,6 +85,7 @@ enum acvp_operation {
     ACVP_OP_SHA3_512_MCT_ALT = 48,
     ACVP_OP_MLDSA44_KEYGEN = 49,
     ACVP_OP_MLDSA44_SIGVER = 50,
+    ACVP_OP_MLDSA44_SIGGEN = 51,
 };
 
 enum acvp_status {
@@ -179,7 +180,8 @@ static bool operation_allowed(uint8_t operation)
     case ACVP_PRIMITIVE_HMAC_SHA3_256: return operation == ACVP_OP_HMAC_SHA3_256;
     case ACVP_PRIMITIVE_HMAC_SHA3_512: return operation == ACVP_OP_HMAC_SHA3_512;
     case ACVP_PRIMITIVE_MLDSA:
-        return operation == ACVP_OP_MLDSA44_KEYGEN || operation == ACVP_OP_MLDSA44_SIGVER;
+        return operation == ACVP_OP_MLDSA44_KEYGEN || operation == ACVP_OP_MLDSA44_SIGVER ||
+               operation == ACVP_OP_MLDSA44_SIGGEN;
     default: return false;
     }
 }
@@ -621,6 +623,22 @@ static uint8_t run_mldsa(uint8_t operation, const uint8_t *in, size_t in_len,
     size_t off = 0, ctx_len, pk_len, sig_len;
     if (in_len < 1) return ACVP_STATUS_MALFORMED;
     ctx_len = in[off++];
+    if (operation == ACVP_OP_MLDSA44_SIGGEN) {
+        /* ctxLen(1) || ctx || skLen(2) || sk || msg -> deterministic signature */
+        size_t sk_len;
+        const uint8_t *gctx = in + off;
+        if (in_len - off < ctx_len + 2) return ACVP_STATUS_MALFORMED;
+        off += ctx_len;
+        sk_len = read_be16(in + off); off += 2;
+        const uint8_t *sk = in + off;
+        if (in_len - off < sk_len) return ACVP_STATUS_MALFORMED;
+        off += sk_len;
+        if (!tls_mldsa44_sign_deterministic(result, sk, sk_len, in + off, in_len - off,
+                                            gctx, ctx_len))
+            return ACVP_STATUS_INTERNAL;
+        *out_len = TLS_MLDSA44_SIG_LEN;
+        return ACVP_STATUS_OK;
+    }
     const uint8_t *ctx = in + off;
     if (in_len - off < ctx_len + 2) return ACVP_STATUS_MALFORMED;
     off += ctx_len;
@@ -940,6 +958,7 @@ static uint8_t dispatch(uint8_t operation, const uint8_t *payload,
         return run_tls13_kdf(payload, payload_len, result_len);
     case ACVP_OP_MLDSA44_KEYGEN:
     case ACVP_OP_MLDSA44_SIGVER:
+    case ACVP_OP_MLDSA44_SIGGEN:
         return run_mldsa(operation, payload, payload_len, result_len);
     case ACVP_OP_SHAKE128:
         return run_shake(true, payload, payload_len, result_len);

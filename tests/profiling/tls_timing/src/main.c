@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/power.h>
 #include <time.h>
@@ -1334,64 +1335,56 @@ static uint32_t time_hybrid_finish(uint8_t input_class)
     return (uint32_t)(clock() - start);
 }
 
-/* --- Post-quantum: ML-DSA-44 signing (FIPS 204, hedged) ---
- * Signing repeats a rejection loop until a candidate passes the bounds
- * checks, with fresh randomness each call, so the iteration count, and with
- * it the total time, varies from run to run by design. FIPS 204 allows this:
- * the count depends only on rejected candidates, which are never output. The
- * MAD baseline absorbs that spread, so this row checks that the key and the
- * message do not shift the distribution:
- *   best   key A (seed 00..00), fixed 32-byte message
- *   worst  key B (seed FF..FF), the same message
- *   random key A, random message bytes
- *   edge   key A, the fixed message with its last byte flipped
- * Verification takes only public inputs and is not timed here.
- *
- * Opt-in (build with -DTLS_TIMING_MLDSA): one signature takes minutes on the
- * calculator, so the 136 signatures of a full sweep take many hours. */
-#ifdef TLS_TIMING_MLDSA
-static uint8_t dsa_sk_a[TLS_MLDSA44_SK_LEN], dsa_sk_b[TLS_MLDSA44_SK_LEN];
-static uint8_t dsa_sig[TLS_MLDSA44_SIG_LEN], dsa_msg[32];
-static bool dsa_ready;
+/* --- Post-quantum: ML-DSA-44 key generation (FIPS 204) ---
+ * KeyGen_internal(xi) from one fixed 32-byte seed per class:
+ *   best   00..00
+ *   worst  FF..FF
+ *   random a fixed patterned seed (the same every call)
+ *   edge   00..00 with its last byte flipped
+ * INFORMATIONAL, not gated: ExpandA and ExpandS reject out-of-range samples,
+ * so the number of SHAKE blocks they squeeze depends on the seed. FIPS 204
+ * permits that (the rejected bytes are discarded), and each class here is a
+ * different seed, so the classes differ by design. The row records how large
+ * the spread is. Signing is not timed: its rejection loop draws fresh
+ * randomness per call, so run time varies by design. Verification takes only
+ * public inputs. */
+/* pk||sk (3.9 KB) lives on the heap only while this row runs: as BSS it
+ * shifted every later allocation and the earlier rows' layout. */
+static uint8_t *dsa_keys;
+static bool dsa_ok;
 
-static bool dsa_setup(void)
+static uint32_t time_mldsa44_keygen(uint8_t input_class)
 {
-    static uint8_t pk[TLS_MLDSA44_PK_LEN];
     uint8_t seed[TLS_MLDSA44_SEED_LEN];
-    bool ok;
-
-    memset(seed, 0x00, sizeof(seed));
-    ok = tls_mldsa44_keygen_internal(pk, dsa_sk_a, seed);
-    memset(seed, 0xFF, sizeof(seed));
-    ok = ok && tls_mldsa44_keygen_internal(pk, dsa_sk_b, seed);
-    return ok;
-}
-
-static uint32_t time_mldsa44_sign(uint8_t input_class)
-{
-    static const uint8_t ctx[] = "timing";
-    const uint8_t *sk = dsa_sk_a;
+    uint8_t i;
     clock_t start;
     bool ok;
 
-    fill_pattern(dsa_msg, sizeof(dsa_msg), TIMING_CLASS_BEST);
     switch (input_class)
     {
-    case TIMING_CLASS_WORST:  sk = dsa_sk_b; break;
-    case TIMING_CLASS_RANDOM: fill_pattern(dsa_msg, sizeof(dsa_msg), TIMING_CLASS_RANDOM); break;
-    case TIMING_CLASS_EDGE:   dsa_msg[sizeof(dsa_msg) - 1] ^= 0x01; break;
-    default:                  break;
+    case TIMING_CLASS_WORST:
+        memset(seed, 0xFF, sizeof(seed));
+        break;
+    case TIMING_CLASS_RANDOM:
+        for (i = 0; i < sizeof(seed); i++)
+            seed[i] = (uint8_t)(0xA5u ^ (uint8_t)(i * 37u));
+        break;
+    case TIMING_CLASS_EDGE:
+        memset(seed, 0x00, sizeof(seed));
+        seed[sizeof(seed) - 1] ^= 0x01;
+        break;
+    default:
+        memset(seed, 0x00, sizeof(seed));
+        break;
     }
 
     start = clock();
-    ok = tls_mldsa44_sign(dsa_sig, sk, TLS_MLDSA44_SK_LEN, dsa_msg, sizeof(dsa_msg),
-                          ctx, sizeof(ctx) - 1u);
-    timing_sink ^= (uint8_t)ok ^ dsa_sig[0];
+    ok = tls_mldsa44_keygen_internal(dsa_keys, dsa_keys + TLS_MLDSA44_PK_LEN, seed);
+    timing_sink ^= (uint8_t)ok ^ dsa_keys[0];
     if (!ok)
-        dsa_ready = false;
+        dsa_ok = false;
     return (uint32_t)(clock() - start);
 }
-#endif /* TLS_TIMING_MLDSA */
 
 /* SHA3-256 over two rate blocks (272 bytes) of class-patterned data. */
 static uint32_t time_sha3_256_case(uint8_t input_class)
@@ -1666,28 +1659,29 @@ static void show_result(const char *name, const struct primitive_result *result)
 
 int main(void)
 {
-    struct primitive_result r_bytes;
-    struct primitive_result r_aes_gcm_enc;
-    struct primitive_result r_aes_gcm_decver;
-    struct primitive_result r_aes_cbc_enc;
-    struct primitive_result r_aes_cbc_dec;
-    struct primitive_result r_aes_ccm_enc;
-    struct primitive_result r_aes_ccm_dec;
-    struct primitive_result r_x25519;
-    struct primitive_result r_p256_kg;
-    struct primitive_result r_p256_dh;
-    struct primitive_result r_p256_sg;
-    struct primitive_result r_p384_kg;
-    struct primitive_result r_p384_dh;
-    struct primitive_result r_p384_sg;
-    struct primitive_result r_mlkem_d;
-    struct primitive_result r_hyb_fin;
-    struct primitive_result r_mlkem512_d;
-    struct primitive_result r_sha3;
-#ifdef TLS_TIMING_MLDSA
-    struct primitive_result r_mldsa_sg;
-#endif
-    struct primitive_result r_cyc;
+    /* Static, not stack: 20 results are ~2 KB, and the eZ80 stack is ~4 KB
+     * shared with the deepest crypto calls (one more on-stack result crashed
+     * the AESGCM-E row with RAM Cleared). */
+    static struct primitive_result r_bytes;
+    static struct primitive_result r_aes_gcm_enc;
+    static struct primitive_result r_aes_gcm_decver;
+    static struct primitive_result r_aes_cbc_enc;
+    static struct primitive_result r_aes_cbc_dec;
+    static struct primitive_result r_aes_ccm_enc;
+    static struct primitive_result r_aes_ccm_dec;
+    static struct primitive_result r_x25519;
+    static struct primitive_result r_p256_kg;
+    static struct primitive_result r_p256_dh;
+    static struct primitive_result r_p256_sg;
+    static struct primitive_result r_p384_kg;
+    static struct primitive_result r_p384_dh;
+    static struct primitive_result r_p384_sg;
+    static struct primitive_result r_mlkem_d;
+    static struct primitive_result r_hyb_fin;
+    static struct primitive_result r_mlkem512_d;
+    static struct primitive_result r_sha3;
+    static struct primitive_result r_mldsa_kg;
+    static struct primitive_result r_cyc;
 
     if (!lwip_start())
     {
@@ -1821,20 +1815,25 @@ int main(void)
         timing_logf("tls_timing,error,pq_setup\n");
     }
 
-#ifdef TLS_TIMING_MLDSA
-    /* ML-DSA-44 signing (opt-in), appended last so 18-primitive captures stay
-     * a prefix. Hedged signing needs the RNG at 128-bit strength. */
-    dsa_ready = tls_rng_available_strength() >= TLS_RNG_STRENGTH_128 && dsa_setup();
-    if (dsa_ready)
+    /* ML-DSA-44 key generation (informational), appended after the 18 base
+     * rows so earlier captures stay a prefix. */
+    dsa_ok = true;
+    dsa_keys = malloc(TLS_MLDSA44_PK_LEN + TLS_MLDSA44_SK_LEN);
+    if (dsa_keys)
     {
-        run_primitive("MLDSA44-SG", time_mldsa44_sign, TIMING_REPS_LOWREP, &r_mldsa_sg);
-        show_result("MLDSA44-SG", &r_mldsa_sg);
+        run_primitive("MLDSA44-KG", time_mldsa44_keygen, TIMING_REPS_LOWREP, &r_mldsa_kg);
+        show_result("MLDSA44-KG", &r_mldsa_kg);
+        free(dsa_keys);
+        dsa_keys = NULL;
     }
-    if (!dsa_ready)
+    else
     {
-        timing_logf("tls_timing,error,mldsa_setup\n");
+        dsa_ok = false;
     }
-#endif
+    if (!dsa_ok)
+    {
+        timing_logf("tls_timing,error,mldsa_keygen\n");
+    }
 
 #endif /* TLS_TIMING_CYC_ONLY */
 

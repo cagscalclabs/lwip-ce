@@ -11,7 +11,7 @@ local UNITS = {
   {name = "tls_hkdf", program = "XHKDF", checks = 6},
   {name = "tls_hmac", program = "XHMAC", checks = 4},
   {name = "tls_hybrid", program = "XHYBRID", checks = 1},
-  {name = "tls_key", program = "XKEY", checks = 10},
+  {name = "tls_key", program = "XKEY", checks = 11},
   {name = "tls_mlkem", program = "XMLKEM", checks = 1},
   {name = "tls_mlkem768", program = "XMLKEMH", checks = 1},
   {name = "tls_p256", program = "P256", checks = 11},

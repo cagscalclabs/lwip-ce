@@ -181,6 +181,7 @@
 #include "../includes/asn1.h"
 #include "../includes/ocsp.h"
 #include "../includes/rsa.h"
+#include "../includes/mldsa.h"
 #include "x509_internal.h"
 #include "key_internal.h"
 #include "ocsp_internal.h"
@@ -768,6 +769,12 @@ struct tls_cert_link
     uint8_t pending_issuer_name_digest[32]; /* DER Name named by prior cert    */
     uint8_t *pending_sig;          /* signatureValue of prior cert (heap copy) */
     size_t pending_sig_len;
+    /* Pure ML-DSA (TLS_ALG_MLDSA44) signs the message itself and hashes the
+     * issuer's public key into mu, so it cannot be pre-hashed before the
+     * issuer arrives: the whole tbsCertificate is retained instead (heap
+     * copy, owned like pending_sig). NULL for every other scheme. */
+    uint8_t *pending_tbs;
+    size_t pending_tbs_len;
 
     /* Revocation material for the prior certificate. It becomes complete
      * when that certificate's issuer arrives. */
@@ -898,6 +905,11 @@ static void tls_cert_walker_free(struct tls_cert_walker *w)
     {
         mem_stats_tls_direct_release(w->link.pending_sig_len, w->link.pending_sig_len);
         mem_buffer_custom_free(w->link.pending_sig);
+    }
+    if (w->link.pending_tbs)
+    {
+        mem_stats_tls_direct_release(w->link.pending_tbs_len, w->link.pending_tbs_len);
+        mem_buffer_custom_free(w->link.pending_tbs);
     }
     if (w->subordinate_names)
     {
@@ -1090,6 +1102,25 @@ static bool tls_ecdsa_sig_rs96(const uint8_t *sig, size_t sig_len, uint8_t rs[96
     return p == sig + sig_len;
 }
 
+/* Public-key material of a certificate key, by type. The tls_key members
+ * share a union, so never read ec.len (or any other member) without
+ * checking the type first. */
+static size_t tls_key_material_len(const struct tls_key *key)
+{
+    switch (key->type)
+    {
+    case TLS_KEY_TYPE_RSA:
+        return key->rsa.modulus ? key->rsa.mod_len + key->rsa.exp_len : 0;
+    case TLS_KEY_TYPE_EC_P256:
+    case TLS_KEY_TYPE_EC_P384:
+        return key->ec.pub ? key->ec.len : 0;
+    case TLS_KEY_TYPE_MLDSA44:
+        return key->mldsa.pub ? TLS_MLDSA44_PK_LEN : 0;
+    default:
+        return 0;
+    }
+}
+
 static bool tls_verify_deferred(struct tls_handshake_context *ctx, tls_alg_t alg,
                                 const struct tls_key *key, const uint8_t *digest,
                                 const uint8_t *sig, size_t sig_len, uint8_t alert)
@@ -1235,6 +1266,18 @@ static tls_key_op_result_t tls_cert_verify_pending_link(
     if (w->pending_sig_omitted || !w->pending_sig)
         return TLS_KEY_OP_INVALID;
 
+    /* Pure ML-DSA-44 over the retained tbsCertificate, empty context (RFC
+     * 9881). Verified locally: the Wi-Fi bridge has no ML-DSA operation.
+     * tls_key_verify checks the issuer is an ML-DSA-44 key. */
+    if (w->pending_sig_alg == TLS_ALG_MLDSA44)
+    {
+        if (!w->pending_tbs)
+            return TLS_KEY_OP_INVALID;
+        return tls_key_verify(w->pending_tbs, w->pending_tbs_len, w->pending_sig,
+                              w->pending_sig_len, issuer, TLS_ALG_MLDSA44) == TLS_KEY_OP_OK
+            ? TLS_KEY_OP_OK : TLS_KEY_OP_INVALID;
+    }
+
     return tls_cert_verify_digest(offload ? ctx : NULL, w->pending_sig_alg, issuer,
                                   w->pending_tbs_digest, w->pending_sig,
                                   w->pending_sig_len);
@@ -1315,6 +1358,28 @@ static tls_key_op_result_t tls_cert_verify_root_entry(
         root_key->ec.len = point_len;
         root_key->ec.pub = entry->key;
         root_key->ec.priv = NULL;
+        rc = tls_cert_verify_pending_link(ctx, w, root_key, offload);
+        tls_scratch_free(root_key, sizeof(*root_key));
+        return rc;
+    }
+    if (alg == TLS_CERT_SIG_MLDSA44)
+    {
+        struct tls_key *root_key;
+        tls_key_op_result_t rc;
+
+        /* An ML-DSA-44 anchor is used only with the user's "Enable Pure
+         * ML-KEM/DSA"; otherwise it is an unsupported root. */
+        if (!ctx || !ctx->mldsa_enabled)
+            return TLS_KEY_OP_UNKNOWN;
+        if (key_len != TLS_MLDSA44_PK_LEN)
+            return TLS_KEY_OP_INVALID;
+        root_key = tls_scratch_alloc(sizeof(*root_key));
+        if (!root_key)
+            return TLS_KEY_OP_INVALID;
+        memset(root_key, 0, sizeof(*root_key));
+        root_key->type = TLS_KEY_TYPE_MLDSA44;
+        root_key->mldsa.pub = entry->key;
+        root_key->mldsa.priv = NULL;
         rc = tls_cert_verify_pending_link(ctx, w, root_key, offload);
         tls_scratch_free(root_key, sizeof(*root_key));
         return rc;
@@ -1449,6 +1514,12 @@ static void tls_cert_job_free(struct tls_cert_job *job)
                                      job->link.pending_sig_len);
         mem_buffer_custom_free(job->link.pending_sig);
     }
+    if (job->link.pending_tbs)
+    {
+        mem_stats_tls_direct_release(job->link.pending_tbs_len,
+                                     job->link.pending_tbs_len);
+        mem_buffer_custom_free(job->link.pending_tbs);
+    }
     if (job->issuer_mat)
     {
         mem_stats_tls_direct_release(job->issuer_mat_len, job->issuer_mat_len);
@@ -1483,10 +1554,7 @@ static bool tls_cert_job_clone_key(struct tls_cert_job *job, const struct tls_ke
     size_t mat_len;
     uint8_t *mat;
 
-    if (src->type == TLS_KEY_TYPE_RSA)
-        mat_len = src->rsa.mod_len + src->rsa.exp_len;
-    else
-        mat_len = src->ec.len;
+    mat_len = tls_key_material_len(src);
     if (mat_len == 0)
         return false;
     mat = (uint8_t *)mem_buffer_custom_malloc(mat_len);
@@ -1502,6 +1570,12 @@ static bool tls_cert_job_clone_key(struct tls_cert_job *job, const struct tls_ke
         memcpy(mat + src->rsa.mod_len, src->rsa.exponent, src->rsa.exp_len);
         job->issuer.rsa.modulus = mat;
         job->issuer.rsa.exponent = mat + src->rsa.mod_len;
+    }
+    else if (src->type == TLS_KEY_TYPE_MLDSA44)
+    {
+        memcpy(mat, src->mldsa.pub, mat_len);
+        job->issuer.mldsa.pub = mat;
+        job->issuer.mldsa.priv = NULL;
     }
     else
     {
@@ -1544,6 +1618,16 @@ static bool tls_cert_job_root_ocsp_issuer(struct tls_cert_job *job,
         root_key->rsa.exponent = exp_be;
         root_key->rsa.mod_len = key_len > 3 ? key_len - 3 : 0;
         root_key->rsa.modulus = entry->key + 3;
+    }
+    else if (entry->alg_id == TLS_CERT_SIG_MLDSA44)
+    {
+        if (key_len != TLS_MLDSA44_PK_LEN)
+        {
+            tls_scratch_free(root_key, sizeof(*root_key));
+            return false;
+        }
+        root_key->type = TLS_KEY_TYPE_MLDSA44;
+        root_key->mldsa.pub = entry->key;
     }
     else
     {
@@ -1627,6 +1711,7 @@ static bool tls_cert_job_run_head(struct tls_handshake_context *ctx,
                 memcpy(query->issuer_key_hash,
                        job->link.pending_ocsp_issuer_key_hash, OCSP_SHA1_LEN);
                 query->issuer = job->issuer;
+                query->allow_mldsa = ctx->mldsa_enabled;
                 query->issuer_mat = job->issuer_mat;
                 query->issuer_mat_len = job->issuer_mat_len;
                 job->issuer_mat = NULL;
@@ -1677,11 +1762,13 @@ static bool tls_cert_job_enqueue(struct tls_cert_walker *w, const struct tls_key
     if (issuer && !tls_cert_job_clone_key(job, issuer))
     {
         job->link.pending_sig = NULL; /* still owned by the walker */
+        job->link.pending_tbs = NULL;
         tls_cert_job_free(job);
         ERROR_CODE(LWIP_E013B, 0x71);
         return false;
     }
     w->link.pending_sig = NULL; /* ownership moved to the job */
+    w->link.pending_tbs = NULL;
     w->link.pending_ocsp_url[0] = '\0';
     w->link.pending_ocsp_serial_len = 0;
 
@@ -1755,6 +1842,7 @@ static bool tls_cert_chain_verify_one(struct tls_cert_walker *w,
             w->link.pending_sig = NULL;
         }
         w->link.pending_sig_len = 0;
+        w->link.pending_tbs_len = 0; /* buffer, if any, moved to the job */
         w->link.pending_link = false;
         w->link.pending_sig_omitted = false;
         w->link.pending_sig_alg = TLS_ALG_UNKNOWN;
@@ -1769,6 +1857,32 @@ static bool tls_cert_chain_verify_one(struct tls_cert_walker *w,
         ERROR_CODE(LWIP_E013F, 0x0b);
         return false;
     }
+    /* Without the user's "Enable Pure ML-KEM/DSA", an ML-DSA-44 signature is
+     * an operation this handshake does not support (same as any other
+     * unimplemented OID). */
+    if (sig_alg == TLS_ALG_MLDSA44 && (!w->ctx || !w->ctx->mldsa_enabled))
+        sig_alg = TLS_ALG_UNKNOWN;
+    if (sig_alg == TLS_ALG_MLDSA44)
+    {
+        /* Pure ML-DSA cannot be pre-hashed without the issuer key: keep the
+         * whole tbsCertificate for the link check. */
+        if (tbs_len == 0)
+        {
+            ERROR_CODE(LWIP_E0140, 0x0c);
+            return false;
+        }
+        w->link.pending_tbs = (uint8_t *)mem_buffer_custom_malloc(tbs_len);
+        if (!w->link.pending_tbs)
+        {
+            ERROR_CODE(LWIP_E0143, 0x0e);
+            return false;
+        }
+        mem_stats_tls_direct_add(tbs_len, tbs_len);
+        memcpy(w->link.pending_tbs, tbs, tbs_len);
+        w->link.pending_tbs_len = tbs_len;
+        memset(w->link.pending_tbs_digest, 0, sizeof(w->link.pending_tbs_digest));
+    }
+    else
     {
         uint8_t tbs_hash = (sig_alg == TLS_ALG_ECDSA_SECP384R1_SHA384)
             ? TLS_HASH_SHA384 : TLS_HASH_SHA256;
@@ -1798,7 +1912,12 @@ static bool tls_cert_chain_verify_one(struct tls_cert_walker *w,
         w->link.pending_sig_alg = sig_alg;
         w->link.pending_sig_omitted = true;
     }
-    else if (sig_len > RSA_MODULUS_MAX_SUPPORTED)
+    else if (sig_alg == TLS_ALG_MLDSA44 && sig_len != TLS_MLDSA44_SIG_LEN)
+    {
+        ERROR_CODE(LWIP_E0142, 0x0d);
+        return false;
+    }
+    else if (sig_len > RSA_MODULUS_MAX_SUPPORTED && sig_alg != TLS_ALG_MLDSA44)
     {
         if (sig_alg != TLS_ALG_RSA_PKCS1_SHA256 &&
             sig_alg != TLS_ALG_RSA_PSS_RSAE_SHA256)
@@ -1913,10 +2032,16 @@ static bool tls_cert_walker_validate_one(struct tls_cert_walker *w)
         ERROR_CODE(LWIP_E0144, 0x01);
         return false;
     }
-    if (cert.pubkey.type == TLS_KEY_TYPE_UNKNOWN ||
-        ((cert.pubkey.type == TLS_KEY_TYPE_RSA)
-             ? cert.pubkey.rsa.mod_len == 0 : cert.pubkey.ec.len == 0))
+    if (tls_key_material_len(&cert.pubkey) == 0)
     {
+        ERROR_CODE(LWIP_E0145, 0x02);
+        return false;
+    }
+    /* ML-DSA-44 keys only with the user's "Enable Pure ML-KEM/DSA". */
+    if (cert.pubkey.type == TLS_KEY_TYPE_MLDSA44 &&
+        (!w->ctx || !w->ctx->mldsa_enabled))
+    {
+        w->fail_alert = TLS_ALERT_UNSUPPORTED_CERTIFICATE;
         ERROR_CODE(LWIP_E0145, 0x02);
         return false;
     }
@@ -1985,11 +2110,7 @@ static bool tls_cert_walker_validate_one(struct tls_cert_walker *w)
      * and mark it allocated=true for tls_handshake_cleanup(). */
     if (is_leaf && w->ctx && w->ctx->leaf_pubkey.type == TLS_KEY_TYPE_UNKNOWN)
     {
-        size_t mat_len = 0;
-        if (cert.pubkey.type == TLS_KEY_TYPE_RSA)
-            mat_len = cert.pubkey.rsa.mod_len + cert.pubkey.rsa.exp_len;
-        else if (cert.pubkey.ec.len)
-            mat_len = cert.pubkey.ec.len;
+        size_t mat_len = tls_key_material_len(&cert.pubkey);
 
         if (mat_len == 0)
         {
@@ -2017,6 +2138,12 @@ static bool tls_cert_walker_validate_one(struct tls_cert_walker *w)
             w->ctx->leaf_pubkey.rsa.mod_len  = cert.pubkey.rsa.mod_len;
             w->ctx->leaf_pubkey.rsa.exponent = mat + cert.pubkey.rsa.mod_len;
             w->ctx->leaf_pubkey.rsa.exp_len  = cert.pubkey.rsa.exp_len;
+        }
+        else if (cert.pubkey.type == TLS_KEY_TYPE_MLDSA44)
+        {
+            memcpy(mat, cert.pubkey.mldsa.pub, mat_len);
+            w->ctx->leaf_pubkey.mldsa.pub  = mat;
+            w->ctx->leaf_pubkey.mldsa.priv = NULL;
         }
         else
         {
@@ -3631,9 +3758,12 @@ bool tls_send_client_hello(
      * the cipher-suite vector by two bytes. */
     size_t cs_extra = ctx->psk_mode ? 0u : 2u;
     size_t groups_extra = groups_len - sizeof(x25519_first_groups);
+    /* With ML-DSA enabled ("Enable Pure ML-KEM/DSA") both signature lists
+     * lead with mldsa44 (0x0904, draft-ietf-tls-mldsa): two bytes each. */
+    size_t sigalg_extra = ctx->mldsa_enabled ? 4u : 0u;
     size_t template_len = sizeof(hello_template) -
         (HELLO_KEY_SHARE_EXT_END - HELLO_KEY_SHARE_EXT_OFFSET) +
-        KEY_SHARE_HEADER_LEN + share_len + cs_extra + groups_extra;
+        KEY_SHARE_HEADER_LEN + share_len + cs_extra + groups_extra + sigalg_extra;
 
     size_t offset = 0;
     size_t msg_start = 4; /* After handshake header */
@@ -3834,8 +3964,29 @@ bool tls_send_client_hello(
            use_p256_share ? ctx->p256_public : ctx->ecdhe_public,
            share_len);
     offset += share_len;
-    memcpy(out + offset, hello_template + HELLO_KEY_SHARE_EXT_END,
-           sizeof(hello_template) - HELLO_KEY_SHARE_EXT_END);
+    /* The template tail is signature_algorithms, signature_algorithms_cert
+     * and record_size_limit, in that order. */
+    _Static_assert(sizeof(hello_template) - HELLO_KEY_SHARE_EXT_END == 12 + 14 + 6,
+                   "ClientHello template tail layout changed");
+    if (ctx->mldsa_enabled)
+    {
+        static const uint8_t mldsa_tail[] = {
+            /* signature_algorithms: mldsa44, then the classical list */
+            0x00, 0x0d, 0x00, 0x0a, 0x00, 0x08,
+            0x09, 0x04, 0x04, 0x03, 0x08, 0x04, 0x05, 0x03,
+            /* signature_algorithms_cert: mldsa44, then the classical list */
+            0x00, 0x32, 0x00, 0x0c, 0x00, 0x0a,
+            0x09, 0x04, 0x04, 0x01, 0x08, 0x04, 0x04, 0x03, 0x05, 0x03,
+            /* record_size_limit: 4096 bytes (RFC 8449) */
+            0x00, 0x1c, 0x00, 0x02, TLS_RECORD_SIZE_LIMIT_4096_HI, TLS_RECORD_SIZE_LIMIT_4096_LO
+        };
+        memcpy(out + offset, mldsa_tail, sizeof(mldsa_tail));
+    }
+    else
+    {
+        memcpy(out + offset, hello_template + HELLO_KEY_SHARE_EXT_END,
+               sizeof(hello_template) - HELLO_KEY_SHARE_EXT_END);
+    }
     memcpy(out + HELLO_RANDOM_OFFSET, ctx->client_random, 32);
     offset = template_len;
     size_t ext_len_offset = HELLO_EXT_LEN_OFFSET + cs_extra;
@@ -5135,6 +5286,7 @@ static bool tls_recv_encrypted_extensions(
 /* TLS 1.3 code points for CertificateVerify signature schemes. */
 #define TLS_SIG_ECDSA_SECP256R1_SHA256 0x0403
 #define TLS_SIG_ECDSA_SECP384R1_SHA384 0x0503
+#define TLS_SIG_MLDSA44                0x0904 /* draft-ietf-tls-mldsa */
 
 /**
  * @brief Parse a TLS 1.3 server CertificateRequest.
@@ -5740,6 +5892,53 @@ done:
  *
  * Supports rsa_pss_rsae_sha256, ecdsa_secp256r1_sha256, and ecdsa_secp384r1_sha384.
  */
+/* Verify a TLS 1.3 server CertificateVerify signed with ML-DSA-44 (mldsa44,
+ * 0x0904, draft-ietf-tls-mldsa). Pure ML-DSA with an empty context over
+ *
+ *     content = 64 spaces || "TLS 1.3, server CertificateVerify" || 0x00
+ *               || Transcript-Hash(ClientHello..Certificate)
+ *
+ * streamed into the verifier; there is no separate pre-hash. */
+static bool tls_certverify_mldsa44(struct tls_handshake_context *ctx,
+                                   const uint8_t *sig, size_t sig_len)
+{
+    static const char ctx_label[] = "TLS 1.3, server CertificateVerify";
+    static const uint8_t spaces[64] = {[0 ... 63] = 0x20};
+    static const uint8_t zero = 0;
+    struct {
+        struct tls_mldsa44_verify_ctx v;
+        uint8_t transcript[TLS_HASH_MAX_DIGEST_LEN];
+    } *cv;
+    bool ok;
+
+    if (!ctx || !ctx->mldsa_enabled || ctx->leaf_pubkey.type != TLS_KEY_TYPE_MLDSA44 ||
+        !ctx->leaf_pubkey.mldsa.pub || !sig || sig_len != TLS_MLDSA44_SIG_LEN ||
+        !ctx->transcript_hash ||
+        (ctx->hash_len != TLS_SHA256_DIGEST_LEN && ctx->hash_len != TLS_SHA384_DIGEST_LEN))
+    {
+        ERROR_CODE(LWIP_E01F6, 0x85);
+        return false;
+    }
+    cv = tls_scratch_alloc(sizeof(*cv));
+    if (!cv)
+    {
+        ERROR_CODE(LWIP_E01F9, 0x88);
+        return false;
+    }
+    ok = transcript_hash_digest(ctx->transcript_hash, cv->transcript) &&
+         tls_mldsa44_verify_init(&cv->v, ctx->leaf_pubkey.mldsa.pub, TLS_MLDSA44_PK_LEN,
+                                 NULL, 0) &&
+         tls_mldsa44_verify_update(&cv->v, spaces, sizeof(spaces)) &&
+         tls_mldsa44_verify_update(&cv->v, (const uint8_t *)ctx_label,
+                                   sizeof(ctx_label) - 1) &&
+         tls_mldsa44_verify_update(&cv->v, &zero, 1) &&
+         tls_mldsa44_verify_update(&cv->v, cv->transcript, ctx->hash_len);
+    /* final() wipes the context either way; a failed update poisons it. */
+    ok = tls_mldsa44_verify_final(&cv->v, sig, sig_len) && ok;
+    tls_scratch_free(cv, sizeof(*cv));
+    return ok;
+}
+
 static bool tls_recv_certificate_verify(
     struct tls_handshake_context *ctx,
     const uint8_t *data,
@@ -5810,6 +6009,11 @@ static bool tls_recv_certificate_verify(
         break;
     case TLS_SIG_ECDSA_SECP384R1_SHA384:
         sig_ok = tls_certverify_ecdsa_p384_sha384(ctx, data + offset, sig_len);
+        break;
+    case TLS_SIG_MLDSA44:
+        /* Offered only with "Enable Pure ML-KEM/DSA"; refused otherwise. */
+        sig_ok = ctx->mldsa_enabled &&
+                 tls_certverify_mldsa44(ctx, data + offset, sig_len);
         break;
     default:
         /* Unsupported algorithm — fail closed. */
@@ -8484,15 +8688,13 @@ void tls_handshake_cleanup(struct tls_handshake_context *ctx)
         /* Key material was heap-copied in tls_cert_walker_validate_one.
          * The allocation covers both modulus and exponent (or EC point)
          * contiguously; free via the modulus pointer (always the start). */
-        bool is_rsa = ctx->leaf_pubkey.type == TLS_KEY_TYPE_RSA;
-        size_t mat_len = is_rsa
-            ? ctx->leaf_pubkey.rsa.mod_len + ctx->leaf_pubkey.rsa.exp_len
-            : ctx->leaf_pubkey.ec.len;
+        size_t mat_len = tls_key_material_len(&ctx->leaf_pubkey);
         if (mat_len > 0)
         {
-            const uint8_t *mat = is_rsa
-                                 ? ctx->leaf_pubkey.rsa.modulus
-                                 : ctx->leaf_pubkey.ec.pub;
+            const uint8_t *mat =
+                ctx->leaf_pubkey.type == TLS_KEY_TYPE_RSA ? ctx->leaf_pubkey.rsa.modulus
+                : ctx->leaf_pubkey.type == TLS_KEY_TYPE_MLDSA44 ? ctx->leaf_pubkey.mldsa.pub
+                : ctx->leaf_pubkey.ec.pub;
             mem_stats_tls_direct_release(mat_len, mat_len);
             mem_buffer_custom_free((void *)mat);
         }

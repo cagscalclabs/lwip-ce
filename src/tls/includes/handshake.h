@@ -149,6 +149,7 @@ extern "C"
 #define TLS_ALERT_RECORD_OVERFLOW 0x16
 #define TLS_ALERT_HANDSHAKE_FAILURE 0x28
 #define TLS_ALERT_BAD_CERTIFICATE      0x2A
+#define TLS_ALERT_UNSUPPORTED_CERTIFICATE 0x2B
 #define TLS_ALERT_CERTIFICATE_REVOKED  0x2C
 #define TLS_ALERT_CERTIFICATE_EXPIRED  0x2D
 #define TLS_ALERT_UNKNOWN_CA 0x30
@@ -320,6 +321,11 @@ extern "C"
          * group was selected (ecdhe_shared then holds the 32-byte ML-KEM ss). */
         uint8_t  mlkem512_mode;
         uint8_t  mlkem768_mode;
+        /* ML-DSA-44 signatures (draft-ietf-tls-mldsa mldsa44 = 0x0904 in
+         * CertificateVerify, RFC 9881 id-ml-dsa-44 in certificates). Set only
+         * from the user's "Enable Pure ML-KEM/DSA" setting; false (default)
+         * leaves the ClientHello unchanged and treats ML-DSA as unsupported. */
+        bool     mldsa_enabled;
         bool     mlkem_negotiated;
         uint16_t hybrid_state_set;
         /* Crypto offload (wireless/crypto.h): the X25519 job in flight, the
@@ -665,6 +671,7 @@ extern "C"
         struct tls_key issuer;
         uint8_t *issuer_mat;
         size_t issuer_mat_len;
+        bool allow_mldsa;   /* handshake's mldsa_enabled, for the response */
     };
 
 

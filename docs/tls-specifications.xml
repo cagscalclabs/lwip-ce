@@ -1457,9 +1457,9 @@
   <requirement>
     <ref>Project policy</ref>
     <section>Standalone ML-KEM key exchange controlled only by the user settings</section>
-    <location>src/apps/altcp_tls/altcp_tls_ce.c: altcp_tls_ce_apply_mlkem_policy; src/core/app_config.c: LWIP_CFG_ID_MLKEM512_ENABLED, LWIP_CFG_ID_MLKEM768_ENABLED; src/main.c: ROW_MLKEM768_ENABLED, ROW_MLKEM512_ENABLED - standalone ML-KEM policy source</location>
+    <location>src/apps/altcp_tls/altcp_tls_ce.c: altcp_tls_ce_apply_mlkem_policy; src/core/app_config.c: LWIP_CFG_ID_MLKEM512_ENABLED, LWIP_CFG_ID_MLKEM768_ENABLED; src/main.c: ROW_PURE_PQ_ENABLED - standalone ML-KEM policy source</location>
     <grade>COMPLIANT</grade>
-    <note>The standalone groups have no classical component, so each is opt-in: mlkem512 and mlkem768 are offered or accepted only when the user turns on "Pure ML-KEM-512" or "Pure ML-KEM-768" (lwIPCFG ids 18 and 19, default off). No public API lets an application enable, disable, or reorder them. With both settings off the ClientHello is unchanged, and the hybrid groups behave exactly as before. Evidence: tests/host/tls_mlkem_pure state test_default_client_hello (default lwIPCFG, hybrid only, and both groups enabled through a persisted lwIPCFG and parse_serialized_config).</note>
+    <note>The standalone groups have no classical component, so each is opt-in: mlkem512 and mlkem768 are offered or accepted only when the user turns on "Enable Pure ML-KEM/DSA" (one setting stored as lwIPCFG ids 18 and 19, which are set or cleared together; an older lwIPCFG with only one of them set is normalized to both; default off). No public API lets an application enable, disable, or reorder them. With both settings off the ClientHello is unchanged, and the hybrid groups behave exactly as before. Evidence: tests/host/tls_mlkem_pure state test_default_client_hello (default lwIPCFG, hybrid only, both groups enabled through a persisted lwIPCFG and parse_serialized_config, and a legacy single-group lwIPCFG normalized to both).</note>
   </requirement>
   <requirement>
     <ref>Project policy</ref>

@@ -12,7 +12,7 @@ from typing import Any
 
 # Captures list primitives in XTIMING's run order. Reports from builds before
 # the post-quantum rows carry only the first LEGACY_COUNT entries, those from
-# before MLKEM512-D the first PQ768_COUNT, and those from before MLDSA44-SG the
+# before MLKEM512-D the first PQ768_COUNT, and those from before MLDSA44-KG the
 # first PQ512_COUNT; all four lengths are accepted and each primitive is
 # summarized over the profiles that measured it.
 PRIMITIVES = (
@@ -34,16 +34,15 @@ PRIMITIVES = (
     "HYB-FIN",
     "SHA3-256",
     "MLKEM512-D",
-    "MLDSA44-SG",
+    "MLDSA44-KG",
 )
 LEGACY_COUNT = 14
 # Reports from before MLKEM512-D was appended carry the first 17 entries.
 PQ768_COUNT = 17
-# Reports from before MLDSA44-SG was appended carry the first 18 entries.
+# Reports from before MLDSA44-KG was appended carry the first 18 entries.
 PQ512_COUNT = 18
 
-# CPU-cycle rows, appended after the base rows (and after MLDSA44-SG in
-# MLDSA=1 builds). LEAKCTL-CYC is a deliberately leaky positive control: it
+# CPU-cycle rows, appended after the base rows (and after MLDSA44-KG). LEAKCTL-CYC is a deliberately leaky positive control: it
 # must FAIL the differential test, or the harness lacks the sensitivity to
 # make the other rows' passes meaningful.
 CYCLE_PRIMITIVES = (
@@ -57,6 +56,12 @@ CYCLE_PRIMITIVES = (
     "AESCCM-D-CYC",
 )
 POSITIVE_CONTROLS = frozenset({"LEAKCTL-CYC"})
+# Rows reported but not graded. MLDSA44-KG uses one fixed seed per class, and
+# ML-DSA keygen's rejection sampling (ExpandA/ExpandS) runs a seed-dependent
+# number of SHAKE blocks, which FIPS 204 permits: the rejected bytes are
+# discarded. The classes therefore differ by design.
+INFORMATIONAL = frozenset({"MLDSA44-KG"})
+UNGRADED = POSITIVE_CONTROLS | INFORMATIONAL
 ALL_PRIMITIVES = PRIMITIVES + CYCLE_PRIMITIVES
 _BASE = PRIMITIVES[:PQ512_COUNT]
 # Every row layout a capture may have, in run order.
@@ -212,10 +217,10 @@ def load_profiles(stats_dir: Path) -> list[dict[str, Any]]:
 
 
 def summarize_scope(name: str, profiles: list[dict[str, Any]]) -> dict[str, Any]:
-    # Positive controls fail by design; they are reported per primitive, not
-    # counted against the pass rate.
+    # Positive controls fail by design and informational rows are not graded;
+    # both are reported per primitive, not counted against the pass rate.
     rows = [row for profile in profiles for row in profile["primitives"]
-            if row["name"] not in POSITIVE_CONTROLS]
+            if row["name"] not in UNGRADED]
     evaluations = len(rows)
     standard_passes = sum(row["robust"]["differential_pass"] for row in rows)
     rigorous_passes = sum(row["rigorous"]["differential_pass"] for row in rows)
@@ -240,6 +245,7 @@ def summarize_primitive(name: str, profiles: list[dict[str, Any]]) -> dict[str, 
     return {
         "primitive": name,
         "positive_control": name in POSITIVE_CONTROLS,
+        "informational": name in INFORMATIONAL,
         "profiles": len(rows),
         "standard_passes": standard_passes,
         "standard_failures": len(rows) - standard_passes,
@@ -305,6 +311,8 @@ def timing_result(primitive: dict[str, Any]) -> str:
         if primitive["standard_passes"] == 0:
             return "✅ Control detected"
         return "❌ Control not detected"
+    if primitive.get("informational"):
+        return "ℹ️ Informational (not graded)"
     if primitive["standard_failures"]:
         return "❌ Fail"
     if (primitive["worst_standard_over_percent"] > 50.0
@@ -402,6 +410,7 @@ def write_csv(path: Path, report: dict[str, Any]) -> None:
     fields = [
         "primitive",
         "positive_control",
+        "informational",
         "profiles",
         "standard_passes",
         "standard_failures",

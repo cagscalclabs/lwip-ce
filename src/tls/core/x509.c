@@ -7,6 +7,7 @@
 #include "../includes/bytes.h"
 #include "../includes/hash.h"
 #include "../includes/rsa.h"
+#include "../includes/mldsa.h"
 #include "../includes/x509.h"
 #include "x509_internal.h"
 #include "ip_identity.h"
@@ -1940,6 +1941,7 @@ bool tls_x509_parse_certificate(const uint8_t *cert_der, size_t cert_len,
             static const uint8_t p256_oid[] = {TLS_OID_SECP256R1_BYTES};
             static const uint8_t p384_oid[] = {TLS_OID_SECP384R1_BYTES};
             static const uint8_t pss_oid[] = {TLS_OID_RSASSA_PSS_BYTES};
+            static const uint8_t mldsa44_oid[] = {TLS_OID_ML_DSA_44_BYTES};
             tls_alg_t alg = TLS_ALG_UNKNOWN;
             if (scratch_alg.len == sizeof(rsa_oid) &&
                 !memcmp(scratch_alg.data, rsa_oid, sizeof(rsa_oid)) &&
@@ -1971,10 +1973,22 @@ bool tls_x509_parse_certificate(const uint8_t *cert_der, size_t cert_len,
                 }
                 alg = TLS_ALG_RSA_PSS_RSAE_SHA256;
             }
+            else if (scratch_alg.len == sizeof(mldsa44_oid) &&
+                     !memcmp(scratch_alg.data, mldsa44_oid, sizeof(mldsa44_oid)))
+            {
+                /* RFC 9881: parameters MUST be absent. */
+                if (scratch_param.data || scratch_param.len || scratch_param.tag)
+                {
+                    ERROR_CODE(LWIP_E02ED, 0x4b);
+                    return false;
+                }
+                alg = TLS_ALG_MLDSA44;
+            }
             out->pubkey.type = alg == TLS_ALG_RSA_PKCS1_SHA256 ? TLS_KEY_TYPE_RSA
                 : alg == TLS_ALG_RSA_PSS_RSAE_SHA256     ? TLS_KEY_TYPE_RSA
                 : alg == TLS_ALG_ECDSA_SECP256R1_SHA256   ? TLS_KEY_TYPE_EC_P256
                 : alg == TLS_ALG_ECDSA_SECP384R1_SHA384   ? TLS_KEY_TYPE_EC_P384
+                : alg == TLS_ALG_MLDSA44                  ? TLS_KEY_TYPE_MLDSA44
                 : TLS_KEY_TYPE_UNKNOWN;
             out->pubkey.allocated = false;
 
@@ -2038,6 +2052,20 @@ bool tls_x509_parse_certificate(const uint8_t *cert_der, size_t cert_len,
                 /* Raw SubjectPublicKey (BIT STRING body, skip unused-bits byte). */
                 out->subject_pubkey_raw     = spki_bits.value + 1;
                 out->subject_pubkey_raw_len = spki_bits.len  - 1;
+            }
+            else if (alg == TLS_ALG_MLDSA44)
+            {
+                /* RFC 9881: the BIT STRING holds the raw 1312-byte public key
+                 * (no inner encoding) after a zero unused-bits byte. */
+                if (spki_bits.len != 1u + TLS_MLDSA44_PK_LEN || spki_bits.value[0] != 0)
+                {
+                    ERROR_CODE(LWIP_E02F3, 0x50);
+                    return false;
+                }
+                out->pubkey.mldsa.pub  = spki_bits.value + 1;
+                out->pubkey.mldsa.priv = NULL;
+                out->subject_pubkey_raw     = spki_bits.value + 1;
+                out->subject_pubkey_raw_len = TLS_MLDSA44_PK_LEN;
             }
             /* else: unknown alg — pubkey fields remain zeroed; callers that
              * need to verify will fail via tls_key_verify returning UNKNOWN. */
@@ -2248,6 +2276,9 @@ static const uint8_t oid_ecdsa_sha256[] = {
 static const uint8_t oid_ecdsa_sha384[] = {
     TLS_OID_ECDSA_WITH_SHA384_BYTES
 };
+static const uint8_t oid_ml_dsa_44[] = {
+    TLS_OID_ML_DSA_44_BYTES
+};
 
 tls_alg_t tls_x509_oid_to_sig_alg(const uint8_t *oid, size_t oid_len)
 {
@@ -2282,6 +2313,14 @@ tls_alg_t tls_x509_oid_to_sig_alg(const uint8_t *oid, size_t oid_len)
         memcmp(oid, oid_ecdsa_sha384, oid_len) == 0)
     {
         return TLS_ALG_ECDSA_SECP384R1_SHA384;
+    }
+    /* id-ml-dsa-44 (RFC 9881) names both the key and the signature. Whether
+     * a handshake accepts it is the caller's policy (the user's "Enable Pure
+     * ML-KEM/DSA" setting), not the parser's. */
+    if (oid_len == sizeof(oid_ml_dsa_44) &&
+        memcmp(oid, oid_ml_dsa_44, oid_len) == 0)
+    {
+        return TLS_ALG_MLDSA44;
     }
     return TLS_ALG_UNKNOWN;
 }
@@ -2408,7 +2447,8 @@ bool tls_x509_signature_algorithm(const struct tls_asn1_tlv *identifier,
             if (!tls_asn1_next(&c, &param) ||
                 (scheme == TLS_ALG_RSA_PKCS1_SHA256 && (param.tag != ASN1_NULL || param.len)) ||
                 scheme == TLS_ALG_ECDSA_SECP256R1_SHA256 ||
-                scheme == TLS_ALG_ECDSA_SECP384R1_SHA384)
+                scheme == TLS_ALG_ECDSA_SECP384R1_SHA384 ||
+                scheme == TLS_ALG_MLDSA44 /* RFC 9881: parameters MUST be absent */)
             {
                 ERROR_CODE(LWIP_E030D, 0x65);
                 return false;
@@ -2436,6 +2476,17 @@ tls_key_op_result_t tls_x509_signature_verify(const uint8_t *content, size_t con
     if (!TLS_ALG_IS_SIGNING(alg))
     {
         return TLS_KEY_OP_UNKNOWN;
+    }
+
+    /* Pure ML-DSA-44 (FIPS 204, RFC 9881) signs the content itself with an
+     * empty context string; there is no pre-hash step. */
+    if (alg == TLS_ALG_MLDSA44)
+    {
+        if (!tls_key_supports_operation(key, alg) || !key->mldsa.pub)
+            return TLS_KEY_OP_INVALID;
+        return tls_mldsa44_verify(key->mldsa.pub, TLS_MLDSA44_PK_LEN, sig, sig_len,
+                                  NULL, 0, content, content_len)
+            ? TLS_KEY_OP_OK : TLS_KEY_OP_INVALID;
     }
 
     struct {
@@ -2592,6 +2643,10 @@ tls_key_op_result_t tls_x509_signature_verify_digest(const uint8_t digest[32],
             tls_scratch_free(rs, 96);
             return p384_ok ? TLS_KEY_OP_OK : TLS_KEY_OP_INVALID;
         }
+
+        case TLS_ALG_MLDSA44:
+            /* Pure ML-DSA has no digest form: use tls_x509_signature_verify. */
+            return TLS_KEY_OP_UNSUPPORTED;
 
         default:
             return TLS_KEY_OP_UNKNOWN;

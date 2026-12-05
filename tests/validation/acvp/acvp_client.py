@@ -77,10 +77,12 @@ OP_SHA3_256_MCT_ALT = 47 # seed (any length)                     -> MD[1000]
 OP_SHA3_512_MCT_ALT = 48 # seed (any length)                     -> MD[1000]
 OP_MLDSA44_KEYGEN = 49   # seed xi (32)                          -> pk || sk
 OP_MLDSA44_SIGVER = 50   # ctxLen(1)||ctx||pkLen(2)||pk||sigLen(2)||sig||msg -> 1 byte
+OP_MLDSA44_SIGGEN = 51   # ctxLen(1)||ctx||skLen(2)||sk||msg     -> deterministic sig
 
 # ML-DSA: the calculator implements ML-DSA-44 only (pure ML-DSA).
 MLDSA44_PK_LEN = 1312
 MLDSA44_SK_LEN = 2560
+MLDSA44_SIG_LEN = 2420
 
 # ML-KEM parameter sets the calculator implements (no ML-KEM-1024).
 MLKEM_SETS = {"ML-KEM-512": 0, "ML-KEM-768": 1}
@@ -319,12 +321,18 @@ def _mldsa_sigver_payload(pk: bytes, msg: bytes, sig: bytes, ctx: bytes) -> byte
             struct.pack("!H", len(sig)) + sig + msg)
 
 
-def _mldsa_vector_set(vector: dict, backend: Backend) -> dict:
-    """ML-DSA keyGen (from the seed) and sigVer (external interface, pure).
+def _mldsa_siggen_payload(sk: bytes, msg: bytes, ctx: bytes) -> bytes:
+    if len(ctx) > 255:
+        raise AcvpError("ML-DSA context string longer than 255 bytes")
+    return bytes([len(ctx)]) + ctx + struct.pack("!H", len(sk)) + sk + msg
 
-    sigGen is not registered: ACVP supplies the signing randomness (or asks
-    for the deterministic variant), and the release library only signs with
-    its own RNG, so it has no entry point that could answer those vectors."""
+
+def _mldsa_vector_set(vector: dict, backend: Backend) -> dict:
+    """ML-DSA keyGen (from the seed), sigGen and sigVer (external interface, pure).
+
+    sigGen is registered for the deterministic variant only (rnd = 0^32),
+    answered by tls_mldsa44_sign_deterministic(). The hedged signer draws rnd
+    from its own RNG, so it cannot answer vectors that supply rnd."""
     mode = vector.get("mode")
     groups = []
     for group in vector.get("testGroups", []):
@@ -338,6 +346,19 @@ def _mldsa_vector_set(vector: dict, backend: Backend) -> dict:
                     raise AcvpError("calculator returned a wrongly sized ML-DSA key pair")
                 tests.append({"tcId": test["tcId"], "pk": out[:MLDSA44_PK_LEN].hex().upper(),
                               "sk": out[MLDSA44_PK_LEN:].hex().upper()})
+        elif mode == "sigGen":
+            if group.get("signatureInterface") != "external" or group.get("preHash") != "pure":
+                raise AcvpError("only the external interface with pure ML-DSA is supported")
+            if group.get("deterministic") is not True:
+                raise AcvpError("only deterministic ML-DSA sigGen is supported")
+            for test in group.get("tests", []):
+                sk = bytes.fromhex(test.get("sk") or group["sk"])
+                sig = backend(OP_MLDSA44_SIGGEN, _mldsa_siggen_payload(
+                    sk, bytes.fromhex(test.get("message") or ""),
+                    bytes.fromhex(test.get("context") or "")))
+                if len(sig) != MLDSA44_SIG_LEN:
+                    raise AcvpError("calculator returned a wrongly sized ML-DSA signature")
+                tests.append({"tcId": test["tcId"], "signature": sig.hex().upper()})
         elif mode == "sigVer":
             if group.get("signatureInterface") != "external" or group.get("preHash") != "pure":
                 raise AcvpError("only the external interface with pure ML-DSA is supported")
@@ -990,6 +1011,14 @@ def reference_backend(operation: int, payload: bytes) -> bytes:
         (sig_len,) = struct.unpack("!H", payload[off:off + 2]); off += 2
         sig = payload[off:off + sig_len]; off += sig_len
         return bytes([_load_mldsa_ref().verify(pk, payload[off:], sig, ctx)])
+    if operation == OP_MLDSA44_SIGGEN:
+        if not payload:
+            raise AcvpError("short ML-DSA sigGen payload")
+        off = 1 + payload[0]
+        ctx = payload[1:off]
+        (sk_len,) = struct.unpack("!H", payload[off:off + 2]); off += 2
+        sk = payload[off:off + sk_len]; off += sk_len
+        return _load_mldsa_ref().sign(sk, payload[off:], ctx, bytes(32))
     if operation in (OP_MLKEM_DECAPS, OP_MLKEM_EK_CHECK, OP_MLKEM_DK_CHECK):
         mlkem_ref = _load_mlkem_ref()
         if not payload or payload[0] > 1:

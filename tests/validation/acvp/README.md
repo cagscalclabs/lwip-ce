@@ -27,11 +27,12 @@ Implemented ACVP adapters:
 - RSA PSS and PKCS#1 v1.5 signature verification with SHA2-256 and e=65537
 - P-256 ECDSA verification, deterministic ECDSA generation, and CDH component
 - X25519 shared-secret computation (`XECDH` SSC)
-- `ML-DSA` revision FIPS204 for ML-DSA-44: `keyGen` from a 32-byte seed, and
-  `sigVer` through the external, pure interface with contexts up to 255 bytes.
-  `sigGen` is not registered: the shipping library signs only in hedged mode
-  (fresh randomness), so ACVP's deterministic sigGen answers cannot be
-  reproduced. Expected answers come from the pure-Python FIPS 204 reference in
+- `ML-DSA` revision FIPS204 for ML-DSA-44: `keyGen` from a 32-byte seed,
+  `sigVer` through the external, pure interface with contexts up to 255 bytes,
+  and deterministic `sigGen` (external, pure, rnd = 0^32) through the public
+  `tls_mldsa44_sign_deterministic()`. Hedged signing (`tls_mldsa44_sign()`,
+  rnd from the RNG) has no known answer, so non-deterministic sigGen is not
+  registered. Expected answers come from the pure-Python FIPS 204 reference in
   `mldsa_ref.py`, which needs no `cryptography` support for ML-DSA
 
 The exact length and mode bounds are in `capabilities.json`. All private-key

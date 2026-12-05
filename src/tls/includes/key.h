@@ -41,6 +41,8 @@ typedef enum
 
 /** Key material type, independent of padding, hash, or cipher mode.
  * Zero initialization denotes an empty key. EC imports support P-256 and P-384.
+ * ML-DSA-44 keys are not imported from PEM/DER: fill the mldsa member from
+ * tls_mldsa44_keygen() output.
  */
 typedef enum
 {
@@ -49,6 +51,7 @@ typedef enum
     TLS_KEY_TYPE_EC_P256,
     TLS_KEY_TYPE_EC_P384,
     TLS_KEY_TYPE_AES,
+    TLS_KEY_TYPE_MLDSA44,
 } tls_key_type_t;
 
 /** Key material. Only the union member selected by type is valid.
@@ -81,6 +84,11 @@ struct tls_key
             size_t len;
             const uint8_t *data;
         } aes;
+        struct
+        {
+            const uint8_t *pub;    /**< TLS_MLDSA44_PK_LEN (1312) public-key bytes.             */
+            const uint8_t *priv;   /**< TLS_MLDSA44_SK_LEN (2560) private-key bytes, or NULL.   */
+        } mldsa;                   /**< Valid for TLS_ALG_MLDSA44.                              */
     };
 };
 
@@ -149,8 +157,10 @@ void tls_key_free(struct tls_key *key);
  * scheme's hash: SHA-256 for ECDSA P-256 and the RSA schemes, SHA-384 for
  * ecdsa_secp384r1_sha384. ECDSA signatures may be DER SEQUENCE
  * { INTEGER r, INTEGER s } (X.509/TLS wire format) or the raw 64/96-byte
- * r||s produced by tls_key_sign(). Only valid for signing-range algorithms
- * (TLS_ALG_IS_SIGNING).
+ * r||s produced by tls_key_sign(). TLS_ALG_MLDSA44 is pure ML-DSA-44
+ * (FIPS 204) with an empty context: the content is not pre-hashed, and the
+ * signature must be exactly TLS_MLDSA44_SIG_LEN (2420) bytes. Only valid for
+ * signing-range algorithms (TLS_ALG_IS_SIGNING).
  * @param alg Signature scheme to use; must be compatible with key->type.
  */
 tls_key_op_result_t tls_key_verify(const uint8_t *content, size_t content_len,
@@ -162,11 +172,14 @@ tls_key_op_result_t tls_key_verify(const uint8_t *content, size_t content_len,
  *
  * Supports ECDSA P-256/SHA-256 (64-byte output) and ECDSA P-384/SHA-384
  * (96-byte output) using RFC 6979 deterministic nonces. The output is the
- * raw r||s form; DER-encode it for X.509/TLS CertificateVerify. RSA private
- * signing is not implemented and returns TLS_KEY_OP_UNSUPPORTED.
+ * raw r||s form; DER-encode it for X.509/TLS CertificateVerify.
+ * TLS_ALG_MLDSA44 produces a hedged pure ML-DSA-44 signature (FIPS 204, fresh
+ * randomness at 128-bit strength, empty context) over the unhashed content.
+ * RSA private signing is not implemented and returns TLS_KEY_OP_UNSUPPORTED.
  * @param alg Signature scheme to use; must be compatible with key->type.
- * @p sig_len_out receives the number of bytes written on success (at least
- * 64 bytes for P-256, 96 for P-384).
+ * @p sig_out must hold the full signature: 64 bytes for P-256, 96 for P-384,
+ * TLS_MLDSA44_SIG_LEN (2420) for ML-DSA-44. @p sig_len_out receives the
+ * number of bytes written on success.
  */
 tls_key_op_result_t tls_key_sign(const uint8_t *content, size_t content_len,
                                   uint8_t *sig_out, size_t *sig_len_out,

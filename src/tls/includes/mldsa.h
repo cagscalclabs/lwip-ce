@@ -149,6 +149,18 @@ bool tls_mldsa44_sign(uint8_t sig[TLS_MLDSA44_SIG_LEN],
                       const uint8_t *msg, size_t msg_len,
                       const uint8_t *context, size_t context_len);
 
+/***************************************************************************
+ * @brief One-shot deterministic ML-DSA.Sign(sk, M, ctx): FIPS 204
+ *        Algorithm 2 with rnd = 0^32. The same (sk, M, ctx) always gives
+ *        the same signature. Prefer the hedged tls_mldsa44_sign(); this
+ *        exists for known-answer validation (ACVP sigGen) and for callers
+ *        with no usable RNG. Same failure behaviour as tls_mldsa44_sign().
+ */
+bool tls_mldsa44_sign_deterministic(uint8_t sig[TLS_MLDSA44_SIG_LEN],
+                                    const uint8_t *sk, size_t sk_len,
+                                    const uint8_t *msg, size_t msg_len,
+                                    const uint8_t *context, size_t context_len);
+
 /** Bytes of heap workspace taken by keygen / sign final / verify final. */
 size_t tls_mldsa44_workspace_size(void);
 

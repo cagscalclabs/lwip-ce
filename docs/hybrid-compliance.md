@@ -53,10 +53,10 @@ Tests are listed under [Test coverage](#test-coverage).
 | 4.2 | "both client and server MUST process the ECDH part as described in Section 4.2.8.2 of [RFC8446], including all validity checks, and abort with an illegal_parameter alert if it fails" | X25519: keys are fixed 32-byte strings. P-256: `tls_p256_secret` requires the 0x04 uncompressed prefix, x, y < p, the point on the curve, and a non-infinity result. A failure returns 0x2F on both sides. | prim: X25519 u = 0; P-256 0x02 prefix, off-curve, x ≥ p, server off-curve and identity give 0x2F. Calc unit: X25519 u = 0, P-256 off-curve and compressed prefix. |
 | 4.3 | "both client and server MUST calculate the ECDH part of the shared secret as described in Section 7.4.2 of [RFC8446], including the all-zero shared secret check for X25519, and abort the connection with an illegal_parameter alert if it fails" | `tls_x25519_secret` rejects an all-zero result (`x25519.s` `.checkNonzero`). The P-256 shared secret is the x-coordinate of a validated non-infinity point. The hybrid paths map a failure to 0x2F. | prim: low-order (u = 0) shares give 0x2F and the secret is zeroed |
 
-## Policy: Enable Post-Quantum
+## Policy: Enable Hybrid ML-KEM
 
-Only the end user decides. The system setting **Enable Post-Quantum** is a
-toggle in the lwIP-CE settings app, stored as `pq_enabled` in `lwIPCFG`
+Only the end user decides. The system setting **Enable Hybrid ML-KEM**
+("Hybrid Post-Quantum KEX") is a toggle in the lwIP-CE settings app, stored as `pq_enabled` in `lwIPCFG`
 (tagged setting id 17, default off):
 
 - on gives `TLS_HYBRID_PREFERRED` for every TLS config, client and server;
@@ -71,6 +71,11 @@ in `app_config.c`, and `ROW_PQ_ENABLED` in `src/main.c`.
 
 Tests: the NETTLS `pq` pass (client) and the NETSRV hybrid checks (server)
 both boot with an `lwIPCFG` that has only id 17 on.
+
+The non-hybrid algorithms have their own, separate setting, **Enable Pure
+ML-KEM/DSA** ("Post-Quantum KEX and Signing", lwIPCFG ids 18 and 19, both set
+or both clear, default off). It enables the standalone MLKEM768 and MLKEM512
+groups and ML-DSA-44 signatures; it has no effect on the hybrid groups.
 
 ## TLS 1.3 integration (RFC 8446, as applied to the new groups)
 

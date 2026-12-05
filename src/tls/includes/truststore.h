@@ -43,6 +43,8 @@ typedef enum
     TLS_CERT_SIG_RSA_PKCS1_SHA256     = 1, /* sha256WithRSAEncryption (PKCS#1 v1.5)   */
     TLS_CERT_SIG_ECDSA_SHA256         = 2, /* ecdsa-with-SHA256 (P-256)               */
     TLS_CERT_SIG_ECDSA_SHA384         = 3, /* ecdsa-with-SHA384 (P-384)               */
+    TLS_CERT_SIG_MLDSA44              = 4, /* id-ml-dsa-44 (RFC 9881), 1312-byte key;
+                                              used only with "Enable Pure ML-KEM/DSA" */
     TLS_CERT_SIG_UNKNOWN              = 0xFF
 } tls_cert_sig_alg_t;
 
@@ -79,6 +81,8 @@ struct tls_truststore_header
  *   RSA: uint8_t exp[3] (little-endian uint24) || uint8_t mod[key_len - 3]
  *   EC:  uint8_t point[key_len]  (uncompressed 0x04 || x || y; 65 bytes for
  *                                 P-256, 97 bytes for P-384)
+ *   ML-DSA-44: uint8_t pk[1312]  (FIPS 204 public key, RFC 9881 BIT STRING
+ *                                 body; used only with Pure ML-KEM/DSA on)
  * len covers the entire struct including the key[] bytes. */
 struct tls_truststore_entry
 {

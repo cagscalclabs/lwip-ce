@@ -40,8 +40,7 @@ enum
     ROW_TLS,
     ROW_OCSP_ENABLED,
     ROW_PQ_ENABLED,
-    ROW_MLKEM768_ENABLED,
-    ROW_MLKEM512_ENABLED,
+    ROW_PURE_PQ_ENABLED,
     ROW_CRYPTO_OFFLOAD,
     ROW_BRIDGE_RNG,
     ROW_PCAP_ENABLED,
@@ -509,12 +508,10 @@ static int build_menu(ui_item_t *items, uint8_t *roles, char *tz, size_t tz_size
     ADD(ROW_TLS, UI_ITEM_TOGGLE, "TLS", "Allow encrypted sockets", NULL, g_cfg.tls_enabled != 0, 0);
     ADD(ROW_OCSP_ENABLED, UI_ITEM_TOGGLE, "Revocation checking", "Check certificate status via OCSP", NULL,
         g_cfg.ocsp_enabled != 0, 0);
-    ADD(ROW_PQ_ENABLED, UI_ITEM_TOGGLE, "Enable Post-Quantum", "Hybrid ML-KEM key exchange", NULL,
+    ADD(ROW_PQ_ENABLED, UI_ITEM_TOGGLE, "Enable Hybrid ML-KEM", "Hybrid Post-Quantum KEX", NULL,
         g_cfg.pq_enabled != 0, 0);
-    ADD(ROW_MLKEM768_ENABLED, UI_ITEM_TOGGLE, "Pure ML-KEM-768", "Non-hybrid PQ TLS group", NULL,
-        (g_cfg.mlkem_groups & LWIP_CFG_MLKEM768) != 0, 0);
-    ADD(ROW_MLKEM512_ENABLED, UI_ITEM_TOGGLE, "Pure ML-KEM-512", "Non-hybrid PQ TLS group", NULL,
-        (g_cfg.mlkem_groups & LWIP_CFG_MLKEM512) != 0, 0);
+    ADD(ROW_PURE_PQ_ENABLED, UI_ITEM_TOGGLE, "Enable Pure ML-KEM/DSA", "Post-Quantum KEX and Signing", NULL,
+        lwip_app_config_pure_pq(&g_cfg), 0);
     ADD(ROW_CRYPTO_OFFLOAD, UI_ITEM_TOGGLE, "Crypto offload", "Bridge does TLS key math", NULL,
         g_cfg.crypto_offload != 0, 0);
     ADD(ROW_BRIDGE_RNG, UI_ITEM_TOGGLE, "Bridge TRNG", "Bridge supplies all randomness", NULL,
@@ -636,17 +633,10 @@ int main(void)
             if (enter || left || right)
                 g_cfg.pq_enabled = right ? 1 : left ? 0 : (uint8_t)!g_cfg.pq_enabled;
             break;
-        case ROW_MLKEM768_ENABLED:
+        case ROW_PURE_PQ_ENABLED:
             if (enter || left || right)
-                g_cfg.mlkem_groups = (uint8_t)((g_cfg.mlkem_groups & ~LWIP_CFG_MLKEM768) |
-                    ((right || (!left && !(g_cfg.mlkem_groups & LWIP_CFG_MLKEM768)))
-                         ? LWIP_CFG_MLKEM768 : 0));
-            break;
-        case ROW_MLKEM512_ENABLED:
-            if (enter || left || right)
-                g_cfg.mlkem_groups = (uint8_t)((g_cfg.mlkem_groups & ~LWIP_CFG_MLKEM512) |
-                    ((right || (!left && !(g_cfg.mlkem_groups & LWIP_CFG_MLKEM512)))
-                         ? LWIP_CFG_MLKEM512 : 0));
+                g_cfg.mlkem_groups = (right || (!left && !lwip_app_config_pure_pq(&g_cfg)))
+                    ? (uint8_t)LWIP_CFG_PURE_PQ : 0u;
             break;
         case ROW_CRYPTO_OFFLOAD:
             if (enter || left || right)

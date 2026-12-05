@@ -877,3 +877,4 @@ func,tls_mldsa44_verify,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/
 func,tls_mldsa44_workspace_size,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
 struct,tls_mldsa44_verify_ctx,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
 struct,tls_mldsa44_sign_ctx,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h
+func,tls_mldsa44_sign_deterministic,cryptography,src/tls/includes/mldsa.h,lwip/cryptography/mldsa.h

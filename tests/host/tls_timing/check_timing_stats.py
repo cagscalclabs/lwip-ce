@@ -31,6 +31,11 @@ CLASSES = ("best", "worst", "random", "edge")
 # the other rows' passes say nothing.
 POSITIVE_CONTROLS = frozenset({"LEAKCTL-CYC"})
 
+# Rows shown but never gated: MLDSA44-KG's classes use different fixed seeds,
+# and keygen's rejection sampling takes a seed-dependent time (FIPS 204 allows
+# it; rejected bytes are discarded), so its classes differ by design.
+INFORMATIONAL = frozenset({"MLDSA44-KG"})
+
 # Bar chart dimensions (characters)
 BAR_WIDTH = 40
 
@@ -144,6 +149,8 @@ def main() -> int:
             else:
                 status = "❌ FAIL (control NOT detected: harness insensitive)"
                 failing.append(name)
+        elif name in INFORMATIONAL:
+            status = "ℹ️  informational (not gated)"
         elif max_c6 >= FAIL_THRESHOLD:
             status = "❌ FAIL"
             failing.append(name)
@@ -177,6 +184,8 @@ def main() -> int:
         flag = ""
         if name in POSITIVE_CONTROLS:
             flag = " (positive control)" + (" ❌" if name in failing else "")
+        elif name in INFORMATIONAL:
+            flag = " (informational)"
         elif name in failing:
             flag = " ❌"
         elif name in warning_over50 or name in warning_c4:
@@ -193,11 +202,13 @@ def main() -> int:
     total = len(primitive_names)
     n_fail = len(failing)
     n_warn = len(warning_over50) + len(warning_c4)
-    n_pass = total - n_fail - len(warning_over50) - len(warning_c4)
+    n_info = sum(1 for name in primitive_names if name in INFORMATIONAL)
+    n_pass = total - n_fail - len(warning_over50) - len(warning_c4) - n_info
     # A detected control is shown with its own status; count it with the passes.
 
     print("=" * 72)
-    print(f"Result: {total} primitives — {n_pass} pass, {n_warn} warn, {n_fail} fail")
+    print(f"Result: {total} primitives — {n_pass} pass, {n_warn} warn, {n_fail} fail"
+          + (f", {n_info} informational" if n_info else ""))
     if warning_c4:
         print(f"  c=4 (rigorous) warnings: {', '.join(warning_c4)}")
     if warning_over50:

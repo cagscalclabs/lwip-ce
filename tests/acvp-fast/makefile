@@ -6,7 +6,7 @@ TESTS = test_sha2_256 test_sha2_384 test_sha2_512 \
         test_sha3_256 test_sha3_512 test_shake_128 test_shake_256 \
         test_mlkem test_tls13_kdf \
         test_hmac_sha3_256 test_hmac_sha3_512 \
-        test_mldsa_keygen test_mldsa_sigver
+        test_mldsa_keygen test_mldsa_sigver test_mldsa_siggen
 
 .PHONY: all clean $(TESTS)
 

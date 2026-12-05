@@ -402,7 +402,8 @@ static tls_ocsp_status_t ocsp_parse_response(const struct ocsp_http_job *job)
         job->response, job->response_len,
         job->query->serial, job->query->serial_len,
         job->query->issuer_name_hash, job->query->issuer_key_hash,
-        &job->query->issuer, lwip_sntp_get_unix_time());
+        &job->query->issuer, lwip_sntp_get_unix_time(),
+        job->query->allow_mldsa);
 }
 
 static bool ocsp_drain_response_pbuf(struct ocsp_http_job *job)

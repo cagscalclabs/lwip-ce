@@ -103,13 +103,15 @@ bool tls_ocsp_build_request(const uint8_t *serial, size_t serial_len,
                              const uint8_t  key_hash[OCSP_SHA1_LEN],
                              uint8_t **out, size_t *out_len);
 
-/** Parse and authenticate an issuer- or delegated-responder-signed response. */
+/** Parse and authenticate an issuer- or delegated-responder-signed response.
+ *  allow_mldsa: accept ML-DSA-44 response and responder-certificate
+ *  signatures (the user's "Enable Pure ML-KEM/DSA" setting). */
 tls_ocsp_status_t tls_ocsp_parse_response(
     const uint8_t *buf, size_t len,
     const uint8_t *serial, size_t serial_len,
     const uint8_t issuer_name_hash[OCSP_SHA1_LEN],
     const uint8_t issuer_key_hash[OCSP_SHA1_LEN],
     const struct tls_key *issuer_key,
-    uint32_t now_secs);
+    uint32_t now_secs, bool allow_mldsa);
 
 #endif /* TLS_OCSP_H */

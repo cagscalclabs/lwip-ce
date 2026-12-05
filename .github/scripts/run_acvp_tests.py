@@ -52,6 +52,7 @@ UNITS = (
     AcvpUnit("test_hmac_sha3_512", "HMAC-SHA3-512", None, "AVHS3512"),
     AcvpUnit("test_mldsa_keygen", "ML-DSA", "keyGen", "AVMLDKG"),
     AcvpUnit("test_mldsa_sigver", "ML-DSA", "sigVer", "AVMLDSV"),
+    AcvpUnit("test_mldsa_siggen", "ML-DSA", "sigGen", "AVMLDSG"),
 )
 
 

@@ -112,7 +112,8 @@ static void lwip_app_config_normalize(lwip_app_config_t *cfg)
                             LWIP_CFG_LOG_TLS);
 
     cfg->lwip_mem_cap = LWIP_CFG_MEM_CAP_DEF;
-    cfg->mlkem_groups &= (uint8_t)(LWIP_CFG_MLKEM512 | LWIP_CFG_MLKEM768);
+    /* One setting: either legacy per-group bit turns the pair on. */
+    cfg->mlkem_groups = (cfg->mlkem_groups & LWIP_CFG_PURE_PQ) ? (uint8_t)LWIP_CFG_PURE_PQ : 0u;
     if (cfg->log_verbosity > LWIP_CFG_LOG_VERBOSITY_MAX)
         cfg->log_verbosity = LWIP_CFG_LOG_VERBOSITY_DEFAULT;
     cfg->dst_enabled = cfg->dst_enabled ? 1u : 0u;

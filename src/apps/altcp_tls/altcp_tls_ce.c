@@ -874,7 +874,11 @@ static void altcp_tls_ce_open_window_for_record(altcp_tls_ce_state_t *state)
     if (want >= sizeof(header) &&
         pbuf_copy_partial(state->rx, header, sizeof(header), 0) == sizeof(header))
     {
-        size_t record = sizeof(header) + (((size_t)header[3] << 8) | (size_t)header[4]);
+        size_t payload = ((size_t)header[3] << 8) | (size_t)header[4];
+        /* An illegal length is rejected by the receive path from the header
+         * alone; never open the window for its claimed payload. */
+        size_t record = sizeof(header) +
+                        (payload > ALTCP_TLS_CE_MAX_RECORD_PLAINTEXT + 256u ? 0u : payload);
         if (want > record)
         {
             want = record;
@@ -1598,18 +1602,21 @@ static u8_t altcp_tls_ce_hybrid_mode(const struct altcp_tls_ce_config *config)
     return lwip_app_config_get()->pq_enabled ? TLS_HYBRID_PREFERRED : TLS_HYBRID_OFF;
 }
 
-/* Standalone ML-KEM groups (draft-ietf-tls-mlkem): likewise only the end
- * user's per-group settings, off by default. On means ENABLED: the client
- * advertises the group (reached through a HelloRetryRequest; ClientHello1
- * still carries the classical or hybrid share) and the server accepts it. */
+/* Pure post-quantum: likewise only the end user's "Enable Pure ML-KEM/DSA"
+ * setting, off by default. It enables, together, the standalone ML-KEM groups
+ * (draft-ietf-tls-mlkem: the client advertises them, reached through a
+ * HelloRetryRequest since ClientHello1 still carries the classical or hybrid
+ * share, and the server accepts them) and ML-DSA-44 signatures (mldsa44 in
+ * both signature lists; ML-DSA-44 leaf, intermediate and truststore root
+ * keys; ML-DSA-signed OCSP responses). */
 static void altcp_tls_ce_apply_mlkem_policy(const struct altcp_tls_ce_config *config,
                                             struct tls_handshake_context *ctx)
 {
-    const lwip_app_config_t *cfg = lwip_app_config_get();
-    ctx->mlkem512_mode = (config && (cfg->mlkem_groups & LWIP_CFG_MLKEM512))
+    const uint8_t mode = (config && lwip_app_config_pure_pq(lwip_app_config_get()))
         ? TLS_HYBRID_ENABLED : TLS_HYBRID_OFF;
-    ctx->mlkem768_mode = (config && (cfg->mlkem_groups & LWIP_CFG_MLKEM768))
-        ? TLS_HYBRID_ENABLED : TLS_HYBRID_OFF;
+    ctx->mlkem512_mode = mode;
+    ctx->mlkem768_mode = mode;
+    ctx->mldsa_enabled = mode != TLS_HYBRID_OFF;
 }
 
 static void altcp_tls_ce_apply_handshake_config(altcp_tls_ce_state_t *state)
@@ -2259,7 +2266,7 @@ static bool altcp_tls_ce_server_hello(struct altcp_pcb *conn, altcp_tls_ce_state
      * standalone MLKEM768 is 1088). */
     const u8_t hybrid_mode = altcp_tls_ce_hybrid_mode(conf);
     const lwip_app_config_t *app_cfg = lwip_app_config_get();
-    const bool kem_on = hybrid_mode || (conf && app_cfg->mlkem_groups != 0);
+    const bool kem_on = hybrid_mode || (conf && lwip_app_config_pure_pq(app_cfg));
     const size_t hello_cap = 5 + 128 +
         (kem_on ? TLS_HYBRID_SERVER_SHARE_MAX - 32 : 0);
     uint8_t *hello;
@@ -3240,17 +3247,19 @@ altcp_tls_ce_handle_rx_appldata_impl(struct altcp_pcb *conn, altcp_tls_ce_state_
         size_t rec_payload_len = ((size_t)header[3] << 8) | (size_t)header[4];
         size_t total_rec_len = 5 + rec_payload_len;
 
-        if ((size_t)state->rx->tot_len < total_rec_len)
-        {
-            break;
-        }
-
+        /* RFC 8446 5.2: reject an oversize length from the header alone,
+         * before buffering (or acking) any of the claimed payload. */
         if (rec_payload_len > ALTCP_TLS_CE_MAX_RECORD_PLAINTEXT + 256u)
         {
             (void)tls_send_fatal_alert(&state->tls_ctx,
                                        TLS_ALERT_RECORD_OVERFLOW);
             ALTCP_TLS_CE_ERROR_ABORT(LWIP_E003D, conn);
             return ERR_ABRT;
+        }
+
+        if ((size_t)state->rx->tot_len < total_rec_len)
+        {
+            break;
         }
         if (header[0] != TLS_CONTENT_TYPE_APPLICATION_DATA ||
             rec_payload_len == 0)

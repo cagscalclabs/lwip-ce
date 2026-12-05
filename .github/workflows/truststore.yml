@@ -26,7 +26,7 @@ env:
   #
   # Each entry must have:
   #   serialized_id:  integer written into tls_truststore_entry.alg_id (matches tls_cert_sig_alg_t)
-  #   key_type:       "rsa", "ec-p256" or "ec-p384" -- which root public key
+  #   key_type:       "rsa", "ec-p256", "ec-p384" or "ml-dsa-44" -- which root public key
   #                   type maps to this id
   #   oid:            ASN.1 dotted OID, for documentation/reference only
   #   display_name:   shown in the job summary
@@ -50,6 +50,13 @@ env:
       key_type: "ec-p384"
       oid: "1.2.840.10045.4.3.3"
       display_name: "ECDSA-SHA384 (P-384)"
+    # ML-DSA-44 (FIPS 204; RFC 9881 id-ml-dsa-44, parameters absent). Used on
+    # the calculator only while "Enable Pure ML-KEM/DSA" is on; otherwise the
+    # entry is never used.
+    - serialized_id: 4
+      key_type: "ml-dsa-44"
+      oid: "2.16.840.1.101.3.4.3.17"
+      display_name: "ML-DSA-44"
 
 jobs:
   truststore:
@@ -114,10 +121,12 @@ jobs:
           EC_P256_POINT_LEN = 65
           EC_P384_POINT_LEN = 97
           NAME_SHA1_LEN = 20
+          MLDSA44_PK_LEN = 1312
           # Fixed-size prefix before key[]: len(4) + subject Name digest(32) +
           # ski(32) + expiry_start(4) + expiry_end(4) + alg_id(1) +
           # SHA-1 subject Name(20) = 97
           ENTRY_FIXED_PREFIX = 4 + SUBJECT_LEN + SKI_LEN + 4 + 4 + 1 + NAME_SHA1_LEN
+          OID_MLDSA44 = bytes.fromhex("608648016503040311")  # 2.16.840.1.101.3.4.3.17
           INDEX_ENTRY_LEN = 32 + 2  # fixed key plus uint16 metadata offset
 
           def run_cmd(args, input_bytes=None):
@@ -185,6 +194,43 @@ jobs:
                   raise RuntimeError("missing Subject Name")
               name = cert[subject_start:subject_end]
               return hashlib.sha256(name).digest(), hashlib.sha1(name).digest()
+
+          def extract_spki_der(path):
+              """The exact DER SubjectPublicKeyInfo TLV, located by walking the
+              certificate rather than asking OpenSSL to decode the key, so key
+              types the runner's OpenSSL predates (ML-DSA) are still read."""
+              cert = run_cmd(["openssl", "x509", "-in", path, "-outform", "DER"])
+              tag, cert_body, cert_end = der_tlv(cert, 0)
+              if tag != 0x30 or cert_end != len(cert):
+                  raise RuntimeError("invalid Certificate DER")
+              tag, tbs_body, tbs_end = der_tlv(cert, cert_body)
+              if tag != 0x30:
+                  raise RuntimeError("missing TBSCertificate")
+              pos = tbs_body
+              tag, _value, end = der_tlv(cert, pos)
+              if tag == 0xa0:  # explicit version
+                  pos = end
+              # serialNumber, signature, issuer, validity, subject precede SPKI.
+              for _ in range(5):
+                  _tag, _value, pos = der_tlv(cert, pos)
+              tag, _value, spki_end = der_tlv(cert, pos)
+              if tag != 0x30 or spki_end > tbs_end:
+                  raise RuntimeError("missing SubjectPublicKeyInfo")
+              return bytes(cert[pos:spki_end])
+
+          def extract_mldsa44_pubkey(spki_der):
+              """Return the raw 1312-byte ML-DSA-44 key. RFC 9881: the
+              AlgorithmIdentifier has no parameters and the BIT STRING holds
+              the FIPS 204 encoding with no unused bits."""
+              _tag, spki_body, spki_end = der_tlv(spki_der, 0)
+              tag, alg_body, alg_end = der_tlv(spki_der, spki_body)
+              if tag != 0x30 or spki_der[alg_body:alg_end] != b"\x06\x09" + OID_MLDSA44:
+                  raise RuntimeError("ML-DSA-44 AlgorithmIdentifier must have absent parameters")
+              tag, bits, bits_end = der_tlv(spki_der, alg_end)
+              if (tag != 0x03 or bits_end != spki_end or
+                      bits_end - bits != 1 + MLDSA44_PK_LEN or spki_der[bits] != 0):
+                  raise RuntimeError("ML-DSA-44 public key is not 1312 bytes")
+              return spki_der[bits + 1:bits_end]
 
           def der_header(tag, length):
               if length < 0x80:
@@ -322,11 +368,13 @@ jobs:
                       subject_digest, name_sha1 = extract_subject_name_digests(path)
                       ski = extract_ski(path)
 
-                      pubkey_pem = run_cmd(["openssl", "x509", "-in", path, "-pubkey", "-noout"])
-                      pubkey_der = run_cmd(["openssl", "pkey", "-pubin", "-outform", "DER"], pubkey_pem)
+                      pubkey_der = extract_spki_der(path)
                       OID_RSA = bytes([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01])
                       OID_EC  = bytes([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01])
-                      if OID_RSA in pubkey_der:
+                      if OID_MLDSA44 in pubkey_der:
+                          key_type = "ml-dsa-44"
+                          key_bytes = extract_mldsa44_pubkey(pubkey_der)
+                      elif OID_RSA in pubkey_der:
                           key_type = "rsa"
                           exp_le, mod_be = extract_rsa_pubkey(path)
                           key_bytes = exp_le + mod_be

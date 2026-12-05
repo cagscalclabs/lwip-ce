@@ -290,7 +290,7 @@ static tls_ocsp_status_t parse(const uint8_t *p, size_t n)
                                        11,12,13,14,15,16,17,18,19,20},
                                    (const uint8_t[]){21,22,23,24,25,26,27,28,29,30,
                                        31,32,33,34,35,36,37,38,39,40},
-                                   &issuer, 1500);
+                                   &issuer, 1500, false);
 }
 
 static tls_ocsp_status_t parse_openssl(void)
@@ -300,7 +300,7 @@ static tls_ocsp_status_t parse_openssl(void)
     return tls_ocsp_parse_response(openssl_response, sizeof(openssl_response),
                                    serial, sizeof(serial),
                                    openssl_name_hash, openssl_key_hash,
-                                   &issuer, 1500);
+                                   &issuer, 1500, false);
 }
 
 static tls_ocsp_status_t parse_delegated(const uint8_t *p, size_t n)
@@ -311,7 +311,7 @@ static tls_ocsp_status_t parse_delegated(const uint8_t *p, size_t n)
                                    delegated_name_hash,
                                    (const uint8_t[]){21,22,23,24,25,26,27,28,29,30,
                                        31,32,33,34,35,36,37,38,39,40},
-                                   &issuer, 1500);
+                                   &issuer, 1500, false);
 }
 
 int main(void)

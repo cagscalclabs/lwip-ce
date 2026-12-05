@@ -51,9 +51,15 @@
 #define LWIP_CFG_FULL_CHAIN_VERIFY    (1u << 5)
 #define LWIP_CFG_LOG_TLS              (1u << 7) /* legacy config bit */
 
-/* lwip_app_config_t.mlkem_groups bits. */
+/* lwip_app_config_t.mlkem_groups bits. They are one setting, "Enable Pure
+ * ML-KEM/DSA": both bits are set or both clear (normalization turns either
+ * one alone, from an older lwIPCFG, into both). The two bits remain so older
+ * settings AppVars keep parsing. When on: the standalone MLKEM768 and
+ * MLKEM512 TLS groups and ML-DSA-44 certificate / CertificateVerify
+ * signatures. */
 #define LWIP_CFG_MLKEM512             (1u << 0)
 #define LWIP_CFG_MLKEM768             (1u << 1)
+#define LWIP_CFG_PURE_PQ              (LWIP_CFG_MLKEM512 | LWIP_CFG_MLKEM768)
 
 /* Legacy runtime fields retained for source compatibility. They are no longer
  * serialized into the settings AppVar. */
@@ -110,8 +116,14 @@ typedef struct lwip_app_config {
     uint8_t ocsp_enabled;   /* check certificate revocation via OCSP */
     uint8_t usermem_enabled; /* also allocate from spare user RAM */
     uint8_t usermem_max_kb;  /* how much of it, in KiB */
-    uint8_t pq_enabled;      /* post-quantum hybrid TLS key exchange (ML-KEM) */
+    uint8_t pq_enabled;      /* "Enable Hybrid ML-KEM": hybrid TLS key exchange */
 } lwip_app_config_t;
+
+/** "Enable Pure ML-KEM/DSA" (see LWIP_CFG_PURE_PQ). */
+static inline bool lwip_app_config_pure_pq(const lwip_app_config_t *cfg)
+{
+    return cfg && (cfg->mlkem_groups & LWIP_CFG_PURE_PQ) != 0;
+}
 
 void lwip_app_config_defaults(lwip_app_config_t *cfg);
 bool lwip_app_config_load(lwip_app_config_t *cfg);

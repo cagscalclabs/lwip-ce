@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
  if(expected==TLS_KEY_TYPE_RSA) { assert(key->rsa.mod_len==128); assert(key->rsa.exp_len==3); assert(key->rsa.exponent[0]==1 && key->rsa.exponent[1]==0 && key->rsa.exponent[2]==1); }
  else if(expected==TLS_KEY_TYPE_EC_P256) { assert(key->ec.len==65 && key->ec.pub[0]==4); }
  else if(expected==TLS_KEY_TYPE_EC_P384) { assert(key->ec.len==97 && key->ec.pub[0]==4); }
- tls_alg_t choices[]={TLS_ALG_RSA_PSS_RSAE_SHA256,TLS_ALG_RSA_PKCS1_SHA256,TLS_ALG_RSA_OAEP_SHA256,TLS_ALG_ECDSA_SECP256R1_SHA256,TLS_ALG_ECDSA_SECP384R1_SHA384,TLS_ALG_AES_128_GCM};
+ tls_alg_t choices[]={TLS_ALG_RSA_PSS_RSAE_SHA256,TLS_ALG_RSA_PKCS1_SHA256,TLS_ALG_RSA_OAEP_SHA256,TLS_ALG_ECDSA_SECP256R1_SHA256,TLS_ALG_ECDSA_SECP384R1_SHA384,TLS_ALG_AES_128_GCM,TLS_ALG_MLDSA44};
  for(size_t i=0;i<sizeof(choices)/sizeof(*choices);i++) {
   bool compatible=expected==TLS_KEY_TYPE_RSA ? i<3 : expected==TLS_KEY_TYPE_EC_P256 ? i==3 : expected==TLS_KEY_TYPE_EC_P384 ? i==4 : 0;
   assert(tls_key_supports_operation(key, choices[i])==compatible);

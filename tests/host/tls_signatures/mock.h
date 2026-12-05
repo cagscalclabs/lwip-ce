@@ -89,6 +89,49 @@ static bool tls_p384_verify(const uint8_t *sig, const uint8_t *hash, const uint8
 { (void)sig; (void)hash; (void)pub; return true; }
 static bool tls_p384_sign(uint8_t *sig, const uint8_t *hash, const uint8_t *priv)
 { (void)hash; (void)priv; memset(sig, 0x5b, 96); return true; }
+/* ML-DSA-44 (mldsa.h is not included: these mocks are static). A mock
+ * signature is valid when it is TLS_MLDSA44_SIG_LEN bytes starting 0x5D; the
+ * message the verifier saw is recorded so tests can check its framing. */
+#define TLS_MLDSA44_PK_LEN 1312
+#define TLS_MLDSA44_SK_LEN 2560
+#define TLS_MLDSA44_SIG_LEN 2420
+struct tls_mldsa44_verify_ctx { const uint8_t *pk; uint8_t state; };
+static uint8_t mldsa_mock_msg[8192];
+static size_t mldsa_mock_len;
+static unsigned mldsa_mock_calls;
+static bool mldsa_mock_append(const uint8_t *m, size_t n)
+{
+    if (n > sizeof(mldsa_mock_msg) - mldsa_mock_len) return false;
+    if (n) memcpy(mldsa_mock_msg + mldsa_mock_len, m, n);
+    mldsa_mock_len += n;
+    return true;
+}
+static bool mldsa_mock_sig_ok(const uint8_t *sig, size_t sig_len)
+{ mldsa_mock_calls++; return sig && sig_len == TLS_MLDSA44_SIG_LEN && sig[0] == 0x5D; }
+static bool tls_mldsa44_verify_init(struct tls_mldsa44_verify_ctx *c, const uint8_t *pk,
+                                    size_t pk_len, const uint8_t *ctx, size_t ctx_len)
+{
+    (void)ctx;
+    c->pk = pk; c->state = pk && pk_len == TLS_MLDSA44_PK_LEN && ctx_len == 0;
+    mldsa_mock_len = 0;
+    return c->state;
+}
+static bool tls_mldsa44_verify_update(struct tls_mldsa44_verify_ctx *c, const uint8_t *m, size_t n)
+{ if (!c->state || !mldsa_mock_append(m, n)) c->state = 0; return c->state; }
+static bool tls_mldsa44_verify_final(struct tls_mldsa44_verify_ctx *c, const uint8_t *sig, size_t n)
+{ bool ok = c->state && mldsa_mock_sig_ok(sig, n); memset(c, 0, sizeof(*c)); return ok; }
+static bool tls_mldsa44_verify(const uint8_t *pk, size_t pk_len, const uint8_t *sig, size_t sig_len,
+                               const uint8_t *ctx, size_t ctx_len, const uint8_t *m, size_t n)
+{
+    (void)ctx;
+    mldsa_mock_len = 0;
+    return pk && pk_len == TLS_MLDSA44_PK_LEN && ctx_len == 0 && mldsa_mock_append(m, n) &&
+           mldsa_mock_sig_ok(sig, sig_len);
+}
+static bool tls_mldsa44_sign(uint8_t *sig, const uint8_t *sk, size_t sk_len, const uint8_t *m,
+                             size_t n, const uint8_t *ctx, size_t ctx_len)
+{ (void)m; (void)n; (void)ctx; (void)ctx_len; if (!sk || sk_len != TLS_MLDSA44_SK_LEN) return false;
+  memset(sig, 0x5D, TLS_MLDSA44_SIG_LEN); return true; }
 static void tls_crypto_guard_enable(void) {}
 static void tls_crypto_guard_disable(void) {}
 /* No Wi-Fi bridge: every offload start returns 0, so the local code runs. */

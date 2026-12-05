@@ -33,6 +33,7 @@ typedef enum
     TLS_ALG_RSA_PKCS1_SHA256       = 0x01,
     TLS_ALG_ECDSA_SECP256R1_SHA256 = 0x02,
     TLS_ALG_ECDSA_SECP384R1_SHA384 = 0x03,
+    TLS_ALG_MLDSA44                = 0x04, /**< Pure ML-DSA-44 (FIPS 204), empty context. */
 
     /* Encryption / decryption. */
     TLS_ALG_AES_128_GCM            = 0x10,
@@ -76,6 +77,10 @@ typedef enum
     0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x02      /* 1.2.840.10045.4.3.2 */
 #define TLS_OID_ECDSA_WITH_SHA384_BYTES \
     0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x03      /* 1.2.840.10045.4.3.3 */
+/* id-ml-dsa-44 (RFC 9881): both the SubjectPublicKeyInfo algorithm and the
+ * signature algorithm; parameters MUST be absent. */
+#define TLS_OID_ML_DSA_44_BYTES \
+    0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x03,0x11 /* 2.16.840.1.101.3.4.3.17 */
 
 /* Hash, MAC, password KDF, and password-based encryption algorithms. */
 #define TLS_OID_SHA256_BYTES \

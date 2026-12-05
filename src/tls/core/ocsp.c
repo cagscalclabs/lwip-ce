@@ -6,6 +6,7 @@
 #include "../includes/asn1.h"
 #include "../includes/ocsp.h"
 #include "../includes/x509.h"
+#include "../includes/mldsa.h"
 #include "x509_internal.h"
 #include "ocsp_internal.h"
 
@@ -321,6 +322,10 @@ bool tls_ocsp_hash_key(const struct tls_key *key, uint8_t key_hash[OCSP_SHA1_LEN
     if (key->type == TLS_KEY_TYPE_EC_P256 || key->type == TLS_KEY_TYPE_EC_P384)
         return key->ec.pub && key->ec.len &&
                sha1_oneshot(key->ec.pub, key->ec.len, key_hash);
+    /* RFC 9881: the BIT STRING value is the raw ML-DSA-44 public key. */
+    if (key->type == TLS_KEY_TYPE_MLDSA44)
+        return key->mldsa.pub &&
+               sha1_oneshot(key->mldsa.pub, TLS_MLDSA44_PK_LEN, key_hash);
     if (key->type != TLS_KEY_TYPE_RSA || !key->rsa.modulus || !key->rsa.mod_len ||
         !key->rsa.exponent || !key->rsa.exp_len)
         return false;
@@ -531,13 +536,27 @@ static bool ocsp_responder_id_matches_cert(
     return false;
 }
 
+/* Signature check shared by the response and a delegated responder's
+ * certificate. ML-DSA-44 (either the scheme or the key) is refused unless the
+ * user's "Enable Pure ML-KEM/DSA" setting allowed it for this handshake. */
+static bool ocsp_signature_ok(const uint8_t *content, size_t content_len,
+                              const uint8_t *sig, size_t sig_len,
+                              const struct tls_key *key, tls_alg_t alg,
+                              bool allow_mldsa)
+{
+    if (!allow_mldsa && (alg == TLS_ALG_MLDSA44 || key->type == TLS_KEY_TYPE_MLDSA44))
+        return false;
+    return tls_x509_signature_verify(content, content_len, sig, sig_len, key, alg) ==
+           TLS_KEY_OP_OK;
+}
+
 static const struct tls_key *ocsp_delegated_responder_key(
     struct ocsp_parse_workspace *w,
     const struct tls_asn1_tlv *certs,
     const struct tls_asn1_tlv *responder_id,
     const uint8_t issuer_name_hash[OCSP_SHA1_LEN],
     const struct tls_key *issuer_key,
-    uint32_t now_secs)
+    uint32_t now_secs, bool allow_mldsa)
 {
     struct tls_asn1_cursor explicit_certs, list;
     struct tls_asn1_tlv sequence, encoded_cert;
@@ -579,8 +598,8 @@ static const struct tls_key *ocsp_delegated_responder_key(
             !tls_x509_certificate_signature_material(
                 encoded_cert.tlv, encoded_cert.header_len + encoded_cert.len,
                 &tbs, &tbs_len, &cert_sig_alg, &sig, &sig_len) ||
-            tls_x509_signature_verify(tbs, tbs_len, sig, sig_len, issuer_key,
-                                      cert_sig_alg) != TLS_KEY_OP_OK)
+            !ocsp_signature_ok(tbs, tbs_len, sig, sig_len, issuer_key,
+                               cert_sig_alg, allow_mldsa))
             return NULL;
         return &w->responder.pubkey;
     }
@@ -593,7 +612,7 @@ tls_ocsp_status_t tls_ocsp_parse_response(
     const uint8_t issuer_name_hash[OCSP_SHA1_LEN],
     const uint8_t issuer_key_hash[OCSP_SHA1_LEN],
     const struct tls_key *issuer_key,
-    uint32_t now_secs)
+    uint32_t now_secs, bool allow_mldsa)
 {
     static const uint8_t oid_basic[] = {
         0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x01
@@ -697,12 +716,12 @@ tls_ocsp_status_t tls_ocsp_parse_response(
     if (!response_key)
         response_key = ocsp_delegated_responder_key(
             w, embedded_certs.tlv ? &embedded_certs : NULL, &responder_id,
-            issuer_name_hash, issuer_key, now_secs);
+            issuer_name_hash, issuer_key, now_secs, allow_mldsa);
     if (!response_key ||
-        tls_x509_signature_verify(
+        !ocsp_signature_ok(
             response_data.tlv, response_data.header_len + response_data.len,
             response_signature.value + 1, response_signature.len - 1,
-            response_key, sig_alg) != TLS_KEY_OP_OK)
+            response_key, sig_alg, allow_mldsa))
         goto out;
     if (!tls_asn1_next(&w->c[0], &w->t[4]) ||
         !ocsp_time(&w->t[4], &produced_at) ||

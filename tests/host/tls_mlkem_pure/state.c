@@ -100,17 +100,20 @@ static void test_default_client_hello(void)
     printf("; MLKEM512 listed: %s, MLKEM768 listed: %s; key_share 0x%04X/%u\n",
            group_listed(ch, 0x0200) ? "yes" : "NO", group_listed(ch, 0x0201) ? "yes" : "NO", sg, sk);
 
-    /* each one alone; and a 0 value clears it */
+    /* one setting ("Enable Pure ML-KEM/DSA"): an older lwIPCFG with only one
+     * per-group id on is normalized to both; both ids 0 clear it */
     T(parse_serialized_config(&test_cfg, blob, cfg_blob(blob, 1, 1, 0, 1)) &&
-      test_cfg.mlkem_groups == LWIP_CFG_MLKEM768, "768 only");
+      test_cfg.mlkem_groups == LWIP_CFG_PURE_PQ, "legacy 768-only normalized to both");
     client_init(OFF);
     altcp_tls_ce_apply_mlkem_policy(&dummy_conf, &cli);
-    T(client_hello() && group_listed(ch, 0x0201) && !group_listed(ch, 0x0200), "768-only CH");
+    T(client_hello() && group_listed(ch, 0x0201) && group_listed(ch, 0x0200), "legacy 768-only CH lists both");
     T(parse_serialized_config(&test_cfg, blob, cfg_blob(blob, 1, 0, 1, 0)) &&
-      test_cfg.mlkem_groups == LWIP_CFG_MLKEM512, "512 only");
+      test_cfg.mlkem_groups == LWIP_CFG_PURE_PQ, "legacy 512-only normalized to both");
     client_init(OFF);
     altcp_tls_ce_apply_mlkem_policy(&dummy_conf, &cli);
-    T(client_hello() && group_listed(ch, 0x0200) && !group_listed(ch, 0x0201), "512-only CH");
+    T(client_hello() && group_listed(ch, 0x0200) && group_listed(ch, 0x0201), "legacy 512-only CH lists both");
+    T(parse_serialized_config(&test_cfg, blob, cfg_blob(blob, 1, 1, 0, 0)) &&
+      test_cfg.mlkem_groups == 0, "both ids 0 -> off");
     /* malformed setting (2-byte value) rejects the config */
     {
         uint8_t v2[2] = {1, 1};

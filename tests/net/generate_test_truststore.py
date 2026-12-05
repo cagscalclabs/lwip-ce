@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a v4 lwIPCERT containing the runner-local CA.
+"""Build a v4 lwIPCERT containing the runner-local CA (RSA-2048 or ML-DSA-44).
 
 The store is test-only, but its envelope is signed by the production
 TRUSTSTORE_SIGNER supplied by GitHub Actions.  The production library can
@@ -26,6 +26,9 @@ INDEX_KEY_LEN = 32
 # len, subject digest, SKI, notBefore, notAfter, alg_id, SHA-1(subject Name)
 ENTRY_PREFIX_LEN = 4 + 32 + 32 + 4 + 4 + 1 + 20
 RSA_PKCS1_SHA256 = 1
+MLDSA44 = 4                      # tls_cert_sig_alg_t TLS_CERT_SIG_MLDSA44
+MLDSA44_PK_LEN = 1312
+OID_MLDSA44 = bytes.fromhex("608648016503040311")  # 2.16.840.1.101.3.4.3.17
 
 
 def run(args: list[str], input_bytes: bytes | None = None) -> bytes:
@@ -58,7 +61,8 @@ def der_tlv(blob: bytes, offset: int) -> tuple[int, int, int]:
     return tag, pos, end
 
 
-def subject_name(cert: Path) -> bytes:
+def tbs_fields(cert: Path) -> tuple[bytes, int]:
+    """Certificate DER and the offset of the subject Name TLV."""
     der = run(["openssl", "x509", "-in", str(cert), "-outform", "DER"])
     tag, cert_body, cert_end = der_tlv(der, 0)
     if tag != 0x30 or cert_end != len(der):
@@ -72,14 +76,37 @@ def subject_name(cert: Path) -> bytes:
         pos = end
     for _ in range(4):  # serial, signature, issuer, validity
         _, _, pos = der_tlv(der, pos)
-    start = pos
+    return der, pos
+
+
+def subject_name(cert: Path) -> bytes:
+    der, start = tbs_fields(cert)
     tag, _, end = der_tlv(der, start)
     if tag != 0x30:
         raise ValueError("missing Subject Name")
     return der[start:end]
 
 
-def certificate_metadata(cert: Path) -> tuple[bytes, int, int, bytes]:
+def mldsa44_key(cert: Path) -> bytes | None:
+    """The raw ML-DSA-44 key (RFC 9881), or None for any other key type.
+    Read from DER so an OpenSSL without ML-DSA can still build the store."""
+    der, pos = tbs_fields(cert)
+    _, _, pos = der_tlv(der, pos)                   # subject
+    tag, body, end = der_tlv(der, pos)              # SubjectPublicKeyInfo
+    if tag != 0x30:
+        raise ValueError("missing SubjectPublicKeyInfo")
+    tag, alg_body, alg_end = der_tlv(der, body)
+    if OID_MLDSA44 not in der[alg_body:alg_end]:
+        return None
+    if der[alg_body:alg_end] != b"\x06\x09" + OID_MLDSA44:
+        raise ValueError("ML-DSA-44 AlgorithmIdentifier must have absent parameters")
+    tag, bits, bits_end = der_tlv(der, alg_end)
+    if tag != 0x03 or bits_end != end or bits_end - bits != 1 + MLDSA44_PK_LEN or der[bits]:
+        raise ValueError("ML-DSA-44 public key is not 1312 bytes")
+    return der[bits + 1 : bits_end]
+
+
+def certificate_metadata(cert: Path) -> tuple[bytes, int, int, int, bytes]:
     text = run([
         "openssl", "x509", "-in", str(cert), "-noout", "-dates", "-text",
     ]).decode("utf-8", "replace")
@@ -104,11 +131,15 @@ def certificate_metadata(cert: Path) -> tuple[bytes, int, int, bytes]:
         raise ValueError("invalid SubjectKeyIdentifier")
     ski = ski_raw.ljust(INDEX_KEY_LEN, b"\0")
 
+    mldsa = mldsa44_key(cert)
+    if mldsa is not None:
+        return ski, dates["notBefore"], dates["notAfter"], MLDSA44, mldsa
+
     modulus_text = run([
         "openssl", "x509", "-in", str(cert), "-noout", "-modulus",
     ]).decode("ascii").strip()
     if not modulus_text.startswith("Modulus="):
-        raise ValueError("test CA must use RSA")
+        raise ValueError("test CA must use RSA-2048 or ML-DSA-44")
     modulus_hex = modulus_text.removeprefix("Modulus=")
     if len(modulus_hex) == 514 and modulus_hex.startswith("00"):
         modulus_hex = modulus_hex[2:]
@@ -116,20 +147,20 @@ def certificate_metadata(cert: Path) -> tuple[bytes, int, int, bytes]:
     if len(modulus) != 256:
         raise ValueError("test CA must use a 2048-bit RSA key")
     key = struct.pack("<I", 65537)[:3] + modulus
-    return ski, dates["notBefore"], dates["notAfter"], key
+    return ski, dates["notBefore"], dates["notAfter"], RSA_PKCS1_SHA256, key
 
 
 def build_store(cert: Path, signer: Path, output: Path, convbin: Path) -> None:
     name = subject_name(cert)
     subject = hashlib.sha256(name).digest()
-    ski, not_before, not_after, key = certificate_metadata(cert)
+    ski, not_before, not_after, alg_id, key = certificate_metadata(cert)
     entry_len = ENTRY_PREFIX_LEN + len(key)
     entry = b"".join([
         struct.pack("<I", entry_len),
         subject,
         ski,
         struct.pack("<II", not_before, not_after),
-        bytes([RSA_PKCS1_SHA256]),
+        bytes([alg_id]),
         hashlib.sha1(name).digest(),
         key,
     ])

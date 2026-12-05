@@ -17,6 +17,7 @@
 #include "../includes/hash.h"
 #include "../includes/p256.h"
 #include "../includes/p384.h"
+#include "../includes/mldsa.h"
 #include "../includes/rsa.h"
 #include "../includes/aes.h"
 #include "../includes/random.h"
@@ -891,6 +892,17 @@ tls_key_op_result_t tls_key_sign(const uint8_t *content, size_t content_len,
             *sig_len_out = 96;
             return TLS_KEY_OP_OK;
         }
+
+        case TLS_ALG_MLDSA44:
+            if (!tls_key_supports_operation(key, alg) || !key->mldsa.priv)
+                return TLS_KEY_OP_INVALID;
+            /* Hedged (rnd from the RNG at 128-bit strength); zeroes sig_out
+             * on failure. */
+            if (!tls_mldsa44_sign(sig_out, key->mldsa.priv, TLS_MLDSA44_SK_LEN,
+                                  content, content_len, NULL, 0))
+                return TLS_KEY_OP_INVALID;
+            *sig_len_out = TLS_MLDSA44_SIG_LEN;
+            return TLS_KEY_OP_OK;
 
         case TLS_ALG_RSA_PSS_RSAE_SHA256:
         case TLS_ALG_RSA_PKCS1_SHA256:

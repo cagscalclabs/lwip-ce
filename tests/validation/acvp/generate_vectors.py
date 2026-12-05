@@ -397,6 +397,23 @@ def build_corpus(num: int = 16) -> tuple[list[dict], list[dict], dict]:
                                            signatureInterface="external", preHash="pure")],
              mode="sigVer")
 
+    # ML-DSA-44 deterministic sigGen (rnd = 0^32), external/pure: the expected
+    # signatures come from the reference signer through reference_backend.
+    # Kept small: every signature costs seconds of emulated calculator time.
+    sg = []
+    sg_msg_lens = [0, 32, 137, 1000]
+    sg_ctx_lens = [0, 255, 16, 0]
+    n_siggen = max(2, num // 4)
+    for i in range(n_siggen):
+        _, sk = mldsa_ref.keygen(c.bytes(32))
+        sg.append(c.test(sk=sk.hex().upper(),
+                         message=c.bytes(sg_msg_lens[i % len(sg_msg_lens)]).hex().upper(),
+                         context=c.bytes(sg_ctx_lens[i % len(sg_ctx_lens)]).hex().upper()))
+    c.vector("ML-DSA", "FIPS204", [c.group(sg, testType="AFT", parameterSet="ML-DSA-44",
+                                           deterministic=True, signatureInterface="external",
+                                           preHash="pure")],
+             mode="sigGen")
+
     prompt = [{"acvVersion": "1.0"}, *c.vectors]
     deterministic = [{"acvVersion": "1.0"}, *[v for v in c.vectors if v["algorithm"] not in GENERATED_ALGORITHMS]]
     expected = process_document(deterministic, reference_backend)
@@ -411,7 +428,7 @@ def build_corpus(num: int = 16) -> tuple[list[dict], list[dict], dict]:
         "ECDSA": num, "DetECDSA": num, "XECDH": num, "KAS-ECC": num,
         "SHA3-256": num, "SHA3-512": num, "SHAKE-128": num, "SHAKE-256": num,
         "ML-KEM": 2 * max(4, num // 2), "TLS-v1.3": num,
-        "HMAC-SHA3-256": num, "HMAC-SHA3-512": num, "ML-DSA": num,
+        "HMAC-SHA3-256": num, "HMAC-SHA3-512": num, "ML-DSA": num + n_siggen,
     }
     assert counts == expected_counts, f"vector counts mismatch: {counts} != {expected_counts}"
     c.oracle["counts"] = counts

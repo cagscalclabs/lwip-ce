@@ -20,10 +20,10 @@
 
 - **Cipher suites:** TLS_AES_128_GCM_SHA256 (`0x1301`), TLS_AES_256_GCM_SHA384 (`0x1302`), TLS_AES_128_CCM_SHA256 (`0x1304`). PSK/resumption offers only the SHA-256 suites (binder hash binding).
 - **Key exchange:** X25519 (preferred) and secp256r1/P-256 via HelloRetryRequest. The P-384 ECDHE primitives exist, but the secp384r1 group (`0x0018`) is not offered.
-- **Signatures:** RSA-PKCS#1 v1.5 and RSA-PSS-SHA256, ECDSA P-256/SHA-256, and ECDSA P-384/SHA-384 (`ecdsa_secp384r1_sha384`, `0x0503`, offered last / least preferred).
+- **Signatures:** RSA-PKCS#1 v1.5 and RSA-PSS-SHA256, ECDSA P-256/SHA-256, and ECDSA P-384/SHA-384 (`ecdsa_secp384r1_sha384`, `0x0503`, offered last / least preferred). With **Enable Pure ML-KEM/DSA** on, ML-DSA-44 (`mldsa44`, `0x0904`, draft-ietf-tls-mldsa) is offered first and accepted in CertificateVerify.
 - **Hashes:** SHA-256, SHA-384, and SHA-512 are implemented and available through the hash, HMAC, HKDF, PBKDF2, and MGF1 APIs. TLS 1.3 negotiates SHA-256 or SHA-384 per cipher suite; no RFC 8446 suite uses SHA-512.
-- **Truststore roots:** RSA, EC P-256, and EC P-384 anchors are accepted (P-384 added as `alg_id` 3); chain links verify RSA/SHA-256, ECDSA P-256/SHA-256, and ECDSA P-384/SHA-384.
-- **Keys API:** `tls_key_import` accepts RSA, P-256, and P-384 keys; `tls_key_sign`/`tls_key_verify` support ECDSA P-256/P-384 (RFC 6979, raw `r||s` or DER). RSA private signing is not implemented.
+- **Truststore roots:** RSA, EC P-256, and EC P-384 anchors are accepted (P-384 added as `alg_id` 3); chain links verify RSA/SHA-256, ECDSA P-256/SHA-256, and ECDSA P-384/SHA-384. With **Enable Pure ML-KEM/DSA** on, ML-DSA-44 (RFC 9881, `alg_id` 4) is accepted everywhere in the chain: leaf and intermediate keys, link signatures, truststore anchors, and OCSP responses. With it off, an ML-DSA-44 certificate key is rejected with `unsupported_certificate`.
+- **Keys API:** `tls_key_import` accepts RSA, P-256, and P-384 keys; `tls_key_sign`/`tls_key_verify` support ECDSA P-256/P-384 (RFC 6979, raw `r||s` or DER) and pure ML-DSA-44 (`TLS_ALG_MLDSA44`, 2420-byte signature, empty context; ML-DSA keys are not PEM-importable). RSA private signing is not implemented.
 
 ## Related media
 

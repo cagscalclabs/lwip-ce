@@ -230,13 +230,24 @@ ca_nc_duplicate_extensions = extensions_with_san(base_extensions[0],
                                                   nc_duplicate_permitted)
 
 
+# ML-DSA-44 (RFC 9881): the OID alone, the raw 1312-byte key in the BIT
+# STRING, and a 2420-byte signature (mock-valid when it starts 0x5D).
+mldsa_alg = seq(oid('608648016503040311'))
+mldsa_alg_null = seq(oid('608648016503040311'), b'\x05\x00')
+mldsa_spki = seq(mldsa_alg, tlv(3, b'\0' + b'\x07' * 1312))
+mldsa_spki_short = seq(mldsa_alg, tlv(3, b'\0' + b'\x07' * 1311))
+mldsa_sig = b'\x5d' * 2420
+
+
 def cert(algorithm, key=spki, inner=None, extensions=cert_extensions,
-         issuer=name, subject=name, validity=valid):
+         issuer=name, subject=name, validity=valid, signature=None):
     # Extensions require v3 (version INTEGER 2 in [0] EXPLICIT).
     tbs = seq(tlv(0xa0, b'\x02\x01\x02'), b'\x02\x01\x01',
               inner or algorithm, issuer, validity, subject, key,
               extensions)
-    signature = bytes([0x22 if algorithm == pss else 0x11]) * 256
+    if signature is None:
+        signature = (mldsa_sig if algorithm == mldsa_alg else
+                     bytes([0x22 if algorithm == pss else 0x11]) * 256)
     return seq(tbs, algorithm, tlv(3, b'\0' + signature))
 
 
@@ -310,6 +321,15 @@ vectors = {
     'cert_nc_leaf_has_nc': cert(pkcs, extensions=ca_nc_dns_extensions,
                                issuer=ordinary_parent_name, subject=deep_name),
     'cert_ec': cert(pkcs, ec_spki), 'cert_mismatch': cert(pss, inner=pkcs),
+    # ML-DSA-44 key, ML-DSA-44 signature (self-issued, so it can also act as
+    # its own adjacent issuer in the walker test).
+    'cert_mldsa': cert(mldsa_alg, mldsa_spki),
+    'cert_mldsa_bad_params': cert(mldsa_alg_null, mldsa_spki),
+    'cert_mldsa_short_key': cert(mldsa_alg, mldsa_spki_short),
+    # RSA key signed with ML-DSA-44 (cross-algorithm link).
+    'cert_rsa_by_mldsa': cert(mldsa_alg, spki),
+    # A real OpenSSL 3.5 ML-DSA-44 leaf (signed by an ML-DSA-44 CA).
+    'openssl_mldsa_leaf': (here / 'mldsa44_leaf.der').read_bytes(),
 }
 
 source = (here / 'mock.h').read_text() + '\n#include "ip_identity.h"\n#include "base64.h"\n'
@@ -384,7 +404,7 @@ for name in ['transcript_hash_init', 'transcript_hash_update', 'transcript_hash_
              'tls_recv_server_hello',
              'tls_recv_encrypted_extensions', 'tls_recv_certificate_request',
              'tls_recv_certificate_streamed', 'tls_certverify_rsa_pss_sha256',
-             'tls_certverify_ecdsa_p384_sha384',
+             'tls_certverify_ecdsa_p384_sha384', 'tls_certverify_mldsa44',
              'tls_send_empty_certificate', 'der_encode_integer',
              'der_encode_ecdsa_sig', 'tls_send_client_certificate',
              'tls_hs_defer_bytes', 'tls_cert_jobs_pending',

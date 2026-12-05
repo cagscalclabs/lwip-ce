@@ -3,6 +3,7 @@
 
 #include "../includes/truststore.h"
 #include "../includes/rsa.h"
+#include "../includes/mldsa.h"
 #include "../includes/hash.h"
 #include "../includes/bytes.h"
 #include "../includes/scratch.h"
@@ -51,7 +52,8 @@
  *    uint32_t expiry_end;                // notAfter  Unix timestamp
  *    uint8_t  alg_id;                    // tls_cert_sig_alg_t
  *    uint8_t  name_sha1[20];             // SHA-1(DER Subject Name), v4+
- *    uint8_t  key[];                     // raw public key bytes (RSA exp+mod, or EC point)
+ *    uint8_t  key[];                     // raw public key bytes (RSA exp+mod, EC point,
+ *                                        // or the 1312-byte ML-DSA-44 key)
  *
  * Root anchoring: a chain's topmost cert normally selects a root by matching
  * its AuthorityKeyIdentifier to the stored SubjectKeyIdentifier. If the AKI
@@ -69,8 +71,13 @@ char *truststore_name = "lwIPCERT";
 bool truststore_valid_for_session = false;
 static uint8_t truststore_verified_hash[TLS_SHA256_DIGEST_LEN];
 
+/* Largest key[]: an ML-DSA-44 public key (1312 bytes) or a 3-byte exponent
+ * plus the widest supported RSA modulus, whichever is larger. */
+#define TLS_TRUSTSTORE_KEY_MAX \
+    ((3u + RSA_MODULUS_MAX_SUPPORTED) > TLS_MLDSA44_PK_LEN \
+         ? (3u + RSA_MODULUS_MAX_SUPPORTED) : TLS_MLDSA44_PK_LEN)
 #define TLS_TRUSTSTORE_ENTRY_MAX \
-    (sizeof(struct tls_truststore_entry) + 3u + RSA_MODULUS_MAX_SUPPORTED)
+    (sizeof(struct tls_truststore_entry) + TLS_TRUSTSTORE_KEY_MAX)
 /* Lookup results are copied here so no pointer into the appvar survives
  * ti_close(). Allocated once the store verifies; freed by cleanup. */
 static uint8_t *truststore_entry_copy;

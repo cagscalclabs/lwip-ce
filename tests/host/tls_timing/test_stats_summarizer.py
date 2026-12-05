@@ -22,6 +22,7 @@ if SPEC is None or SPEC.loader is None:
 SUMMARIZER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SUMMARIZER)
 COUNT = len(SUMMARIZER.PRIMITIVES)
+GRADED = sum(name not in SUMMARIZER.UNGRADED for name in SUMMARIZER.PRIMITIVES)
 
 
 def fixture(model: str = "TI-84 Plus CE / M", failure: str = "BYTES",
@@ -98,7 +99,7 @@ class TimingStatisticsTests(unittest.TestCase):
                 json.dumps(fixture(failure="MLKEM768-D")), encoding="utf-8"
             )
             report = SUMMARIZER.build_report(SUMMARIZER.load_profiles(stats_dir))
-        self.assertEqual(report["scopes"][0]["primitive_evaluations"], legacy + COUNT)
+        self.assertEqual(report["scopes"][0]["primitive_evaluations"], legacy + GRADED)
         rows = {row["primitive"]: row for row in report["primitives"]}
         self.assertEqual(len(rows), COUNT)
         self.assertEqual(rows["BYTES"]["profiles"], 2)
@@ -124,6 +125,21 @@ class TimingStatisticsTests(unittest.TestCase):
                         self.assertEqual(SUMMARIZER.timing_result(rows["GCMTAG-CYC"]), "✅ Pass")
                         # A flagged control does not count against the pass rate.
                         self.assertEqual(report["scopes"][0]["standard_failures"], 0)
+
+    def test_informational_row_not_graded(self) -> None:
+        names = SUMMARIZER.PRIMITIVES + SUMMARIZER.CYCLE_PRIMITIVES
+        with tempfile.TemporaryDirectory() as temporary:
+            stats_dir = Path(temporary)
+            failures = frozenset({"LEAKCTL-CYC", "MLDSA44-KG"})
+            (stats_dir / "kg_ctstats.json").write_text(json.dumps(
+                fixture(failure="", names=names, failures=failures)), encoding="utf-8")
+            report = SUMMARIZER.build_report(SUMMARIZER.load_profiles(stats_dir))
+            rows = {row["primitive"]: row for row in report["primitives"]}
+            self.assertEqual(SUMMARIZER.timing_result(rows["MLDSA44-KG"]),
+                             "ℹ️ Informational (not graded)")
+            self.assertEqual(rows["MLDSA44-KG"]["standard_failures"], 1)
+            # Neither the control nor the informational row counts as a failure.
+            self.assertEqual(report["scopes"][0]["standard_failures"], 0)
 
     def test_rejects_cycle_rows_out_of_order(self) -> None:
         names = (SUMMARIZER.PRIMITIVES[:SUMMARIZER.PQ512_COUNT]
@@ -196,9 +212,9 @@ class TimingStatisticsTests(unittest.TestCase):
 
         self.assertEqual(report["capture_format"], "cagscalclabs-ctstats-summary-v1")
         self.assertEqual(report["scopes"][0]["profiles"], 2)
-        self.assertEqual(report["scopes"][0]["primitive_evaluations"], 2 * COUNT)
-        self.assertEqual(report["scopes"][0]["standard_passes"], 2 * COUNT - 2)
-        self.assertEqual(report["scopes"][0]["rigorous_passes"], 2 * COUNT)
+        self.assertEqual(report["scopes"][0]["primitive_evaluations"], 2 * GRADED)
+        self.assertEqual(report["scopes"][0]["standard_passes"], 2 * GRADED - 2)
+        self.assertEqual(report["scopes"][0]["rigorous_passes"], 2 * GRADED)
         self.assertEqual([row["scope"] for row in report["scopes"][1:]], [
             "TI-84 Plus CE / L",
             "TI-84 Plus CE / M",

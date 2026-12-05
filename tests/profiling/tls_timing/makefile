@@ -23,10 +23,6 @@ CFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN -DTLS_HYBRID_GROUP_API
 ifeq ($(CYC_ONLY),1)
 CFLAGS += -DTLS_TIMING_CYC_ONLY
 endif
-# MLDSA=1 adds the opt-in MLDSA44-SG row (many hours; see README.md).
-ifeq ($(MLDSA),1)
-CFLAGS += -DTLS_TIMING_MLDSA
-endif
 CXXFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN -DTLS_HYBRID_GROUP_API
 
 SOURCES = src/main.c

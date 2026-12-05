@@ -1142,15 +1142,19 @@ bool tls_mldsa44_sign_update(struct tls_mldsa44_sign_ctx *ctx, const uint8_t *ms
     return true;
 }
 
-bool tls_mldsa44_sign_final(struct tls_mldsa44_sign_ctx *ctx, uint8_t sig[TLS_MLDSA44_SIG_LEN])
+/* deterministic: rnd = 0^32 (FIPS 204 Algorithm 2, deterministic variant). */
+static bool sign_final_rnd(struct tls_mldsa44_sign_ctx *ctx, uint8_t sig[TLS_MLDSA44_SIG_LEN],
+                           bool deterministic)
 {
     uint8_t rnd[32];
     bool ok = false, held = false;
     if (!ctx)
         return false;
+    tls_secure_memzero(rnd, sizeof(rnd));
     if (ctx->state == MLDSA_CTX_SIGNING && ctx->sk && sig && (held = ws_acquire(MLDSA_WS_FULL)) &&
         tls_shake256_squeeze(&ctx->mu, ws.mu, sizeof(ws.mu)) &&
-        tls_random_bytes_ex(rnd, sizeof(rnd), TLS_RNG_STRENGTH_128) != NULL)   /* hedged */
+        (deterministic ||
+         tls_random_bytes_ex(rnd, sizeof(rnd), TLS_RNG_STRENGTH_128) != NULL))   /* hedged */
         ok = sign_core(sig, ctx->sk, ws.mu, rnd, &ctx->mu);
     if (!ok && sig)
         tls_secure_memzero(sig, TLS_MLDSA44_SIG_LEN);
@@ -1159,6 +1163,11 @@ bool tls_mldsa44_sign_final(struct tls_mldsa44_sign_ctx *ctx, uint8_t sig[TLS_ML
         ws_release(MLDSA_WS_FULL);
     tls_secure_memzero(ctx, sizeof(*ctx));
     return ok;
+}
+
+bool tls_mldsa44_sign_final(struct tls_mldsa44_sign_ctx *ctx, uint8_t sig[TLS_MLDSA44_SIG_LEN])
+{
+    return sign_final_rnd(ctx, sig, false);
 }
 
 bool tls_mldsa44_sign(uint8_t sig[TLS_MLDSA44_SIG_LEN],
@@ -1173,6 +1182,23 @@ bool tls_mldsa44_sign(uint8_t sig[TLS_MLDSA44_SIG_LEN],
         ctx.state = MLDSA_CTX_FAILED;
     }
     return tls_mldsa44_sign_final(&ctx, sig) && ok;
+}
+
+bool tls_mldsa44_sign_deterministic(uint8_t sig[TLS_MLDSA44_SIG_LEN],
+                                    const uint8_t *sk, size_t sk_len,
+                                    const uint8_t *msg, size_t msg_len,
+                                    const uint8_t *context, size_t context_len)
+{
+    struct tls_mldsa44_sign_ctx ctx;
+    bool ok = tls_mldsa44_sign_init(&ctx, sk, sk_len, context, context_len) &&
+              tls_mldsa44_sign_update(&ctx, msg, msg_len);
+    if (!ok) {
+        tls_secure_memzero(&ctx, sizeof(ctx));
+        if (sig)
+            tls_secure_memzero(sig, TLS_MLDSA44_SIG_LEN);
+        return false;
+    }
+    return sign_final_rnd(&ctx, sig, true);
 }
 
 /* ===========================================================================

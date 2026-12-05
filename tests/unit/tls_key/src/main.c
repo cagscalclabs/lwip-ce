@@ -13,6 +13,8 @@
  *   8.  tls_key_sign: RSA→UNSUPPORTED, ECDSA public-only→INVALID, enc-alg→UNKNOWN
  *   9.  tls_key_verify with unknown alg → TLS_KEY_OP_UNKNOWN
  *   10. ECDSA P-256/P-384 key import (PKCS#8), sign, verify, tamper rejection
+ *   11. ML-DSA-44 (pure, empty context) sign, verify, cross-check against
+ *       tls_mldsa44_verify, tamper/wrong-message rejection, misuse rejection
  *
  * Encrypt returns a self-describing blob:
  *   <u16 iv_len><iv><u16 ct_len><ct><u16 tag_len><tag>
@@ -35,6 +37,7 @@
 #include <lwip.h>
 #include <lwip/cryptography/key.h>
 #include <lwip/cryptography/random.h>
+#include <lwip/cryptography/mldsa.h>
 
 /* --------------------------------------------------------------------------
  * Test vectors
@@ -447,6 +450,88 @@ int main(void)
         show_result(ok);
         tls_key_free(k256);
         tls_key_free(k384);
+    }
+
+    /* ------------------------------------------------------------------
+     * Test 11: ML-DSA-44 through the keys API
+     *   - key pair from KeyGen_internal (fixed seed), wrapped manually
+     *   - tls_key_sign (hedged) returns OK and 2420 bytes
+     *   - tls_key_verify accepts it; so does tls_mldsa44_verify with an
+     *     empty context (the keys API signs pure ML-DSA, ctx = "")
+     *   - a flipped signature bit, a changed message, a truncated
+     *     signature, and a non-empty context are all rejected
+     *   - misuse: public-only sign -> INVALID; ECDSA alg on an ML-DSA key
+     *     and ML-DSA alg on an EC key -> INVALID
+     * ------------------------------------------------------------------ */
+    {
+        uint8_t *dsa_pk  = malloc(TLS_MLDSA44_PK_LEN);
+        uint8_t *dsa_sk  = malloc(TLS_MLDSA44_SK_LEN);
+        uint8_t *dsa_sig = malloc(TLS_MLDSA44_SIG_LEN);
+        uint8_t seed[TLS_MLDSA44_SEED_LEN];
+        static const uint8_t ctx_x[] = "x";
+        struct tls_key dk;
+        size_t dsa_sig_len = 0;
+
+        memset(&dk, 0, sizeof dk);
+        for (size_t i = 0; i < sizeof seed; i++)
+            seed[i] = (uint8_t)i;
+        ok = dsa_pk && dsa_sk && dsa_sig &&
+             tls_mldsa44_keygen_internal(dsa_pk, dsa_sk, seed);
+        if (ok)
+        {
+            dk.type = TLS_KEY_TYPE_MLDSA44;
+            dk.mldsa.pub = dsa_pk;
+            dk.mldsa.priv = dsa_sk;
+            ok = tls_key_sign(gcm_plaintext, sizeof gcm_plaintext, dsa_sig,
+                              &dsa_sig_len, &dk, TLS_ALG_MLDSA44) == TLS_KEY_OP_OK &&
+                 dsa_sig_len == TLS_MLDSA44_SIG_LEN;
+        }
+        if (ok)
+        {
+            ok = tls_key_verify(gcm_plaintext, sizeof gcm_plaintext, dsa_sig,
+                                dsa_sig_len, &dk, TLS_ALG_MLDSA44) == TLS_KEY_OP_OK &&
+                 tls_mldsa44_verify(dsa_pk, TLS_MLDSA44_PK_LEN, dsa_sig, dsa_sig_len,
+                                    NULL, 0, gcm_plaintext, sizeof gcm_plaintext);
+        }
+        if (ok)
+        {
+            /* Wrong message, truncated signature, non-empty context. */
+            ok = tls_key_verify(gcm_plaintext, sizeof gcm_plaintext - 1, dsa_sig,
+                                dsa_sig_len, &dk, TLS_ALG_MLDSA44) == TLS_KEY_OP_INVALID &&
+                 tls_key_verify(gcm_plaintext, sizeof gcm_plaintext, dsa_sig,
+                                dsa_sig_len - 1, &dk, TLS_ALG_MLDSA44) == TLS_KEY_OP_INVALID &&
+                 !tls_mldsa44_verify(dsa_pk, TLS_MLDSA44_PK_LEN, dsa_sig, dsa_sig_len,
+                                     ctx_x, 1, gcm_plaintext, sizeof gcm_plaintext);
+        }
+        if (ok)
+        {
+            dsa_sig[100] ^= 0x01;
+            ok = tls_key_verify(gcm_plaintext, sizeof gcm_plaintext, dsa_sig,
+                                dsa_sig_len, &dk, TLS_ALG_MLDSA44) == TLS_KEY_OP_INVALID;
+            dsa_sig[100] ^= 0x01;
+        }
+        if (ok)
+        {
+            /* Misuse: algorithm/key-type mismatch both ways, public-only sign. */
+            struct tls_key ek;
+            memset(&ek, 0, sizeof ek);
+            ek.type = TLS_KEY_TYPE_EC_P256;
+            ok = tls_key_sign(gcm_plaintext, sizeof gcm_plaintext, dsa_sig, &dsa_sig_len,
+                              &dk, TLS_ALG_ECDSA_SECP256R1_SHA256) == TLS_KEY_OP_INVALID &&
+                 tls_key_verify(gcm_plaintext, sizeof gcm_plaintext, dsa_sig,
+                                TLS_MLDSA44_SIG_LEN, &ek, TLS_ALG_MLDSA44) == TLS_KEY_OP_INVALID &&
+                 tls_key_sign(gcm_plaintext, sizeof gcm_plaintext, dsa_sig, &dsa_sig_len,
+                              &ek, TLS_ALG_MLDSA44) == TLS_KEY_OP_INVALID;
+            dk.mldsa.priv = NULL;
+            ok = ok && tls_key_sign(gcm_plaintext, sizeof gcm_plaintext, dsa_sig,
+                                    &dsa_sig_len, &dk, TLS_ALG_MLDSA44) == TLS_KEY_OP_INVALID;
+        }
+        show_result(ok);
+        if (dsa_sk)
+            memset(dsa_sk, 0, TLS_MLDSA44_SK_LEN);
+        free(dsa_pk);
+        free(dsa_sk);
+        free(dsa_sig);
     }
 
     return 0;

@@ -1117,8 +1117,227 @@ static void ocsp_job_completion_tests(void)
     assert(!tls_ocsp_jobs_pending(&ctx));
 }
 
+
+/* ML-DSA-44 (RFC 9881 certificates, draft-ietf-tls-mldsa CertificateVerify),
+ * gated by ctx.mldsa_enabled ("Enable Pure ML-KEM/DSA"). */
+static size_t find_ext(const uint8_t *ch, size_t n, unsigned type, size_t *len)
+{
+    size_t off = 4 + 2 + 32;
+    off += 1 + ch[off];                          /* session id */
+    off += 2 + be16(ch + off);                   /* cipher suites */
+    off += 1 + ch[off];                          /* compression */
+    size_t end = off + 2 + be16(ch + off);
+    assert(end == n);
+    for (off += 2; off < end; off += 4 + be16(ch + off + 2))
+        if (be16(ch + off) == type)
+        {
+            *len = be16(ch + off + 2);
+            return off + 4;
+        }
+    return 0;
+}
+
+static void mldsa_client_hello_tests(void)
+{
+    for (int on = 0; on < 2; on++)
+    {
+        struct tls_handshake_context ctx;
+        uint8_t buf[640]; size_t n, required, len, at;
+        assert(tls_handshake_init(&ctx, NULL, NULL));
+        ctx.mldsa_enabled = on;
+        assert(tls_send_client_hello(&ctx, NULL, 0, &required));
+        assert(tls_send_client_hello(&ctx, buf, sizeof(buf), &n) && n == required);
+        for (unsigned type = 0x000d; type; type = type == 0x000d ? 0x0032 : 0)
+        {
+            at = find_ext(buf, n, type, &len);
+            assert(at && be16(buf + at) == len - 2);
+            bool listed = false;
+            for (size_t i = 2; i < len; i += 2)
+                listed |= be16(buf + at + i) == 0x0904;
+            /* mldsa44 leads both lists when enabled and is absent otherwise. */
+            assert(listed == (bool)on);
+            if (on)
+                assert(be16(buf + at + 2) == 0x0904);
+        }
+        at = find_ext(buf, n, 0x001c, &len);       /* record_size_limit kept */
+        assert(at && len == 2 && be16(buf + at) == 4096);
+        tls_handshake_cleanup(&ctx);
+    }
+}
+
+static void mldsa_parse_tests(void)
+{
+    struct tls_x509_object c;
+    const uint8_t *tbs, *sig;
+    size_t tbs_len, sig_len;
+    tls_alg_t alg;
+
+    /* A real OpenSSL 3.5 certificate: the key is the raw BIT STRING body. */
+    memset(&c, 0, sizeof(c));
+    assert(tls_x509_parse_certificate(openssl_mldsa_leaf, sizeof(openssl_mldsa_leaf), &c));
+    assert(c.pubkey.type == TLS_KEY_TYPE_MLDSA44 && c.pubkey.mldsa.priv == NULL);
+    assert(c.pubkey.mldsa.pub == openssl_mldsa_leaf + 151);
+    assert(c.subject_pubkey_raw == c.pubkey.mldsa.pub &&
+           c.subject_pubkey_raw_len == TLS_MLDSA44_PK_LEN);
+    assert(tls_x509_certificate_signature_material(openssl_mldsa_leaf, sizeof(openssl_mldsa_leaf),
+                                                   &tbs, &tbs_len, &alg, &sig, &sig_len));
+    assert(alg == TLS_ALG_MLDSA44 && sig_len == TLS_MLDSA44_SIG_LEN);
+
+    memset(&c, 0, sizeof(c));
+    assert(tls_x509_parse_certificate(cert_mldsa, sizeof(cert_mldsa), &c));
+    assert(c.pubkey.type == TLS_KEY_TYPE_MLDSA44);
+    /* RFC 9881: parameters MUST be absent; the key is exactly 1312 bytes. */
+    assert(!tls_x509_certificate_signature_material(cert_mldsa_bad_params,
+                                                    sizeof(cert_mldsa_bad_params),
+                                                    &tbs, &tbs_len, &alg, &sig, &sig_len));
+    memset(&c, 0, sizeof(c));
+    assert(!tls_x509_parse_certificate(cert_mldsa_short_key, sizeof(cert_mldsa_short_key), &c));
+
+    /* Generic dispatch: pure ML-DSA over the content itself, no digest form. */
+    struct tls_key k;
+    uint8_t s[TLS_MLDSA44_SIG_LEN];
+    memset(&k, 0, sizeof(k));
+    k.type = TLS_KEY_TYPE_MLDSA44;
+    k.mldsa.pub = openssl_mldsa_leaf + 151;
+    memset(s, 0x5d, sizeof(s));
+    assert(tls_x509_signature_verify((const uint8_t *)"abc", 3, s, sizeof(s), &k,
+                                     TLS_ALG_MLDSA44) == TLS_KEY_OP_OK);
+    assert(mldsa_mock_len == 3 && memcmp(mldsa_mock_msg, "abc", 3) == 0);
+    assert(tls_x509_signature_verify_digest((const uint8_t[32]){0}, s, sizeof(s), &k,
+                                            TLS_ALG_MLDSA44) == TLS_KEY_OP_UNSUPPORTED);
+    s[0] = 0;
+    assert(tls_x509_signature_verify((const uint8_t *)"abc", 3, s, sizeof(s), &k,
+                                     TLS_ALG_MLDSA44) == TLS_KEY_OP_INVALID);
+    k.type = TLS_KEY_TYPE_EC_P256;   /* key type must match the scheme */
+    s[0] = 0x5d;
+    assert(tls_x509_signature_verify((const uint8_t *)"abc", 3, s, sizeof(s), &k,
+                                     TLS_ALG_MLDSA44) == TLS_KEY_OP_INVALID);
+}
+
+static struct tls_cert_walker *mldsa_walker(struct tls_handshake_context *ctx, bool enabled,
+                                            const uint8_t *der, size_t n)
+{
+    memset(ctx, 0xa5, sizeof(*ctx));
+    assert(tls_handshake_init(ctx, NULL, NULL));
+    ctx->hostname = "example.test";
+    ctx->mldsa_enabled = enabled;
+    struct tls_cert_walker *w = tls_cert_walker_new(ctx);
+    ctx->cert_walker = w;
+    w->cert_buf = malloc(n);
+    memcpy(w->cert_buf, der, n);
+    w->cert_buf_len = w->cert_buf_cap = n;
+    mem_stats_tls_direct_add(n, n);
+    return w;
+}
+
+static void mldsa_chain_tests(void)
+{
+    struct tls_handshake_context ctx;
+    struct tls_cert_walker *w;
+    const uint8_t *tbs, *sig;
+    size_t tbs_len, sig_len;
+    tls_alg_t alg;
+
+    assert(tls_x509_certificate_signature_material(cert_mldsa, sizeof(cert_mldsa),
+                                                   &tbs, &tbs_len, &alg, &sig, &sig_len));
+
+    /* Setting off: an ML-DSA-44 leaf key is an unsupported certificate. */
+    w = mldsa_walker(&ctx, false, cert_mldsa, sizeof(cert_mldsa));
+    assert(!tls_cert_walker_validate_one(w));
+    assert(w->fail_alert == TLS_ALERT_UNSUPPORTED_CERTIFICATE);
+    assert(ctx.leaf_pubkey.type == TLS_KEY_TYPE_UNKNOWN);
+    tls_handshake_cleanup(&ctx);
+    assert(allocated == 0);
+
+    /* Setting off: an ML-DSA-44 signature on an RSA-keyed certificate is an
+     * unsupported operation; no tbsCertificate is retained. */
+    w = mldsa_walker(&ctx, false, cert_rsa_by_mldsa, sizeof(cert_rsa_by_mldsa));
+    assert(tls_cert_walker_validate_one(w));
+    assert(w->link.pending_sig_alg == TLS_ALG_UNKNOWN && w->link.pending_tbs == NULL);
+    tls_handshake_cleanup(&ctx);
+    assert(allocated == 0);
+
+    /* Setting on: ML-DSA-44 leaf captured; its tbsCertificate is retained
+     * whole (pure ML-DSA cannot be pre-hashed before the issuer key). */
+    w = mldsa_walker(&ctx, true, cert_mldsa, sizeof(cert_mldsa));
+    assert(tls_cert_walker_validate_one(w));
+    assert(ctx.leaf_pubkey.type == TLS_KEY_TYPE_MLDSA44 && ctx.leaf_pubkey.allocated);
+    for (size_t i = 0; i < TLS_MLDSA44_PK_LEN; i++)
+        assert(ctx.leaf_pubkey.mldsa.pub[i] == 0x07);
+    assert(w->link.pending_sig_alg == TLS_ALG_MLDSA44);
+    assert(w->link.pending_tbs && w->link.pending_tbs_len == tbs_len &&
+           memcmp(w->link.pending_tbs, tbs, tbs_len) == 0);
+    assert(w->link.pending_sig_len == TLS_MLDSA44_SIG_LEN);
+
+    /* Adjacent ML-DSA-44 issuer: the link job verifies over the whole tbs. */
+    w->cert_index = 1;
+    assert(tls_cert_walker_validate_one(w));
+    assert(ctx.cert_jobs_count == 1);
+    mldsa_mock_calls = 0;
+    assert(tls_cert_jobs_step(&ctx));
+    assert(mldsa_mock_calls == 1 && mldsa_mock_len == tbs_len &&
+           memcmp(mldsa_mock_msg, tbs, tbs_len) == 0);
+
+    /* ML-DSA-44 truststore anchor (alg_id 4) for the topmost certificate. */
+    root_entry = calloc(1, sizeof(*root_entry) + TLS_MLDSA44_PK_LEN);
+    root_entry->len = sizeof(*root_entry) + TLS_MLDSA44_PK_LEN;
+    root_entry->alg_id = TLS_CERT_SIG_MLDSA44;
+    memcpy(root_entry->subject, w->link.pending_issuer_name_digest, TLS_TRUSTSTORE_SUBJECT_LEN);
+    memset(root_entry->key, 0x07, TLS_MLDSA44_PK_LEN);
+    root_candidates[0] = root_entry;
+    root_candidate_count = 1;
+    w->state = CW_DONE;
+    ctx.state = TLS_STATE_ENCRYPTED_EXTENSIONS_RECEIVED;
+    assert(tls_recv_certificate_streamed(&ctx, w));
+    mldsa_mock_calls = 0;
+    assert(drain_jobs(&ctx));
+    assert(mldsa_mock_calls == 1);
+
+    /* The same anchor is unusable with the setting off. */
+    {
+        struct tls_cert_link link = w->link;
+        uint8_t alert = 0;
+        link.pending_link = true;
+        link.pending_sig_alg = TLS_ALG_MLDSA44;
+        ctx.mldsa_enabled = false;
+        assert(tls_cert_verify_root_entry(&ctx, &link, root_entry, false) == TLS_KEY_OP_UNKNOWN);
+        (void)alert;
+        ctx.mldsa_enabled = true;
+    }
+
+    /* CertificateVerify 0x0904: pure ML-DSA over the RFC 8446 4.4.3 content. */
+    {
+        static const char label[] = "TLS 1.3, server CertificateVerify";
+        uint8_t transcript[TLS_HASH_MAX_DIGEST_LEN], expect[64 + sizeof(label) + 48];
+        uint8_t cv[TLS_MLDSA44_SIG_LEN];
+        size_t e = 0;
+        assert(transcript_hash_digest(ctx.transcript_hash, transcript));
+        memset(expect, 0x20, 64); e = 64;
+        memcpy(expect + e, label, sizeof(label) - 1); e += sizeof(label) - 1;
+        expect[e++] = 0;
+        memcpy(expect + e, transcript, ctx.hash_len); e += ctx.hash_len;
+        memset(cv, 0x5d, sizeof(cv));
+        assert(tls_certverify_mldsa44(&ctx, cv, sizeof(cv)));
+        assert(mldsa_mock_len == e && memcmp(mldsa_mock_msg, expect, e) == 0);
+        assert(!tls_certverify_mldsa44(&ctx, cv, sizeof(cv) - 1));
+        cv[0] = 0;
+        assert(!tls_certverify_mldsa44(&ctx, cv, sizeof(cv)));
+        cv[0] = 0x5d;
+        ctx.mldsa_enabled = false;
+        assert(!tls_certverify_mldsa44(&ctx, cv, sizeof(cv)));
+    }
+    root_candidate_count = 0;
+    tls_handshake_cleanup(&ctx);
+    assert(ctx.leaf_pubkey.type == TLS_KEY_TYPE_UNKNOWN);
+    assert(allocated == 0);
+    free(root_entry); root_entry = NULL;
+}
+
 int main(void)
 {
+    mldsa_parse_tests();
+    mldsa_client_hello_tests();
+    mldsa_chain_tests();
     client_certificate_flight_tests();
     parse_cert_chain_tests();
     /* Staged client setup gates ClientHello1 on X25519 only. P-256's blocking
