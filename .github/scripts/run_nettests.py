@@ -246,6 +246,14 @@ def run_suite(args: argparse.Namespace, suite: str, ns: NetworkNamespace) -> tup
     return nested_unit(suite, returncode, rows), rows, metrics_doc, probes
 
 
+# Timing sample sizes for the adversarial smoke campaign. The summary script
+# (tls_adversary_summary.py) imports these to know which cases to expect.
+AEAD_CCA_OFFSETS = (0, 7, 22)
+AEAD_CCA_REPEATS = 8          # per cipher and offset: exact permutation p can reach ~2e-4
+AEAD_CONTROL_REPEATS = 2      # untimed pass/fail controls
+AEAD_CPA_RECORDS = 50_000     # one session; analysed in 20-batch (2,000-record) blocks
+
+
 def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tuple[dict, list[dict], dict, list[dict]]:
     """Run a small, fixed TLS mutation set as its own opt-in CI campaign."""
     cases = [
@@ -253,15 +261,17 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
         for probe in ("clienthello-flip", "app-c2s-flip", "app-s2c-flip")
     ]
     for cipher in ("gcm", "ccm"):
-        for repeat in (1, 2):
+        for repeat in range(1, AEAD_CONTROL_REPEATS + 1):
             cases.append({"probe": "aead-baseline", "cipher": cipher,
                           "offset": None, "repeat": repeat})
-        for offset in (0, 7, 22):
-            for repeat in (1, 2):
+        # Offsets are interleaved (repeat-major) so slow drift in runner speed
+        # spreads over every offset instead of biasing whichever ran last.
+        for repeat in range(1, AEAD_CCA_REPEATS + 1):
+            for offset in AEAD_CCA_OFFSETS:
                 cases.append({"probe": "aead-bitflip", "cipher": cipher,
                               "offset": offset, "repeat": repeat})
     cases.append({"probe": "aead-plaintext-timing", "cipher": "gcm",
-                  "offset": None, "repeat": 1, "records": 10_000})
+                  "offset": None, "repeat": 1, "records": AEAD_CPA_RECORDS})
     root = args.artifacts_dir / "adversarial-smoke"
     root.mkdir(parents=True, exist_ok=True)
     build = command(["make", "-C", str(args.tests_dir), "tls"], check=False, capture=True)
@@ -294,8 +304,16 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
         endpoint_path = trial / "endpoint-probes.json"
         log_path = trial / "host.log"
         pcap_path = trial / "wire.pcap"
-        case_timeout_ms = 180_000 if probe == "aead-plaintext-timing" else smoke_timeout_ms
-        case_process_timeout = 240 if probe == "aead-plaintext-timing" else smoke_process_timeout
+        if probe == "aead-plaintext-timing":
+            # Emulated time: the calc sends ~1000 records per 38 s, so 10k
+            # records need ~380 s; allow 60 ms/record plus 120 s of setup.
+            # CEbox ran ~10x faster than real time; the wall-clock cap
+            # (300 s + 10 ms/record) leaves ~2.5x headroom over that.
+            case_timeout_ms = 120_000 + 60 * case["records"]
+            case_process_timeout = 300 + case["records"] // 100
+        else:
+            case_timeout_ms = smoke_timeout_ms
+            case_process_timeout = smoke_process_timeout
         command_line = [
             "ip", "netns", "exec", ns.name,
             "env", f"NETTEST_OUTPUT_DIR={trial.resolve()}",
@@ -374,7 +392,10 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
         "schema": "lwip-ce-tls-adversarial-smoke-v1",
         "status": "failed" if failed else "passed",
         "case_count": len(campaign),
-        "timing_analysis": "CCA invalid-record timing uses two repeats per offset; CPA uses one 10,000-record session with 10 blocked timing comparisons. Exploratory CI smoke data only.",
+        "timing_analysis": (f"CCA invalid-record timing uses {AEAD_CCA_REPEATS} interleaved repeats per offset; "
+                            f"CPA uses one {AEAD_CPA_RECORDS:,}-record session with "
+                            f"{max(10, AEAD_CPA_RECORDS // 2000)} blocked timing comparisons. "
+                            "Exploratory CI smoke data only."),
         "probes": campaign,
     }, indent=2) + "\n", encoding="utf-8")
     unit = nested_unit("tls", int(failed), all_rows)

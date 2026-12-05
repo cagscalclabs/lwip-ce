@@ -8,6 +8,11 @@ import json
 import math
 from pathlib import Path
 import statistics
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from run_nettests import (AEAD_CCA_OFFSETS, AEAD_CCA_REPEATS,  # noqa: E402
+                          AEAD_CONTROL_REPEATS)
 
 
 def load_json(path: Path):
@@ -61,15 +66,16 @@ def aead_status(cases: list[dict]) -> str:
     matched = [case for case in cases if case.get("probe") in {"aead-baseline", "aead-bitflip"}]
     if not matched:
         return "NOT RUN"
-    expected = 16  # 2 ciphers x (2 controls + 3 offsets x 2 repeats)
     passed = sum(case.get("status") == "pass" for case in matched)
     expected_plan = {
         ("aead-baseline", cipher, None, repeat)
-        for cipher in ("gcm", "ccm") for repeat in (1, 2)
+        for cipher in ("gcm", "ccm") for repeat in range(1, AEAD_CONTROL_REPEATS + 1)
     } | {
         ("aead-bitflip", cipher, offset, repeat)
-        for cipher in ("gcm", "ccm") for offset in (0, 7, 22) for repeat in (1, 2)
+        for cipher in ("gcm", "ccm") for offset in AEAD_CCA_OFFSETS
+        for repeat in range(1, AEAD_CCA_REPEATS + 1)
     }
+    expected = len(expected_plan)
     actual_plan = {
         (case.get("probe"), case.get("cipher"), case.get("offset"), case.get("repeat"))
         for case in matched
@@ -77,7 +83,9 @@ def aead_status(cases: list[dict]) -> str:
     if (len(matched) != expected or passed != expected
             or actual_plan != expected_plan):
         return f"FAIL / INCOMPLETE — {passed}/{expected} cases passed ({len(matched)} reported)"
-    return f"PASS ({passed}/{expected} trials; GCM and CCM, offsets 0, 7, and 22)"
+    offsets = ", ".join(str(o) for o in AEAD_CCA_OFFSETS)
+    return (f"PASS ({passed}/{expected} trials; GCM and CCM, offsets {offsets}, "
+            f"{AEAD_CCA_REPEATS} repeats each)")
 
 
 def exact_permutation_p(left: list[float], right: list[float]) -> float:
@@ -125,7 +133,7 @@ def timing_report(cases: list[dict]) -> tuple[str, str]:
     variances: dict[str, list[float]] = {"emulator": [], "proxy": []}
     for (source, cipher), rows in sorted(cca.items()):
         conditions = {}
-        for offset in (0, 7, 22):
+        for offset in AEAD_CCA_OFFSETS:
             values = [row[1] for row in rows if row[0] == offset]
             conditions[offset] = values
             if values:

@@ -205,7 +205,10 @@ def main() -> int:
     if args.records < 10_000 or args.records % 10_000:
         parser.error("--records must be at least 10,000 and divisible by 10,000")
     batch_count = args.records // 100
-    block_size = batch_count // 10
+    # Blocks of 20 batches (2,000 records), at least 10 blocks: the block
+    # count, and so the t-test's degrees of freedom, grows with the run.
+    block_count = max(10, batch_count // 20)
+    block_size = batch_count // block_count
     streams, packet_count, capture_start, capture_end = parse_capture(args.pcap)
     client = [r["end_time"] for r in streams["client"].records
               if r["content_type"] == 23 and r["length"] == 23]
