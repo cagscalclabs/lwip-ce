@@ -3566,7 +3566,9 @@ altcp_tls_ce_drain_sent(void *arg, struct altcp_pcb *inner, u16_t len)
     LWIP_UNUSED_ARG(len);
     if (altcp_sndqueuelen(inner) == 0)
     {
+        /* ERROR_AUDIT: fatal TLS error was logged before entering drain mode. */
         altcp_abort(inner);   /* everything queued was acknowledged */
+        /* ERROR_AUDIT: propagate the abort performed by the drain callback. */
         return ERR_ABRT;
     }
     return ERR_OK;
@@ -3576,7 +3578,9 @@ static err_t
 altcp_tls_ce_drain_poll(void *arg, struct altcp_pcb *inner)
 {
     LWIP_UNUSED_ARG(arg);
+    /* ERROR_AUDIT: fatal TLS error was logged before entering drain mode. */
     altcp_abort(inner);       /* drain bound reached */
+    /* ERROR_AUDIT: propagate the abort performed by the drain callback. */
     return ERR_ABRT;
 }
 
@@ -3605,6 +3609,7 @@ altcp_tls_ce_fatal_abort(struct altcp_pcb *conn)
     if (inner == NULL || conn->state == NULL || inner->state == NULL ||
         altcp_sndqueuelen(inner) == 0)
     {
+        /* ERROR_AUDIT: caller logged the fatal TLS error before this cleanup. */
         altcp_abort(conn);
         return;
     }
