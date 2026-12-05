@@ -1085,7 +1085,7 @@ fontupper=\footnotesize
 	\paragraph{CertificateVerify}
 	Chain verification establishes that the certificates link together cryptographically, but it does not on its own prove that the entity we are speaking with controls the leaf private key. A network attacker holding only the leaf certificate---which is public---would otherwise pass a structural check. TLS 1.3's \texttt{CertificateVerify} message closes that gap: the server signs a digest of the handshake transcript with its leaf private key. We require this message and verify it on every full handshake.
 
-	The implementation supports two \texttt{CertificateVerify} schemes: \texttt{rsa\_pss\_rsae\_sha256} with a leaf RSA modulus between 2048 and 4096 bits, and \texttt{ecdsa\_secp256r1\_sha256} (P-256/SHA-256). Servers selecting wider RSA-PSS hash variants or RSA-PKCS1 (which RFC~8446 §4.4.3 forbids in \texttt{CertificateVerify} regardless) are rejected with a fatal \texttt{decrypt\_error} alert. RSA keys above 4096 bits remain unsupported.
+	The implementation supports these \texttt{CertificateVerify} schemes: \texttt{rsa\_pss\_rsae\_sha256} with a leaf RSA modulus between 2048 and 4096 bits, \texttt{ecdsa\_secp256r1\_sha256} (P-256/SHA-256), \texttt{ecdsa\_secp384r1\_sha384} (P-384/SHA-384), and---only when the end user has turned on \emph{Enable Pure ML-KEM/DSA}---\texttt{mldsa44} (pure ML-DSA-44, FIPS~204). Servers selecting wider RSA-PSS hash variants or RSA-PKCS1 (which RFC~8446 §4.4.3 forbids in \texttt{CertificateVerify} regardless) are rejected with a fatal \texttt{decrypt\_error} alert. RSA keys above 4096 bits remain unsupported.
 
 	\paragraph{CertificateRequest and mutual TLS}
 	A server may ask the client to authenticate with its own certificate. Applications can configure an ECDSA P-256 private key and leaf-first certificate chain in AppVars; after a valid \texttt{CertificateRequest}, the client sends \texttt{Certificate} followed by \texttt{CertificateVerify} using \texttt{ecdsa\_secp256r1\_sha256}, then sends its \texttt{Finished}. The request context and extension-list lengths are validated, the exact request bytes participate in the transcript, and the server's advertised signature schemes and \texttt{oid\_filters} are checked before the identity is used. If no client identity was configured, P-256/SHA-256 was not offered, or the request contains a non-empty unsupported OID filter, the client instead sends an empty \texttt{Certificate} and omits \texttt{CertificateVerify}, as required by RFC~8446 §4.4.2 when declining authentication. Configuring a client certificate forces a full handshake rather than allowing a cached PSK ticket to bypass the server's authentication request. This provides the client side of mutual TLS; the calculator's server role does not currently request or validate client certificates.
@@ -1097,9 +1097,10 @@ fontupper=\footnotesize
 
 	\begin{itemize}
 		\item An \texttt{RSA-2048} link signed with \texttt{sha256WithRSAEncryption (PKCS\#1~v1.5, SHA-256)} or \texttt{rsa\_pss\_rsae\_sha256} is verified. An invalid signature results in ABORT and TLS fatal alert.
-		\item An \texttt{ecdsa\_secp256r1\_sha256} link is verified using curve \texttt{secp256r1}. An invalid signature results in ABORT and TLS fatal alert.
+		\item An \texttt{ecdsa\_secp256r1\_sha256} link is verified using curve \texttt{secp256r1}, and an \texttt{ecdsa-with-SHA384} link using \texttt{secp384r1}. An invalid signature results in ABORT and TLS fatal alert.
+		\item An \texttt{id-ml-dsa-44} link (RFC~9881) is verified with pure ML-DSA-44 when \emph{Enable Pure ML-KEM/DSA} is on. With the setting off, a certificate carrying an ML-DSA-44 key or signature is refused with an \texttt{unsupported\_certificate} alert rather than accepted unverified.
 		\item Other signature types---wider RSA-PSS hashes, or an issuer key type the verifier does not support---are \emph{not} verified and results in ABORT and TLS fatal alert.
-		\item The topmost certificate has no issuer within the presented chain, so its issuer is looked up in the on-device truststore by \textit{Subject Key Identifier} (with a fallback to \textit{Subject Name}). If found and the stored key is RSA (PKCS\#1~v1.5 or PSS, SHA-256) or ecdsa\_secp256r1\_sha256, the root link is verified. If the topmost certificate's signature is invalid against the matching SKI (or SN), or if the matching root cannot be found, or the truststore is missing or invalid ABORT and TLS fatal alert are sent.
+		\item The topmost certificate has no issuer within the presented chain, so its issuer is looked up in the on-device truststore by \textit{Subject Key Identifier} (with a fallback to \textit{Subject Name}). If found and the stored key is RSA (PKCS\#1~v1.5 or PSS, SHA-256), ecdsa\_secp256r1\_sha256, or (with \emph{Enable Pure ML-KEM/DSA}) ML-DSA-44, the root link is verified. If the topmost certificate's signature is invalid against the matching SKI (or SN), or if the matching root cannot be found, or the truststore is missing or invalid ABORT and TLS fatal alert are sent.
 	\end{itemize}
 
 	During testing of \texttt{v3.0.0-rc1} it was discovered that TLS sockets would intermittently timeout during particularly long handshakes (ex: long Certificate chains). To mitigate this, a fix was applied, tested, and pushed to \texttt{rc2} in which:
@@ -1231,10 +1232,10 @@ A truststore age check (warning only, not a rejection condition, comparing \text
 			Extension & Presence & Value / Notes \\
 			\midrule
 			\texttt{supported\_versions} & Always & TLS~1.3 only (\texttt{0x0304}) \\
-			\texttt{supported\_groups} & Always & \texttt{x25519} (\texttt{0x001d}), \texttt{secp256r1} (\texttt{0x0017}); P-384 is used for signatures only, not key exchange \\
-			\texttt{key\_share} & Always & ClientHello1 carries X25519 (32~B); ClientHello2 carries P-256 (65~B uncompressed) only after HRR selects it \\
-			\texttt{signature\_algorithms} & Always & \texttt{ecdsa\_secp256r1\_sha256}, \texttt{rsa\_pss\_rsae\_sha256}, \texttt{ecdsa\_secp384r1\_sha384} \\
-			\texttt{signature\_algorithms\_cert} & Always & \texttt{rsa\_pkcs1\_sha256}, \texttt{rsa\_pss\_rsae\_sha256}, \texttt{ecdsa\_secp256r1\_sha256}, \texttt{ecdsa\_secp384r1\_sha384} \\
+			\texttt{supported\_groups} & Always & In order, each post-quantum group only if its user setting is on: \texttt{X25519MLKEM768} (\texttt{0x11ec}) and \texttt{SecP256r1MLKEM768} (\texttt{0x11eb}) with \emph{Enable Hybrid ML-KEM}; \texttt{MLKEM768} (\texttt{0x0201}) and \texttt{MLKEM512} (\texttt{0x0200}) with \emph{Enable Pure ML-KEM/DSA}; then \texttt{x25519} (\texttt{0x001d}), \texttt{secp256r1} (\texttt{0x0017}). P-384 is used for signatures only, not key exchange \\
+			\texttt{key\_share} & Always & One entry. ClientHello1 carries X25519 (32~B), or X25519MLKEM768 (1216~B) with \emph{Enable Hybrid ML-KEM}; ClientHello2 carries the group an HRR selected (P-256, 65~B uncompressed, or a standalone ML-KEM group) \\
+			\texttt{signature\_algorithms} & Always & \texttt{ecdsa\_secp256r1\_sha256}, \texttt{rsa\_pss\_rsae\_sha256}, \texttt{ecdsa\_secp384r1\_sha384}; \texttt{mldsa44} (\texttt{0x0904}) first with \emph{Enable Pure ML-KEM/DSA} \\
+			\texttt{signature\_algorithms\_cert} & Always & \texttt{rsa\_pkcs1\_sha256}, \texttt{rsa\_pss\_rsae\_sha256}, \texttt{ecdsa\_secp256r1\_sha256}, \texttt{ecdsa\_secp384r1\_sha384}; \texttt{mldsa44} first with \emph{Enable Pure ML-KEM/DSA} \\
 			\texttt{record\_size\_limit} & Always & 4096 bytes as \texttt{uint16} (RFC~8449) \\
 			\texttt{server\_name} (SNI) & If hostname set & Single \texttt{host\_name} entry; omitted for raw-IP connections \\
 			\texttt{psk\_key\_exchange\_modes} & If PSK mode & \texttt{psk\_dhe\_ke} only; pure-PSK (\texttt{psk\_ke}) is not offered \\
@@ -1255,6 +1256,9 @@ A truststore age check (warning only, not a rejection condition, comparing \text
 	\paragraph{Key exchange}
 	The initial \texttt{ClientHello} advertises both X25519 and P-256 in \texttt{supported\_groups}, but offers only an X25519 \texttt{key\_share}. X25519 is not chosen for speed: on the eZ80 one X25519 handshake costs two full ladders (roughly 4\,s each), while P-256 key generation plus shared-secret derivation together cost less. It is chosen because nearly every TLS 1.3 server accepts an X25519 share, and several large deployments force a HelloRetryRequest to X25519 whatever share the client sends, so leading with X25519 keeps the common path free of retries and avoids an unused P-256 generation. P-256 generation proceeds speculatively when Wi-Fi bridge offload is available; without offload, the blocking local operation is deferred until an HRR selects P-256. \texttt{ClientHello2} then carries exactly the P-256 share. An HRR that repeats X25519, requests an unadvertised group, or follows an earlier HRR is rejected with the appropriate fatal alert.
 
+	\paragraph{Post-quantum key exchange and signatures}
+	Two end-user settings, both off by default and with no application API to change them, add post-quantum algorithms. \emph{Enable Hybrid ML-KEM} offers the hybrid groups \texttt{X25519MLKEM768} and \texttt{SecP256r1MLKEM768} (draft-ietf-tls-ecdhe-mlkem) ahead of the classical groups and sends an \texttt{X25519MLKEM768} share in \texttt{ClientHello1}. The shared secret then depends on both ML-KEM-768 and the classical curve, so it stays secure if either one holds. The ML-KEM work adds roughly 2.5--4\,s per handshake. A server without hybrid support simply selects a classical group through HRR. \emph{Enable Pure ML-KEM/DSA} adds the standalone groups \texttt{MLKEM768} and \texttt{MLKEM512} (draft-ietf-tls-mlkem), ranked after the hybrids and reached only through HRR. It also enables ML-DSA-44 (FIPS~204) authentication: \texttt{mldsa44} is offered in both signature lists, and ML-DSA-44 leaf, intermediate and truststore-root certificates, \texttt{CertificateVerify} signatures and OCSP responses are verified. With that setting off, an ML-DSA-44 certificate is refused with \texttt{unsupported\_certificate}; it is never accepted unverified. When the ACM bridge runs with \texttt{--accelerate-crypto}, ML-KEM decapsulation and ML-DSA-44 verification may be offloaded to the host like the classical operations; the ESP32 bridge keeps them on the calculator. ML-DSA-44 key generation and signing are exposed to applications but are not constant time.
+
 	\textit{The remainder of the handshake hedges on the negotiation of material within \texttt{ClientHello}, \texttt{ServerHello}, and \texttt{HelloRetryRequest} and will not be documented here. See RFC 8446 if you would like a breakdown of the entire handshake process.}
 
 	\subsection{Session Resumption and Application Protocol Negotiation}
@@ -1270,34 +1274,72 @@ A truststore age check (warning only, not a rejection condition, comparing \text
 
 		The suite is dyload-driven: each test links against the curated, manifest-gated \texttt{lwip.lib} produced by the release build, the same artifact a consumer application loads at runtime. This exercises the released ABI surface and the public \texttt{lwip\_start()} initialization path instead of compiling TLS sources directly from \texttt{src/} or using test-only bootstrap code. A missing export, manifest omission, or ABI mismatch therefore fails the test at build or link time before runtime behavior is considered.
 
-		Validation runs as two GitHub Actions pipelines:
+		Validation runs as a set of independent GitHub Actions workflows, each triggered on every push and pull request. Each workflow first checks whether the change touches anything it tests and skips itself otherwise:
 		\begin{enumerate}
-			\item A unified build, test, and deploy workflow (\texttt{build.yml}) that, on every push and pull request:
-			\begin{enumerate}
-				\item builds the release artifact from the commit under test;
-				\item installs that artifact into \texttt{CEbox} at the start of every downstream job, so each job tests the same installed release;
-				\item dispatches to the test jobs: the CEbox unit tests, a rapid ACVP-style primitive self-test against the shipping eZ80 binary, network testing of the emulated calculator over a local network driven through an MCP interface, host-side and fuzz tests, SAST (Semgrep and CodeQL), and DAST;
-				\item if every check passes, deploys the tested artifact to the \texttt{latest-stable} release tag.
-			\end{enumerate}
-			\item A separate, manually triggered ACVP long test (\texttt{acvp-live.yml}). It authenticates to NIST's ACVTS demo server with project credentials, downloads the registered vector sets, feeds them to the calculator in \texttt{CEbox} over the same MCP/local-network channel, builds the responses from the calculator's output, and submits them back to NIST for grading.
+			\item \textbf{Build} (\texttt{build.yml}) builds the release artifact (\texttt{lwip.lib}, headers and the installer) from the commit under test. Every emulator job in the other workflows waits for this run and installs its artifact into \texttt{CEbox}, so all of them test the same release.
+			\item \textbf{Host Tests} (\texttt{host-tests.yml}) runs the host-side suites (reference-model and parser tests, CI tooling tests) and the libFuzzer targets.
+			\item \textbf{Deploy Tests} (\texttt{deploy-tests.yml}) runs the calculator unit tests, a rapid ACVP-style primitive self-test against the shipping eZ80 binary, network tests of the emulated calculator over a local TAP network, and the algorithm benchmark.
+			\item \textbf{SAST} (\texttt{sast.yml}) runs Semgrep and CodeQL.
+			\item \textbf{Adversarial} (\texttt{adversarial.yml}) runs DAST against the IP stack and the TLS attack campaign with its secret audit (Section~\ref{sssec:adversarial_testing}).
+			\item \textbf{RFC compliance} (\texttt{rfc-compliance.yml}, pull requests only), described below.
+			\item \textbf{Pipeline} (\texttt{pipeline.yml}) waits for all of the above on the same commit. Its \emph{Merge Ready} job is the single required status for a pull request. On \texttt{master}, its \emph{Deploy master} job publishes the tested Build artifact to the \texttt{latest-stable} release tag, and only if every workflow passed.
 		\end{enumerate}
+		A separate, manually triggered ACVP long test (\texttt{acvp-live.yml}) authenticates to NIST's ACVTS demo server with project credentials, downloads the registered vector sets (including ML-KEM and ML-DSA-44), feeds them to the calculator in \texttt{CEbox}, builds the responses from the calculator's output, and submits them back to NIST for grading.
 
 		Additionally, every pull request must pass one further check: \textbf{RFC compliance}. This check uses inference rather than a fixed rule set. The diff against \texttt{master} is put to DeepSeek V4.1 Flash, together with the project's RFC compliance ledger (described below) and the text of the governing RFCs, and asked whether the change introduces behavior that violates any of them. Anything it flags is then independently re-examined by a second model, the OpenAI model configured in the workflow, and the PR is flagged for review only when both passes confirm a grounded violation. Changes to the check's own inputs (the ledger, the prompt, and the response schema) are refused deterministically instead of being put to the models, so a pull request cannot argue the check out of its own instructions.
 
 		The justification for using inference here is the nature of the defect being hunted. An RFC violation is usually code that is perfectly correct as code: it compiles, passes its own tests, and is internally consistent, yet does the wrong thing relative to a specification clause, for example accepting a message in the wrong state, skipping a MUST-level check, or reordering a transcript input. Pattern-based static analysis has no notion of the concept being violated, while inference models, given precise prompting and the specification text as grounding, are surprisingly well suited to recognizing when a change breaks a concept rather than a syntax rule. A flagged PR is routed to human review rather than rewritten, and the two-model confirmation keeps the false-positive rate low enough for the check to be required.
 
-		These checks are separated so deterministic correctness gates are not conflated with profiling or integration telemetry. Unit and ACVP failures are treated as hard correctness failures; timing results are evidence of drift or input-dependent behavior, not a formal leakage proof under adversarial averaging models. The \texttt{deploy} job is gated on the full validation set, so release artifacts are never produced from a failed run.
+		These checks are separated so deterministic correctness gates are not conflated with profiling or integration telemetry. Unit and ACVP failures are treated as hard correctness failures; timing results are evidence of drift or input-dependent behavior, not a formal leakage proof under adversarial averaging models. Deployment is gated on the full validation set, so release artifacts are never produced from a failed run.
 
 		Each workflow writes a self-contained job summary intended to be usable as an audit artifact without cloning the repository. Unit summaries list the governing RFC section and failing vector where applicable; ACVP summaries report per-primitive pass counts and mismatches; timing summaries include deviation charts and median/exceedance tables; SAST summaries list scoped findings. Current runs are available from the repository Actions page: \url{https://github.com/cagscalclabs/lwip-ce/actions}.
 
 		\paragraph{RFC and Standards Compliance Ledger}
 		A clause-by-clause mapping of every RFC, NIST SP, and FIPS requirement this implementation targets is maintained as a machine-readable XML source and published as a static HTML report alongside these docs. Each entry records the standard reference, the specific section, the source location where the requirement is satisfied or deviated from, a \texttt{COMPLIANT}/\texttt{DEVIANT} grade, and a note explaining any deviation or known gap. The ledger is the authoritative cross-reference between the prose descriptions in this document and the actual code. It is available at \url{https://cagscalclabs.github.io/lwip-ce/tls-specifications.html}.
 
-		\begin{figure}[H]
-			\centering
-			\includegraphics[width=0.62\linewidth]{ci_pipeline_graph.jpg}
-			\caption{\footnotesize GitHub Actions visualization of a \texttt{build.yml} run: the artifact builds once, then fans out to the test jobs, all of which gate deployment.}
-		\end{figure}
+		% TODO: ci_pipeline_graph.jpg shows the old single build.yml run. Replace it
+		% with a screenshot of the split workflows (or of pipeline.yml) and restore:
+		% \begin{figure}[H]
+		% 	\centering
+		% 	\includegraphics[width=0.62\linewidth]{ci_pipeline_graph.jpg}
+		% 	\caption{\footnotesize ...}
+		% \end{figure}
+
+		\subsubsection{Adversarial Testing}\label{sssec:adversarial_testing}
+		Unit tests show that the code does what its authors intended. Adversarial testing asks whether a peer can make it do something else. The TLS stack is attacked over a real (emulated) network path: the calculator in \texttt{CEbox} connects through a TAP interface to a transparent byte-stream proxy (\texttt{tests/security/tls\_proxy.py}) in front of an OpenSSL 3.5 peer. The proxy forwards records unchanged or applies one labelled mutation per trial, so the TLS implementation under test is never modified.
+
+		\paragraph{Attack classes}
+		The campaign covers 39 probes in these classes:
+		\begin{itemize}
+			\item \emph{Handshake tampering}: bit flips, truncation, duplication and dropping of \texttt{ClientHello}, \texttt{ServerHello} and \texttt{HelloRetryRequest}; corrupted key shares and key-share lengths; flipped server and client \texttt{Finished}; and a corrupted ML-KEM ciphertext.
+			\item \emph{Record-layer tampering} in both directions: bit flips, truncation, reordering, duplication, dropping, wrong content types, zero-length and oversize records, a stray \texttt{ChangeCipherSpec}, record splitting, and a valid record following a corrupted one.
+			\item \emph{Failure handling}: a corrupted record followed by a TCP reset or by silence (blackhole), and repeated attempts, to check that the calculator alerts, closes and does not leak data after a fatal error.
+			\item \emph{Timing screens}: a chosen-ciphertext screen that flips one bit at several offsets of AES-GCM and AES-CCM records and compares the calculator's reaction times across offsets, and a chosen-plaintext screen that sends two plaintext classes in a fixed pseudo-random batch schedule over one session and compares their on-wire timing.
+		\end{itemize}
+		Each probe runs against the key-exchange profile it targets: classical X25519, P-256 through HelloRetryRequest, hybrid X25519MLKEM768, or pure ML-KEM. A probe passes only when the calculator rejects the tampered input with the expected fatal alert, or tolerates a benign change (such as a split record), and never sends application data after a mutation it should have rejected. Data sent after such a mutation is treated as possible acceptance and fails at once.
+
+		\paragraph{Secret audit}
+		For every trial the OpenSSL peer writes a TLS key log, which gives the true handshake and traffic secrets. After each trial, calculator RAM, the safe-RAM area and every AppVar are dumped. The audit (\texttt{tests/security/secret\_audit.py}) derives every key, IV and finished key from the logged secrets with HKDF-Expand-Label and checks that:
+		\begin{itemize}
+			\item none of those values appears in RAM, AppVars or the packet captures once the program has exited;
+			\item every record the calculator sent decrypts at exactly the expected sequence number under the expected key, which proves that no AEAD nonce is ever reused or skipped;
+			\item the calculator sends nothing after a fatal alert;
+			\item \texttt{ClientHello} randoms and key shares never repeat within one boot, and only TLS~1.3 is offered.
+		\end{itemize}
+		The dumps were checked by hand to contain known resident data (the campaign's fixed test PSK), so an empty search means the secrets are gone rather than that the dumps are empty. A record that no logged key can decrypt (for example after the server rejected a tampered \texttt{Finished}, or after ML-KEM implicit rejection gave the two sides different keys) is reported as unverifiable, not as a pass or a finding.
+
+		\paragraph{Reproduction}
+		An emulated network produces occasional spurious failures, and a statistical screen at $\alpha = 0.05$ is expected to flag about one comparison in twenty by chance. A result therefore fails the campaign only when it reproduces. A failed probe is rerun in fresh boots (up to three attempts, two for the chosen-plaintext case). It is \emph{flaky} if a rerun passes, and fails only if every attempt fails. A significant timing result (Holm-corrected for the chosen-ciphertext comparisons) is repeated in a fresh session and fails only if the repeat is significant with the same sign. The local campaign below has already shown why this matters: a chosen-plaintext run gave $p = 0.017$, and its independent repeat gave $p = 0.66$ with the opposite sign.
+
+		\paragraph{Two tiers}
+		The full campaign runs in two places.
+		\begin{itemize}
+			\item \emph{Continuous integration}: every relevant push runs all 101 cases (39 probes across their profiles, the AES-CCM variants, clean audit sessions, eight repeats per chosen-ciphertext offset, and a 50{,}000-record chosen-plaintext session), split into four parallel shards and followed by the secret audit. The job summary gives one row per case and the timing statistics for both screens.
+			\item \emph{Local deep runs}: a pinned Docker image with no network access except the private CEbox TAP link, and a machine-readable lab manifest that lists every permitted address, port and artifact. Here the chosen-plaintext experiment uses 1{,}000{,}000 records per session, repeated in an independent session, with the raw captures and statistics archived per run.
+		\end{itemize}
+
+		\paragraph{Limits}
+		These are screens, not proofs. The emulator runs about ten times faster than real time, and its timing is not the calculator's, so emulated timing results are evidence of gross input-dependent behaviour only; Section~\ref{ssec:profiling} covers cycle-level timing on the shipping binary. Every \texttt{CEbox} boot from the same snapshot repeats its random values, because the emulator reproduces the floating-bus noise that the TRNG samples, so randomness can only be checked for repeats within a single boot. The secret audit sees memory after the program exits and the traffic it can decrypt; it cannot rule out a secret that is held only briefly and then overwritten, or a leak on a connection whose keys were never logged.
 
 		One deliberate exclusion is worth documenting: RNG validation is not part of the emulator unit suite. \texttt{CEmu}'s SRAM behavior is deterministic and does not reproduce the physical bitline noise used by the entropy source, so emulator RNG output is not meaningful evidence for this implementation. RNG behavior is instead validated against hardware captures, following the protocol in Section~\ref{ssec:contributing_data}. There is also no dedicated unit-level harness for the Ethernet RX driver or the \texttt{membuffer} allocator in isolation; network-facing behavior is covered by DAST, while allocator behavior is exercised through stack integration paths.
 
@@ -1394,7 +1436,7 @@ A truststore age check (warning only, not a rejection condition, comparing \text
 	\end{itemize}
 \end{itemize}
 
-When evaluated in unison, these mechanisms provide best-effort memory sanitization across allocation, use, and teardown paths, reducing residual plaintext/key exposure without claiming complete protection against a local or physical adversary.
+When evaluated in unison, these mechanisms provide best-effort memory sanitization across allocation, use, and teardown paths, reducing residual plaintext/key exposure without claiming complete protection against a local or physical adversary. The secret audit in Section~\ref{sssec:adversarial_testing} checks this on every CI run: no handshake or traffic secret, nor any key or IV derived from one, may remain in RAM or AppVars after the program exits.
 
 	\subsection{User Provenance}
 

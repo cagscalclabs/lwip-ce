@@ -288,6 +288,18 @@ Algorithm Support
      - secp256r1 (P-256)
      - ``0x0017``
      - Done
+   * - Key exchange (hybrid PQ)
+     - X25519MLKEM768
+     - ``0x11ec``
+     - Done (with *Enable Hybrid ML-KEM*)
+   * - Key exchange (hybrid PQ)
+     - SecP256r1MLKEM768
+     - ``0x11eb``
+     - Done (with *Enable Hybrid ML-KEM*)
+   * - Key exchange (pure PQ)
+     - MLKEM768, MLKEM512
+     - ``0x0201``, ``0x0200``
+     - Done (with *Enable Pure ML-KEM/DSA*)
    * - Server signature verification
      - rsa_pss_rsae_sha256
      - ``0x0804``
@@ -296,6 +308,14 @@ Algorithm Support
      - ecdsa_secp256r1_sha256
      - ``0x0403``
      - Done
+   * - Server signature verification
+     - ecdsa_secp384r1_sha384
+     - ``0x0503``
+     - Done
+   * - Server signature verification
+     - mldsa44
+     - ``0x0904``
+     - Done (with *Enable Pure ML-KEM/DSA*)
    * - Server signature verification
      - rsa_pkcs1_sha256
      - ``0x0401``
@@ -308,6 +328,14 @@ Algorithm Support
      - ecdsa-with-SHA256 (P-256)
      - ``1.2.840.10045.4.3.2``
      - Done
+   * - Certificate chain — link signature
+     - ecdsa-with-SHA384 (P-384)
+     - ``1.2.840.10045.4.3.3``
+     - Done
+   * - Certificate chain — link signature
+     - id-ml-dsa-44
+     - ``2.16.840.1.101.3.4.3.17``
+     - Done (with *Enable Pure ML-KEM/DSA*)
    * - Trust store root verification
      - RSA-PSS-SHA256
      - ``1.2.840.113549.1.1.10``
@@ -316,6 +344,10 @@ Algorithm Support
      - ECDSA-SHA256 (P-256)
      - ``1.2.840.10045.4.3.2``
      - Done
+   * - Trust store root verification
+     - ML-DSA-44
+     - ``2.16.840.1.101.3.4.3.17``
+     - Done (with *Enable Pure ML-KEM/DSA*)
 
 ClientHello Profile
 ~~~~~~~~~~~~~~~~~~~~
@@ -337,17 +369,27 @@ this list will reject the handshake.
      - TLS 1.3 only (``0x0304``)
    * - ``supported_groups``
      - Always
-     - ``x25519`` (``0x001d``), ``secp256r1`` (``0x0017``)
+     - In preference order, each post-quantum group only when its setting
+       is on: ``X25519MLKEM768`` (``0x11ec``) and ``SecP256r1MLKEM768``
+       (``0x11eb``) with *Enable Hybrid ML-KEM*; ``MLKEM768`` (``0x0201``)
+       and ``MLKEM512`` (``0x0200``) with *Enable Pure ML-KEM/DSA*; then
+       ``x25519`` (``0x001d``) and ``secp256r1`` (``0x0017``).
    * - ``key_share``
      - Always
-     - ClientHello1 contains X25519 (32 B). ClientHello2 contains P-256
-       (65 B uncompressed) only when selected by HelloRetryRequest.
+     - One entry. ClientHello1 contains X25519 (32 B), or X25519MLKEM768
+       (1216 B) with *Enable Hybrid ML-KEM*. ClientHello2 contains the group
+       a HelloRetryRequest selected (for example P-256, 65 B uncompressed,
+       or a standalone ML-KEM group).
    * - ``signature_algorithms``
      - Always
-     - ``rsa_pss_rsae_sha256``, ``ecdsa_secp256r1_sha256``
+     - ``ecdsa_secp256r1_sha256``, ``rsa_pss_rsae_sha256``,
+       ``ecdsa_secp384r1_sha384``. With *Enable Pure ML-KEM/DSA*,
+       ``mldsa44`` (``0x0904``) is listed first.
    * - ``signature_algorithms_cert``
      - Always
-     - ``rsa_pkcs1_sha256``, ``rsa_pss_rsae_sha256``, ``ecdsa_secp256r1_sha256``
+     - ``rsa_pkcs1_sha256``, ``rsa_pss_rsae_sha256``,
+       ``ecdsa_secp256r1_sha256``, ``ecdsa_secp384r1_sha384``. With *Enable
+       Pure ML-KEM/DSA*, ``mldsa44`` is listed first.
    * - ``record_size_limit``
      - Always
      - 4096 bytes as ``uint16`` (RFC 8449). Supersedes the older

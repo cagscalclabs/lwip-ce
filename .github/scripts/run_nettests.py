@@ -523,10 +523,16 @@ def run_adversarial_campaign(args: argparse.Namespace, ns: NetworkNamespace) -> 
         passed = returncode == 0 and all(row.get("grade") == "Pass" for row in rows)
         proxy_path = trial / "proxy-events.json"
         proxy = json.loads(proxy_path.read_text()) if proxy_path.is_file() else {}
-        # Application data from the calculator after a mutation it should have
-        # rejected: possible acceptance. Never retried away.
-        accepted = (probe not in CLEAN_PROBES and bool(proxy.get("events"))
-                    and cca_reaction(proxy["events"], None)[0] == "data-after-mutation")
+        # Application data from the calculator after a mutation it received and
+        # should have rejected: possible acceptance. Never retried away. Only a
+        # server-to-calculator (s2c) mutation counts: after a c2s one (a flipped
+        # client Finished, a duplicated ClientHello) the calculator never saw
+        # the tampered bytes, so its next record is its normal flight and the
+        # peer's rejection is graded by the probe itself.
+        events = proxy.get("events") or []
+        directions = {event.get("direction") for event in events if event.get("event") == "probe-applied"}
+        accepted = (probe not in CLEAN_PROBES and "s2c" in directions
+                    and cca_reaction(events, None)[0] == "data-after-mutation")
         entry = {
             "probe": probe,
             "cipher": cipher,

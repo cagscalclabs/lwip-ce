@@ -148,10 +148,18 @@ Algorithm support
 - **Key exchange:** X25519 (preferred, sent in ClientHello1) and
   secp256r1/P-256 (selected through HelloRetryRequest). P-384 ECDHE
   primitives are available, but the secp384r1 group (``0x0018``) is not
-  offered. As of v3.4.0 X25519MLKEM768 and SecP256r1MLKEM768 are also supported and offered if enabled.
+  offered. As of v3.4.0 the hybrid groups X25519MLKEM768 and
+  SecP256r1MLKEM768 are offered when the user turns on *Enable Hybrid
+  ML-KEM* (X25519MLKEM768 then goes in ClientHello1). The standalone groups
+  MLKEM768 and MLKEM512 are offered, after the hybrid groups and reached
+  through HelloRetryRequest, when the user turns on *Enable Pure ML-KEM/DSA*.
 - **Server authentication:** RSA-PKCS#1 v1.5 and RSA-PSS-SHA256, ECDSA
   P-256/SHA-256, and ECDSA P-384/SHA-384 (``0x0503``). P-384 is advertised
-  last, so it is the least-preferred signature scheme.
+  last among the classical schemes. With *Enable Pure ML-KEM/DSA* on,
+  ML-DSA-44 (``mldsa44``, ``0x0904``) is advertised first, and ML-DSA-44
+  certificates (leaf, intermediate, truststore root), CertificateVerify
+  signatures and OCSP responses are verified. With it off, an ML-DSA-44
+  certificate is refused (``unsupported_certificate``).
 - **Client identities (mTLS):** identity keys are ECDSA P-256/SHA-256; the
   P-384 signing primitive exists but is not wired into the identity path.
 - **Hashes:** SHA-256, SHA-384, and SHA-512 are implemented and available
@@ -172,7 +180,9 @@ Algorithm support
 - **Keys API:** ``tls_key_import`` accepts RSA, P-256, and P-384 keys.
   ``tls_key_sign``/``tls_key_verify`` support ECDSA P-256/SHA-256 and
   P-384/SHA-384 with RFC 6979 nonces; sign emits raw ``r||s`` and verify
-  accepts raw ``r||s`` or DER. RSA private signing is not implemented.
+  accepts raw ``r||s`` or DER. They also support pure ML-DSA-44 (hedged
+  signing), with keys from ``tls_mldsa44_keygen`` rather than import. RSA
+  private signing is not implemented.
 
 If you simply call ``lwip_socket_create`` with type ``LWIP_SOCKET_ALTCP_TLS`` and then subsequently call ``lwip_socket_connect``, the calculator chooses TLS client mode automatically; conversely if you call ``lwip_socket_listen`` the calculator chooses TLS server mode. From there, the mode forks a bit.
 
