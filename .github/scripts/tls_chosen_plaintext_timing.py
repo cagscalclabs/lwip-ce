@@ -205,7 +205,7 @@ def main() -> int:
     if args.records < 10_000 or args.records % 10_000:
         parser.error("--records must be at least 10,000 and divisible by 10,000")
     batch_count = args.records // 100
-    block_size = 100
+    block_size = batch_count // 10
     streams, packet_count, capture_start, capture_end = parse_capture(args.pcap)
     client = [r["end_time"] for r in streams["client"].records
               if r["content_type"] == 23 and r["length"] == 23]
@@ -271,7 +271,7 @@ def main() -> int:
         "per_class_client_batch_ms": {"A": stats(class_times[0]), "B": stats(class_times[1])},
         "per_class_echo_round_trip_ms": {"A": stats(class_rtt[0]), "B": stats(class_rtt[1])},
         "blocked_comparison": {
-            "blocks": len(blocked), "class_order": "randomized within consecutive 100-batch blocks",
+            "blocks": len(blocked), "class_order": "randomized within consecutive equal-sized blocks",
             "measure": "time from first to last outbound client TLS application record in each 100-record batch",
             "mean_B_minus_A_ms_per_100_record_batch": difference,
             "percent_B_minus_A_vs_A": (statistics.mean(class_times[1]) - statistics.mean(class_times[0])) * 100 / statistics.mean(class_times[0]),

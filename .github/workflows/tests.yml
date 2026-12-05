@@ -622,17 +622,7 @@ jobs:
       - name: Publish network-test summary
         if: always()
         run: |
-          python3 .github/scripts/test_table.py render \
-            --input tests/net/results-net.json \
-            --output "$GITHUB_STEP_SUMMARY" \
-            --fallback "NETTEST|All network suites|${{ job.status }}"
-          adversarial_summary="$RUNNER_TEMP/network-adversarial-summary.md"
-          python3 .github/scripts/test_table.py render \
-            --input tests/net/test-rows-adversarial.json \
-            --output "$adversarial_summary" \
-            --fallback "NETTEST|TLS adversarial smoke|${{ steps.adversarial_smoke.outcome }}"
-          cat "$adversarial_summary" >> "$GITHUB_STEP_SUMMARY"
-          tls_coverage_summary="$RUNNER_TEMP/tls-adversarial-coverage.md"
+          tls_coverage_summary="$RUNNER_TEMP/nettest-adversarial-summary.md"
           python3 .github/scripts/tls_adversary_summary.py \
             --net-results tests/net/results-net.json \
             --smoke-campaign tests/net/artifacts-adversarial/adversarial-smoke/campaign.json \

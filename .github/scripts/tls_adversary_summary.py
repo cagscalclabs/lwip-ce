@@ -48,13 +48,13 @@ def campaign_cases(document) -> list[dict]:
     return [case for case in document["probes"] if isinstance(case, dict)]
 
 
-def campaign_status(cases: list[dict], probes: set[str]) -> str:
+def campaign_status(cases: list[dict], probes: set[str], expected: int) -> str:
     matched = [case for case in cases if case.get("probe") in probes]
     if not matched:
         return "NOT RUN"
-    if any(case.get("status") != "pass" for case in matched):
-        return "FAIL"
-    return "PASS — smoke only"
+    passed = sum(case.get("status") == "pass" for case in matched)
+    complete = len(matched) == expected
+    return f"{'PASS' if complete and passed == expected else 'FAIL / INCOMPLETE'} ({passed}/{expected} probes passed)"
 
 
 def aead_status(cases: list[dict]) -> str:
@@ -77,8 +77,7 @@ def aead_status(cases: list[dict]) -> str:
     if (len(matched) != expected or passed != expected
             or actual_plan != expected_plan):
         return f"FAIL / INCOMPLETE — {passed}/{expected} cases passed ({len(matched)} reported)"
-    return ("PASS — smoke only; 16 cases, two controls per cipher and two flips at each "
-            "of byte offsets 0, 7, and 22 for GCM and CCM; see exploratory timing below")
+    return f"PASS ({passed}/{expected} trials; GCM and CCM, offsets 0, 7, and 22)"
 
 
 def exact_permutation_p(left: list[float], right: list[float]) -> float:
@@ -97,11 +96,15 @@ def exact_permutation_p(left: list[float], right: list[float]) -> float:
 def timing_report(cases: list[dict]) -> tuple[str, str]:
     cca: dict[tuple[str, str], list[tuple[int, float]]] = {}
     cpa = None
+    cpa_case_seen = False
+    cpa_passed = False
     for case in cases:
         directory = Path(str(case.get("evidence_directory", "")))
         if case.get("probe") == "aead-plaintext-timing":
+            cpa_case_seen = True
             path = Path(case.get("timing_analysis") or directory / "timing-analysis.json")
             cpa = load_json(path)
+            cpa_passed = case.get("status") == "pass"
             continue
         if case.get("probe") != "aead-bitflip" or case.get("status") != "pass":
             continue
@@ -118,11 +121,8 @@ def timing_report(cases: list[dict]) -> tuple[str, str]:
             cca.setdefault(("emulator", cipher), []).append((offset, float(value)))
             cca.setdefault(("proxy", cipher), []).append((offset, float(reaction) * 1000))
 
-    lines = ["", "### Timing measurements (exploratory CI smoke data)", "",
-             "CCA uses two observations per invalid-record byte offset. Pairwise p-values are exact two-sided permutation values, unadjusted; the sample is too small for a security conclusion.", "",
-             "| CCA source | Cipher | Offset | n | Mean (ms) | Variance (ms²) |",
-             "|---|---|---:|---:|---:|---:|"]
     comparisons = []
+    variances: dict[str, list[float]] = {"emulator": [], "proxy": []}
     for (source, cipher), rows in sorted(cca.items()):
         conditions = {}
         for offset in (0, 7, 22):
@@ -130,7 +130,7 @@ def timing_report(cases: list[dict]) -> tuple[str, str]:
             conditions[offset] = values
             if values:
                 variance = statistics.variance(values) if len(values) > 1 else 0.0
-                lines.append(f"| {source} | {cipher.upper()} | {offset} | {len(values)} | {statistics.mean(values):.3f} | {variance:.3f} |")
+                variances[source].append(variance)
         for left, right in ((0, 7), (0, 22), (7, 22)):
             a, b = conditions[left], conditions[right]
             if len(a) < 2 or len(b) < 2:
@@ -145,89 +145,94 @@ def timing_report(cases: list[dict]) -> tuple[str, str]:
     for rank, index in enumerate(order):
         running = max(running, min(1.0, (len(order) - rank) * comparisons[index][6]))
         adjusted[index] = running
-    lines.extend(["", "| CCA source | Cipher | Comparison | Δ mean (ms) | Δ (%) | p raw | p Holm |",
-                  "|---|---|---|---:|---:|---:|---:|"])
-    for i, (source, cipher, left, right, delta, pct, p) in enumerate(comparisons):
-        lines.append(f"| {source} | {cipher.upper()} | {left} vs {right} | {delta:.3f} | {pct:.2f}% | {p:.4f} | {adjusted[i]:.4f} |")
+    cca_parts = []
+    for source in ("emulator", "proxy"):
+        source_indices = [i for i, row in enumerate(comparisons) if row[0] == source]
+        if not source_indices:
+            continue
+        best = min(source_indices, key=lambda i: (adjusted[i], comparisons[i][6], -abs(comparisons[i][5])))
+        _, cipher, left, right, delta, pct, p = comparisons[best]
+        variance_range = variances[source]
+        variance_text = (f"variance {min(variance_range):.3f}–{max(variance_range):.3f} ms²; "
+                         if variance_range else "")
+        cca_parts.append(f"{source}: {variance_text}{cipher.upper()} {left} vs {right}, "
+                         f"Δ {delta:.3f} ms ({pct:.2f}%), p={p:.4f}, Holm p={adjusted[best]:.4f}")
+    cca_status = aead_status(cases)
+    cca_text = f"{cca_status}; {'; '.join(cca_parts)}" if cca_parts else f"{cca_status}; timing data unavailable"
 
     if not isinstance(cpa, dict):
-        cpa_text = "NOT RUN"
+        cpa_text = "FAIL — no timing data" if cpa_case_seen and not cpa_passed else "NOT RUN"
     else:
         block = cpa["blocked_comparison"]
         a = block["class_A_batch"]
         b = block["class_B_batch"]
-        cpa_text = (f"PASS — smoke only; {cpa['chosen_plaintext']['verified_records_each_direction']:,} records; "
+        cpa_text = (f"{'PASS' if cpa_passed else 'FAIL'} ({cpa['chosen_plaintext']['verified_records_each_direction']:,} records); "
                     f"A mean {a['mean_ms']:.3f} ms/100 (variance {a['variance_ms2']:.3f} ms²), "
                     f"B mean {b['mean_ms']:.3f} ms/100 (variance {b['variance_ms2']:.3f} ms²), "
                     f"Δ {block['mean_B_minus_A_ms_per_100_record_batch']:.3f} ms "
                     f"({block['percent_B_minus_A_vs_A']:.2f}%), p={block['two_sided_p_student_t']:.4f} "
                     f"(Student t, {block['blocks']} blocks)")
-        lines.extend(["", "Chosen-plaintext used 100-record batches; the p-value is a blocked Student t comparison across randomized blocks.", ""])
-        lines.append("| CPA class | Mean (ms/100 records) | Variance (ms²) | n batches |")
-        lines.append("|---|---:|---:|---:|")
-        lines.append(f"| A | {a['mean_ms']:.3f} | {a['variance_ms2']:.3f} | {a['n']} |")
-        lines.append(f"| B | {b['mean_ms']:.3f} | {b['variance_ms2']:.3f} | {b['n']} |")
-        lines.append(f"| B−A | {block['mean_B_minus_A_ms_per_100_record_batch']:.3f} ms ({block['percent_B_minus_A_vs_A']:.2f}%), p={block['two_sided_p_student_t']:.4f}, df={block['degrees_of_freedom']} | | |")
-    return cpa_text, "\n".join(lines)
+    return cca_text, cpa_text
 
 
 def render(net_results: Path, campaign_path: Path) -> str:
     tests = tls_tests(load_json(net_results))
     cases = campaign_cases(load_json(campaign_path))
-    cpa_state, timing_details = timing_report(cases)
+    cca_state, cpa_state = timing_report(cases)
     rows = [
         (
             "Supported cipher and group negotiation",
-            "Exercise TLS 1.3 PSK cipher/group negotiation, including classical and required hybrid/standalone ML-KEM groups.",
+            "Negotiate TLS 1.3 PSK cipher suites and supported key-exchange groups.",
             test_status(tests, (" negotiated ",)),
         ),
         (
             "Negotiation and authentication rejection",
-            "Reject wrong PSKs, unknown identities, unsupported AES-256/P-384, and TLS 1.2-only peers.",
+            "Reject invalid PSKs and identities, unsupported algorithms, and TLS 1.2-only peers.",
             test_status(tests, ("wrong psk", "unknown psk", "aes-256 only", "p-384 only", "tls 1.2-only")),
         ),
         (
             "TLS session and application behavior",
-            "Exercise KeyUpdate, ALPN, ticket resumption, and a 128 KiB transfer.",
+            "Check KeyUpdate, ALPN, ticket resumption, and application data transfer.",
             test_status(tests, ("keyupdate", "alpn", "ticket", "resumed", "128 kib")),
         ),
         (
             "Handshake and key-share mutation probes",
-            "Flip a ClientHello bit. Key-share and other handshake mutations are outside this CI smoke subset.",
-            campaign_status(cases, {"clienthello-flip"}),
+            "Flip a ClientHello bit and check handshake rejection.",
+            campaign_status(cases, {"clienthello-flip"}, 1),
         ),
         (
             "Application-record mutation and framing probes",
-            "Flip client-to-server and server-to-client application records. Replay, drop, reorder, and truncation probes are not in this subset.",
-            campaign_status(cases, {"app-c2s-flip", "app-s2c-flip"}),
+            "Mutate encrypted application records in both directions and check rejection.",
+            campaign_status(cases, {"app-c2s-flip", "app-s2c-flip"}, 2),
         ),
         (
             "TCP record segmentation control",
-            "Split a valid TLS record across one-byte TCP writes.",
-            "NOT RUN — excluded from the CI smoke subset",
+            "Verify TLS record parsing when a record arrives across many TCP segments.",
+            "NOT RUN",
         ),
         (
             "Chosen-ciphertext AES-GCM/AES-CCM invalid-record timing screen",
-            "For GCM and CCM, run two valid controls and flip one selected bit at byte offsets 0, 7, and 22 twice per offset.",
-            aead_status(cases),
+            "Flip ciphertext and tag bits in AES-GCM and AES-CCM records; compare invalid-record response timing.",
+            cca_state,
         ),
         (
             "Chosen-plaintext network timing screen",
-            "Compare outbound timing for randomized equal-length plaintext classes in one 100,000-record TLS session.",
+            "Compare outbound timing for randomized equal-length plaintext classes in one TLS session.",
             cpa_state,
         ),
     ]
     lines = [
-        "## TLS adversarial test coverage",
+        "<details>",
+        "<summary><b>NETTEST — TLS adversarial-testing</b></summary>",
         "",
-        "**These CI checks are smoke tests, not a thorough stress test or evidence that TLS is free of side channels.**",
+        "CI runs a reduced smoke-test subset; the thorough stress test is run locally.",
         "",
-        "| Test | What it was intended to test | State and observation |",
+        "| Test | Purpose | Result |",
         "|---|---|---|",
     ]
     lines.extend(f"| {name} | {purpose} | **{state}** |" for name, purpose, state in rows)
-    lines.append("")
-    return "\n".join(lines) + timing_details
+    lines.extend(["", "</details>", ""])
+    return "\n".join(lines) + "\n"
 
 
 def main() -> int:

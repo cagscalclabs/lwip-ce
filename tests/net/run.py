@@ -1576,8 +1576,11 @@ def build_test_rows(results: list[tuple[str, bool, str]]) -> list[dict[str, str]
             rows.append(last_test_row)
             suite_rows += 1
         if not suite_rows:
+            detail = " ".join(text.strip().split())
+            if len(detail) > 240:
+                detail = detail[:237] + "..."
             rows.append({"group": "NETTEST", "module": "NETTEST",
-                         "test": f"{suite.upper()} - Suite execution",
+                         "test": f"{suite.upper()} - Suite execution: {detail or 'no test output'}",
                          "grade": "Pass" if ok else "Fail"})
     return rows
 

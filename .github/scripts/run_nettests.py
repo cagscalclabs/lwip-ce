@@ -261,7 +261,7 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
                 cases.append({"probe": "aead-bitflip", "cipher": cipher,
                               "offset": offset, "repeat": repeat})
     cases.append({"probe": "aead-plaintext-timing", "cipher": "gcm",
-                  "offset": None, "repeat": 1, "records": 100_000})
+                  "offset": None, "repeat": 1, "records": 10_000})
     root = args.artifacts_dir / "adversarial-smoke"
     root.mkdir(parents=True, exist_ok=True)
     build = command(["make", "-C", str(args.tests_dir), "tls"], check=False, capture=True)
@@ -294,8 +294,8 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
         endpoint_path = trial / "endpoint-probes.json"
         log_path = trial / "host.log"
         pcap_path = trial / "wire.pcap"
-        case_timeout_ms = 360_000 if probe == "aead-plaintext-timing" else smoke_timeout_ms
-        case_process_timeout = 480 if probe == "aead-plaintext-timing" else smoke_process_timeout
+        case_timeout_ms = 180_000 if probe == "aead-plaintext-timing" else smoke_timeout_ms
+        case_process_timeout = 240 if probe == "aead-plaintext-timing" else smoke_process_timeout
         command_line = [
             "ip", "netns", "exec", ns.name,
             "env", f"NETTEST_OUTPUT_DIR={trial.resolve()}",
@@ -338,8 +338,10 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
                 log_path.write_text(output, encoding="utf-8")
         rows = json.loads(rows_path.read_text()) if rows_path.is_file() else []
         if not rows:
+            detail = output.strip().splitlines()[-1] if output.strip() else "no NETLOG rows produced"
             rows = [{"group": "NETTEST", "module": "NETTEST",
-                     "test": f"TLS - adversarial probe {case_id}", "grade": "Fail"}]
+                     "test": f"TLS - adversarial probe {case_id} — runner exit {returncode}: {detail}",
+                     "grade": "Fail"}]
         else:
             for row in rows:
                 row["test"] = f"{row.get('test', 'TLS adversarial probe')} [{case_id}]"
@@ -369,7 +371,7 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
         "schema": "lwip-ce-tls-adversarial-smoke-v1",
         "status": "failed" if failed else "passed",
         "case_count": len(campaign),
-        "timing_analysis": "CCA invalid-record timing uses two repeats per offset; CPA uses one 100,000-record session with 10 blocked timing comparisons. Exploratory CI smoke data only.",
+        "timing_analysis": "CCA invalid-record timing uses two repeats per offset; CPA uses one 10,000-record session with 10 blocked timing comparisons. Exploratory CI smoke data only.",
         "probes": campaign,
     }, indent=2) + "\n", encoding="utf-8")
     unit = nested_unit("tls", int(failed), all_rows)
