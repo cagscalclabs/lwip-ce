@@ -1868,13 +1868,13 @@ static bool tls_cert_chain_verify_one(struct tls_cert_walker *w,
          * whole tbsCertificate for the link check. */
         if (tbs_len == 0)
         {
-            ERROR_CODE(LWIP_E0140, 0x0c);
+            ERROR_CODE(LWIP_E0321, 0x0c);
             return false;
         }
         w->link.pending_tbs = (uint8_t *)mem_buffer_custom_malloc(tbs_len);
         if (!w->link.pending_tbs)
         {
-            ERROR_CODE(LWIP_E0143, 0x0e);
+            ERROR_CODE(LWIP_E0323, 0x0e);
             return false;
         }
         mem_stats_tls_direct_add(tbs_len, tbs_len);
@@ -1914,7 +1914,7 @@ static bool tls_cert_chain_verify_one(struct tls_cert_walker *w,
     }
     else if (sig_alg == TLS_ALG_MLDSA44 && sig_len != TLS_MLDSA44_SIG_LEN)
     {
-        ERROR_CODE(LWIP_E0142, 0x0d);
+        ERROR_CODE(LWIP_E0322, 0x0d);
         return false;
     }
     else if (sig_len > RSA_MODULUS_MAX_SUPPORTED && sig_alg != TLS_ALG_MLDSA44)
@@ -2042,7 +2042,7 @@ static bool tls_cert_walker_validate_one(struct tls_cert_walker *w)
         (!w->ctx || !w->ctx->mldsa_enabled))
     {
         w->fail_alert = TLS_ALERT_UNSUPPORTED_CERTIFICATE;
-        ERROR_CODE(LWIP_E0145, 0x02);
+        ERROR_CODE(LWIP_E0324, 0x02);
         return false;
     }
     /* Enforce RSA key size policy: 2048-4096 bits only.  Keys shorter than
@@ -5916,13 +5916,13 @@ static bool tls_certverify_mldsa44(struct tls_handshake_context *ctx,
         !ctx->transcript_hash ||
         (ctx->hash_len != TLS_SHA256_DIGEST_LEN && ctx->hash_len != TLS_SHA384_DIGEST_LEN))
     {
-        ERROR_CODE(LWIP_E01F6, 0x85);
+        ERROR_CODE(LWIP_E0325, 0x85);
         return false;
     }
     cv = tls_scratch_alloc(sizeof(*cv));
     if (!cv)
     {
-        ERROR_CODE(LWIP_E01F9, 0x88);
+        ERROR_CODE(LWIP_E0326, 0x88);
         return false;
     }
     ok = transcript_hash_digest(ctx->transcript_hash, cv->transcript) &&

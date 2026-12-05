@@ -1979,7 +1979,7 @@ bool tls_x509_parse_certificate(const uint8_t *cert_der, size_t cert_len,
                 /* RFC 9881: parameters MUST be absent. */
                 if (scratch_param.data || scratch_param.len || scratch_param.tag)
                 {
-                    ERROR_CODE(LWIP_E02ED, 0x4b);
+                    ERROR_CODE(LWIP_E0327, 0x4b);
                     return false;
                 }
                 alg = TLS_ALG_MLDSA44;
@@ -2059,7 +2059,7 @@ bool tls_x509_parse_certificate(const uint8_t *cert_der, size_t cert_len,
                  * (no inner encoding) after a zero unused-bits byte. */
                 if (spki_bits.len != 1u + TLS_MLDSA44_PK_LEN || spki_bits.value[0] != 0)
                 {
-                    ERROR_CODE(LWIP_E02F3, 0x50);
+                    ERROR_CODE(LWIP_E0328, 0x50);
                     return false;
                 }
                 out->pubkey.mldsa.pub  = spki_bits.value + 1;

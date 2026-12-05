@@ -1084,6 +1084,14 @@ typedef enum lwip_error_id
     LWIP_E031E = 0x031E, // tls_rsa_decrypt_signature(): the heap could not supply powmod's 2*mod_len working area. Trigger: `!rsa_powmod_acquire(key->mod_len)` @memory:85 @crypto:10
     LWIP_E031F = 0x031F, // altcp_tls_ce_ws_reserve(): the heap still could not supply the handshake's crypto workspace after the last retry; the handshake fails. Trigger: `state->ws_tries >= ALTCP_TLS_CE_WS_RETRIES` @memory:90 @tls:10
     LWIP_E0320 = 0x0320, // altcp_tls_ce_server_process(): no crypto workspace for the server handshake after every retry; the connection is aborted. Trigger: `reserved < 0` @memory:90 @tls:10
+    LWIP_E0321 = 0x0321, // tls_cert_chain_verify_one(): ML-DSA-44 signed certificate with an empty tbsCertificate (nothing to retain for the pure ML-DSA link check). Trigger: `tbs_len == 0` @peer:60 @cert:50
+    LWIP_E0322 = 0x0322, // tls_cert_chain_verify_one(): ML-DSA-44 certificate signature is not 2420 bytes. Trigger: `sig_alg == TLS_ALG_MLDSA44 && sig_len != TLS_MLDSA44_SIG_LEN` @cert:65 @peer:60
+    LWIP_E0323 = 0x0323, // tls_cert_chain_verify_one(): could not allocate the copy of an ML-DSA-44 signed tbsCertificate (pure ML-DSA verifies the whole message, so it cannot be pre-hashed). Trigger: `!w->link.pending_tbs` @memory:85 @cert:20
+    LWIP_E0324 = 0x0324, // tls_cert_walker_validate_one(): certificate has an ML-DSA-44 key but "Enable Pure ML-KEM/DSA" is off; sends unsupported_certificate. Trigger: `cert.pubkey.type == TLS_KEY_TYPE_MLDSA44 && !ctx->mldsa_enabled` @config:60 @cert:40
+    LWIP_E0325 = 0x0325, // tls_certverify_mldsa44(): mldsa44 (0x0904) CertificateVerify rejected before verifying: setting off, leaf key not ML-DSA-44, signature not 2420 bytes, or no transcript. Trigger: `!ctx->mldsa_enabled || leaf type != MLDSA44 || sig_len != TLS_MLDSA44_SIG_LEN` @cert:65 @peer:60
+    LWIP_E0326 = 0x0326, // tls_certverify_mldsa44(): could not allocate the ML-DSA-44 streaming verify context. Trigger: `!cv` @memory:85 @cert:20
+    LWIP_E0327 = 0x0327, // tls_x509_parse_certificate(): id-ml-dsa-44 SubjectPublicKeyInfo carries AlgorithmIdentifier parameters (RFC 9881: MUST be absent). Trigger: `scratch_param.data || scratch_param.len || scratch_param.tag` @cert:70 @peer:60
+    LWIP_E0328 = 0x0328, // tls_x509_parse_certificate(): ML-DSA-44 subjectPublicKey is not a zero unused-bits byte plus 1312 key bytes (RFC 9881). Trigger: `spki_bits.len != 1u + TLS_MLDSA44_PK_LEN || spki_bits.value[0] != 0` @cert:70 @peer:60
     /* error-ids:end */
 } lwip_error_id_t;
 
