@@ -53,6 +53,10 @@ class TLSProxy:
         self.mutated = False
         self.conn_count = 0
         self.stop_event = threading.Event()
+        # Blackhole rules still installed; close() removes them so none outlives
+        # this proxy (the emulator runs ~10x real time, so a run can end long
+        # before the removal timer, and the next boot reuses the same port).
+        self.pending_blackholes: list[tuple[threading.Timer, object]] = []
         self.listener = socket.socket()
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.listener.bind(listen)
@@ -423,12 +427,19 @@ class TLSProxy:
             self._event(connection=connection, event="blackhole-failed", error=str(exc))
             return
 
+        removed = threading.Event()
+
         def remove():
+            if removed.is_set():
+                return
+            removed.set()
             subprocess.run(["iptables", "-D", *rule], check=False, capture_output=True, timeout=5)
             self._event(connection=connection, event="blackhole-removed", client_port=client_port)
         timer = threading.Timer(12.0, remove)
         timer.daemon = True
         timer.start()
+        with self.lock:
+            self.pending_blackholes.append((timer, remove))
 
     def result(self) -> dict:
         with self.lock:
@@ -439,3 +450,8 @@ class TLSProxy:
         self.stop_event.set()
         self.listener.close()
         self.thread.join(timeout=2)
+        with self.lock:
+            pending, self.pending_blackholes = self.pending_blackholes, []
+        for timer, remove in pending:
+            timer.cancel()
+            remove()

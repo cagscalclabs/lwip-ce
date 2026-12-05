@@ -110,7 +110,7 @@ def setup_namespace(ns: NetworkNamespace) -> None:
 
 
 def kill_namespace_processes(ns: NetworkNamespace) -> list[str]:
-    """SIGKILL whatever a finished case left running in its namespace.
+    """Reset a namespace between cases: kill leftovers, drop blackhole rules.
 
     A case whose calculator hangs exits without the "end" request that stops
     its OpenSSL peer; that orphan keeps the peer port bound and every later
@@ -120,6 +120,10 @@ def kill_namespace_processes(ns: NetworkNamespace) -> list[str]:
     pids = [pid for pid in (listed.stdout or "").split() if pid.isdigit()]
     if pids:
         command(["kill", "-9", *pids], check=False, capture=True)
+    # The proxy's blackhole probes insert INPUT DROP rules for the calculator's
+    # source port; every boot from the snapshot reuses that port, so a rule
+    # left behind silently drops every later case. Setup never uses INPUT.
+    command(["ip", "netns", "exec", ns.name, "iptables", "-F", "INPUT"], check=False, capture=True)
     return pids
 
 

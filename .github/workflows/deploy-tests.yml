@@ -96,10 +96,28 @@ jobs:
           paths: tests/unit.test.lua
           timeout: "600"
           artifact-name: cebox-unit-results
+          # Rendered below as a per-unit table instead of the action's totals-only summary.
+          summary: "false"
 
       - name: Remove ROM
         if: always()
         run: shred -u "$CEBOX_ROM" "$CEBOX_STATE" 2>/dev/null || true
+
+      - name: Publish unit-test summary
+        if: always()
+        env:
+          REPORT_JSON: ${{ steps.units.outputs.report-json }}
+        run: |
+          if [ -n "$REPORT_JSON" ] && [ -f "$REPORT_JSON" ]; then
+            python3 .github/scripts/test_table.py cebox \
+              --results "$REPORT_JSON" --output test-rows-unit.json
+          else
+            echo '[]' > test-rows-unit.json
+          fi
+          python3 .github/scripts/test_table.py render \
+            --input test-rows-unit.json \
+            --output "$GITHUB_STEP_SUMMARY" \
+            --fallback "UNIT|Calculator units|${{ job.status }}"
 
   acvp_self_test:
     needs: [changes, await_build, prepare_rom]

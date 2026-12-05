@@ -1870,6 +1870,9 @@ def main() -> int:
                 "stopped_at_utc": datetime.now(timezone.utc).isoformat(),
                 "direction": "deduced from source/destination IP on isolated interface"
             }})
+        if control.tls_proxy:
+            # Removes any blackhole iptables rule still pending its timer.
+            control.tls_proxy.close()
 
     Path(args.metrics).write_text(json.dumps(metrics, indent=2) + "\n")
     Path(args.endpoint_probes).write_text(json.dumps(endpoint_probes, indent=2) + "\n")

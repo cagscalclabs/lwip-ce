@@ -94,6 +94,23 @@ def acvp_rows(path: Path) -> list[dict[str, str]]:
     return rows
 
 
+def cebox_rows(path: Path) -> list[dict[str, str]]:
+    """One row per calculator unit from a `cebox test` report.json."""
+    document = json.loads(path.read_text(encoding="utf-8"))
+    rows = []
+    for item in document.get("tests", []):
+        status = str(item.get("status", "error"))
+        stats = []
+        if isinstance(item.get("duration_ms"), (int, float)):
+            stats.append(f"{item['duration_ms'] / 1000:.1f} s")
+        if status in ("fail", "error") and item.get("message"):
+            stats.append(" ".join(str(item["message"]).split())[:200])
+        rows.append({"group": "UNIT", "module": str(item.get("name", "unit")), "test": "Result",
+                     "grade": "Pass" if status == "pass" else "Skipped" if status == "skip" else "Fail",
+                     "stats": "; ".join(stats)})
+    return rows
+
+
 def dast_rows(path: Path) -> list[dict[str, str]]:
     document = json.loads(path.read_text(encoding="utf-8"))
     return [
@@ -377,6 +394,10 @@ def main() -> None:
     acvp.add_argument("--stat", action="append", default=[],
                       help="suite-level measurement applied to every row")
 
+    cebox = sub.add_parser("cebox", help="calculator units from a cebox test report.json")
+    cebox.add_argument("--results", type=Path, required=True)
+    cebox.add_argument("--output", type=Path, required=True)
+
     dast = sub.add_parser("dast")
     dast.add_argument("--results", type=Path, required=True)
     dast.add_argument("--output", type=Path, required=True)
@@ -406,6 +427,8 @@ def main() -> None:
 
     if args.command == "acvp":
         write_rows(args.output, with_stats(acvp_rows(args.results)))
+    elif args.command == "cebox":
+        write_rows(args.output, cebox_rows(args.results))
     elif args.command == "dast":
         write_rows(args.output, with_stats(dast_rows(args.results)))
     elif args.command == "row":

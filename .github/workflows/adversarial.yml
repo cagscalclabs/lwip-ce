@@ -163,7 +163,7 @@ jobs:
             --output "$GITHUB_STEP_SUMMARY" \
             --fallback "DAST|Suite execution|${{ job.status }}"
 
-  tls_campaign:
+  tls_adversarial_testing:
     needs: [changes, await_build, prepare_rom]
     if: needs.changes.outputs.relevant == 'true'
     name: TLS attack campaign (shard ${{ matrix.shard }})
@@ -314,12 +314,6 @@ jobs:
             cat "$RUNNER_TEMP/adversarial-summary.md" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "No TLS campaign shard reported." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -f test-rows-adversarial.json ]; then
-            python3 .github/scripts/test_table.py render \
-              --input test-rows-adversarial.json \
-              --output "$GITHUB_STEP_SUMMARY" \
-              --fallback "ADVERSARIAL|TLS campaign|${{ job.status }}"
           fi
 
   cleanup_rom:

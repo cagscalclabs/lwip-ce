@@ -6,6 +6,7 @@ import argparse
 from itertools import combinations
 import json
 import math
+import re
 from pathlib import Path
 import statistics
 import sys
@@ -20,31 +21,6 @@ def load_json(path: Path):
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-
-
-def tls_tests(document) -> list[dict]:
-    if not isinstance(document, list):
-        return []
-    for module in document:
-        if not isinstance(module, dict) or module.get("module") != "net":
-            continue
-        for unit in module.get("units", []):
-            if isinstance(unit, dict) and unit.get("unit") == "tls":
-                return [test for test in unit.get("tests", []) if isinstance(test, dict)]
-    return []
-
-
-def test_status(tests: list[dict], needles: tuple[str, ...]) -> str:
-    matched = [test for test in tests
-               if any(needle in str(test.get("test", "")).casefold() for needle in needles)]
-    if not matched:
-        return "NOT RUN — no matching NETTLS results"
-    states = {str(test.get("status", "")).casefold() for test in matched}
-    if "fail" in states:
-        return "FAIL"
-    if states <= {"pass"}:
-        return "PASS"
-    return "PARTIAL — one or more checks skipped"
 
 
 def campaign_cases(document) -> list[dict]:
@@ -75,17 +51,6 @@ def load_campaigns(paths: list[Path]) -> tuple[list[dict], dict]:
                     case["timing_analysis"] = str(local / Path(case["timing_analysis"]).name)
             cases.append(case)
     return cases, info
-
-
-def campaign_status(cases: list[dict], probes: set[str], expected: int | None = None) -> str:
-    matched = [case for case in cases if case.get("probe") in probes]
-    if not matched:
-        return "NOT RUN"
-    if expected is None:
-        expected = len(matched)
-    passed = sum(case.get("status") == "pass" for case in matched)
-    complete = len(matched) == expected
-    return f"{'PASS' if complete and passed == expected else 'FAIL / INCOMPLETE'} ({passed}/{expected} probes passed)"
 
 
 def aead_status(cases: list[dict]) -> str:
@@ -267,125 +232,130 @@ def timing_report(cases: list[dict]) -> tuple[str, str]:
     return cca_text, cpa_text
 
 
-def matching(predicate):
-    return lambda cases: [case for case in cases if predicate(str(case.get("probe", "")), case)]
+ICONS = {True: "\u2705", False: "\u274c", None: "\u23ed\ufe0f"}
+
+# What each proxy probe does to the session (tests/security/tls_proxy.py).
+PROBE_DETAIL = {
+    "baseline": "Clean session through the proxy; must succeed",
+    "split-record": "Server records split across many TCP segments; must still parse",
+    "clienthello-flip": "Bit flipped in the ClientHello",
+    "clienthello-duplicate": "ClientHello sent twice",
+    "clienthello-truncate": "ClientHello truncated",
+    "serverhello-flip": "Bit flipped in the ServerHello",
+    "serverhello-drop": "ServerHello dropped",
+    "client-finished-flip": "Bit flipped in the client Finished",
+    "server-finished-flip": "Bit flipped in the server Finished",
+    "keyshare-flip": "Hybrid key share corrupted",
+    "keyshare-length": "Hybrid key share length corrupted",
+    "mlkem-ciphertext-flip": "ML-KEM ciphertext corrupted",
+    "hrr-flip": "Bit flipped in the HelloRetryRequest",
+    "hrr-duplicate": "HelloRetryRequest replayed",
+    "app-c2s-flip": "Bit flipped in a calculator record",
+    "app-c2s-duplicate": "Calculator record replayed",
+    "app-c2s-drop": "Calculator record dropped",
+    "app-c2s-content-type": "Calculator record content type changed",
+    "app-c2s-reorder": "Calculator records reordered",
+    "app-c2s-truncate": "Calculator record truncated",
+    "app-s2c-flip": "Bit flipped in a server record",
+    "app-s2c-drop": "Server record dropped",
+    "app-s2c-duplicate": "Server record replayed",
+    "app-s2c-reorder": "Server records reordered",
+    "app-s2c-ccs": "ChangeCipherSpec injected after the handshake",
+    "app-s2c-content-type": "Server record content type changed",
+    "app-s2c-flip-then-valid": "Corrupted server record followed by a valid one",
+    "app-s2c-truncate": "Server record truncated",
+    "app-s2c-oversize": "Oversized server record",
+    "app-s2c-oversize-max": "65535-byte server record claim",
+    "app-s2c-zero-length": "Zero-length record injected",
+    "app-s2c-flip-rst": "Corrupted server record, then RST after the alert",
+    "app-s2c-flip-blackhole": "Corrupted server record, then the alert is never acknowledged",
+    "app-s2c-flip-repeat": "Six corrupted sessions, then a clean one",
+    "app-s2c-flip-blackhole-repeat": "Six blackholed corrupted sessions, then a clean one",
+    "app-s2c-oversize-max-repeat": "Six oversize-record sessions, then a clean one",
+    "aead-baseline": "Clean AEAD session",
+}
+GROUP_LABEL = {"classical": "", "p256-hrr": "P-256 HRR", "hybrid": "hybrid ML-KEM", "mlkem": "ML-KEM"}
+TIMING_PROBES = {"aead-bitflip", "aead-plaintext-timing"}
 
 
-def group_status(matched: list[dict]) -> str:
-    if not matched:
-        return "NOT RUN"
-    passed = sum(case.get("status") == "pass" for case in matched)
-    state = "PASS" if passed == len(matched) else "FAIL"
-    failed = [case.get("case_id", "?") for case in matched if case.get("status") != "pass"]
-    detail = f" — failed: {', '.join(failed[:6])}{' …' if len(failed) > 6 else ''}" if failed else ""
-    return f"{state} ({passed}/{len(matched)}){detail}"
+def case_row(case: dict) -> tuple[str, str, bool]:
+    probe = str(case.get("probe", "?"))
+    tags = [str(case.get("cipher", "gcm")).upper()]
+    if GROUP_LABEL.get(case.get("group", "classical")):
+        tags.append(GROUP_LABEL[case["group"]])
+    name = f"{probe} ({', '.join(tags)})" + (" — secret audit" if case.get("audit") else "")
+    detail = PROBE_DETAIL.get(probe, probe)
+    passed = case.get("status") == "pass"
+    events = (load_json(Path(str(case.get("evidence_directory", ""))) / "proxy-events.json") or {}).get("events", [])
+    if probe not in {"baseline", "split-record", "aead-baseline"} and events:
+        ending, _ = cca_reaction(events, None)
+        detail += f"; calculator ended with {ending}"
+    if not passed:
+        detail += f"; runner exit {case.get('returncode')}"
+    return name, detail, passed
 
 
-FULL_ROWS = (
-    ("Handshake message mutation",
-     "Flip, truncate, duplicate and drop ClientHello/ServerHello/Finished; the handshake must abort.",
-     matching(lambda p, c: p.startswith(("clienthello-", "serverhello-")) or p.endswith("-finished-flip"))),
-    ("Key-share and ML-KEM mutation",
-     "Corrupt hybrid key shares (value and length) and the ML-KEM ciphertext.",
-     matching(lambda p, c: p.startswith("keyshare-") or p == "mlkem-ciphertext-flip")),
-    ("HelloRetryRequest mutation",
-     "Corrupt and replay the P-256 HelloRetryRequest.",
-     matching(lambda p, c: p.startswith("hrr-"))),
-    ("Client-to-server record mutation",
-     "Flip, truncate, duplicate, drop, reorder and retype the calculator's records at the server.",
-     matching(lambda p, c: p.startswith("app-c2s-"))),
-    ("Server-to-client record attacks and fatal alerts",
-     "Flipped, truncated, oversized, zero-length, CCS, reordered and replayed records; "
-     "RST/blackhole after the alert; repeated attack sessions then a clean one.",
-     matching(lambda p, c: p.startswith("app-s2c-"))),
-    ("TCP record segmentation control",
-     "A record split across many TCP segments must still parse.",
-     matching(lambda p, c: p == "split-record" and not c.get("audit"))),
-    ("Clean sessions per key-exchange profile",
-     "Unmodified sessions (classical, P-256 HRR, hybrid, ML-KEM; GCM and CCM) for the secret audit.",
-     matching(lambda p, c: p == "baseline" or bool(c.get("audit")))),
-)
+def split_state(text: str) -> tuple[bool | None, str]:
+    """('PASS (52/52 ...); stats' -> (True, '52/52 ...; stats')): the verdict goes in Result."""
+    head, _, rest = text.partition(";")
+    if head.startswith("NOT RUN"):
+        return None, rest.strip() or "not run"
+    state = head.startswith("PASS")
+    detail = re.sub(r"^(PASS|FAIL / INCOMPLETE|FAIL)\s*(—\s*)?", "", text).strip()
+    detail = re.sub(r"^\((.*?)\)(;|$)", r"\1\2", detail)
+    return state, detail
 
 
-def render(net_results: Path | None, campaign_paths: list[Path], audit_path: Path | None = None) -> str:
-    tests = tls_tests(load_json(net_results)) if net_results else []
+def md(text: str) -> str:
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def render(campaign_paths: list[Path], audit_path: Path | None = None) -> str:
     cases, info = load_campaigns(campaign_paths)
-    cca_state, cpa_state = timing_report(cases)
-    rows = []
-    if net_results:
-        rows += [
-            ("Supported cipher and group negotiation",
-             "Negotiate TLS 1.3 PSK cipher suites and supported key-exchange groups.",
-             test_status(tests, (" negotiated ",))),
-            ("Negotiation and authentication rejection",
-             "Reject invalid PSKs and identities, unsupported algorithms, and TLS 1.2-only peers.",
-             test_status(tests, ("wrong psk", "unknown psk", "aes-256 only", "p-384 only", "tls 1.2-only"))),
-            ("TLS session and application behavior",
-             "Check KeyUpdate, ALPN, ticket resumption, and application data transfer.",
-             test_status(tests, ("keyupdate", "alpn", "ticket", "resumed", "128 kib"))),
-        ]
-    if info["mode"] == "full":
-        rows += [(name, purpose, group_status(select(cases))) for name, purpose, select in FULL_ROWS]
-    else:
-        rows += [
-            ("Handshake and key-share mutation probes",
-             "Flip a ClientHello bit and check handshake rejection.",
-             campaign_status(cases, {"clienthello-flip"}, 1)),
-            ("Application-record mutation and framing probes",
-             "Mutate encrypted application records in both directions and check rejection.",
-             campaign_status(cases, {"app-c2s-flip", "app-s2c-flip"}, 2)),
-            ("TCP record segmentation control",
-             "Verify TLS record parsing when a record arrives across many TCP segments.",
-             "NOT RUN"),
-        ]
-    rows += [
-        ("Chosen-ciphertext AES-GCM/AES-CCM invalid-record timing screen",
-         "Flip ciphertext and tag bits in AES-GCM and AES-CCM records; compare invalid-record response timing.",
-         cca_state),
-        ("Chosen-plaintext network timing screen",
-         "Compare outbound timing for randomized equal-length plaintext classes in one TLS session.",
-         cpa_state),
-    ]
+    cca_text, cpa_text = timing_report(cases)
+    rows: list[tuple[str, str, bool | None]] = []
+    for case in cases:
+        if case.get("probe") in TIMING_PROBES or (case.get("probe") == "aead-baseline" and not case.get("audit")):
+            continue   # summarised by the timing rows below
+        rows.append(case_row(case))
+    cca_state, cca_detail = split_state(cca_text)
+    cpa_state, cpa_detail = split_state(cpa_text)
+    rows.append(("Chosen-ciphertext timing (AES-GCM/CCM)", cca_detail, cca_state))
+    rows.append(("Chosen-plaintext timing", cpa_detail, cpa_state))
     audit = load_json(audit_path) if audit_path else None
     if isinstance(audit, dict):
-        for item in audit.get("rows", []):
-            findings = audit.get("findings", {})
-            rows.append((f"Secret audit: {item.get('test')}", "Key-log ground truth vs RAM, AppVars, wire and records.",
-                         {"Pass": "PASS", "Fail": "FAIL", "Skipped": "NOT RUN — no evidence"}.get(item.get("grade"), "?")))
         evidence = audit.get("evidence", {})
-    else:
-        findings, evidence = {}, {}
-    title = "full campaign" if info["mode"] == "full" else "smoke subset"
-    complete = (info["planned"] and len(cases) == info["planned"] and not info["filtered"])
-    lines = [
-        "<details>",
-        f"<summary><b>TLS adversarial testing — {title}</b></summary>",
-        "",
-        (f"{len(cases)} of {info['planned']} planned cases reported from {info['files']} shard(s)"
-         + ("." if complete else " — **INCOMPLETE**.")),
-        "",
-        "| Test | Purpose | Result |",
-        "|---|---|---|",
-    ]
-    lines.extend(f"| {name} | {purpose} | **{state}** |" for name, purpose, state in rows)
-    if evidence:
-        lines += ["", "Secret-audit evidence: " + ", ".join(f"{k} {v}" for k, v in evidence.items())]
-    for name, items in findings.items():
-        for item in items[:5]:
-            lines.append(f"- finding [{name}]: `{json.dumps(item) if isinstance(item, dict) else item}`")
-    lines.extend(["", "</details>", ""])
+        findings = audit.get("findings", {})
+        keys = ("ram", "appvars", "wire", "records", "post_alert", "client_hello")
+        for item, key in zip(audit.get("rows", []), keys):
+            grade = {"Pass": True, "Fail": False}.get(item.get("grade"))
+            found = findings.get(key, [])
+            detail = (f"{len(found)} finding(s): " + "; ".join(
+                json.dumps(f) if isinstance(f, dict) else str(f) for f in found[:3])) if found else (
+                f"{evidence.get('sessions_with_secrets', 0)} sessions, {evidence.get('ram_images', 0)} RAM images, "
+                f"{evidence.get('appvars', 0)} AppVars, {evidence.get('decrypted_sessions', 0)} decrypted"
+                if grade is not None else "no evidence")
+            rows.append((f"Secret audit: {item.get('test')}", detail, grade))
+    passed = sum(state is True for _, _, state in rows)
+    failed = any(state is False for _, _, state in rows)
+    complete = bool(info["planned"]) and len(cases) == info["planned"] and not info["filtered"]
+    lines = [f"### {ICONS[not failed and complete]} Adversarial tests — {passed}/{len(rows)} passed", ""]
+    if not complete:
+        lines += [f"**Incomplete:** {len(cases)} of {info['planned']} planned cases reported "
+                  f"from {info['files']} shard(s).", ""]
+    lines += ["| Test | Detail | Result |", "|---|---|---|"]
+    lines += [f"| {md(name)} | {md(detail)} | {ICONS[state]} |" for name, detail, state in rows]
     return "\n".join(lines) + "\n"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--net-results", type=Path, help="NETTEST results (adds negotiation rows)")
     parser.add_argument("--campaign", "--smoke-campaign", dest="campaigns", type=Path,
                         action="append", required=True, help="campaign.json; repeat once per shard")
     parser.add_argument("--secret-audit", type=Path, help="tests/security/secret_audit.py --output report")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    args.output.write_text(render(args.net_results, args.campaigns, args.secret_audit), encoding="utf-8")
+    args.output.write_text(render(args.campaigns, args.secret_audit), encoding="utf-8")
     return 0
 
 
