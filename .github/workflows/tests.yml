@@ -632,6 +632,12 @@ jobs:
             --output "$adversarial_summary" \
             --fallback "NETTEST|TLS adversarial smoke|${{ steps.adversarial_smoke.outcome }}"
           cat "$adversarial_summary" >> "$GITHUB_STEP_SUMMARY"
+          tls_coverage_summary="$RUNNER_TEMP/tls-adversarial-coverage.md"
+          python3 .github/scripts/tls_adversary_summary.py \
+            --net-results tests/net/results-net.json \
+            --smoke-campaign tests/net/artifacts-adversarial/adversarial-smoke/campaign.json \
+            --output "$tls_coverage_summary"
+          cat "$tls_coverage_summary" >> "$GITHUB_STEP_SUMMARY"
 
   dast:
     needs: prepare_rom

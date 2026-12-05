@@ -248,7 +248,20 @@ def run_suite(args: argparse.Namespace, suite: str, ns: NetworkNamespace) -> tup
 
 def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tuple[dict, list[dict], dict, list[dict]]:
     """Run a small, fixed TLS mutation set as its own opt-in CI campaign."""
-    probes_to_run = ("clienthello-flip", "app-c2s-flip", "app-s2c-flip")
+    cases = [
+        {"probe": probe, "cipher": "gcm", "offset": None, "repeat": 1}
+        for probe in ("clienthello-flip", "app-c2s-flip", "app-s2c-flip")
+    ]
+    for cipher in ("gcm", "ccm"):
+        for repeat in (1, 2):
+            cases.append({"probe": "aead-baseline", "cipher": cipher,
+                          "offset": None, "repeat": repeat})
+        for offset in (0, 7, 22):
+            for repeat in (1, 2):
+                cases.append({"probe": "aead-bitflip", "cipher": cipher,
+                              "offset": offset, "repeat": repeat})
+    cases.append({"probe": "aead-plaintext-timing", "cipher": "gcm",
+                  "offset": None, "repeat": 1, "records": 100_000})
     root = args.artifacts_dir / "adversarial-smoke"
     root.mkdir(parents=True, exist_ok=True)
     build = command(["make", "-C", str(args.tests_dir), "tls"], check=False, capture=True)
@@ -265,29 +278,44 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
     failed = False
     smoke_timeout_ms = min(args.timeout, 90_000)
     smoke_process_timeout = min(args.process_timeout, 180)
-    for probe in probes_to_run:
-        trial = root / probe
+    for case in cases:
+        probe = case["probe"]
+        cipher = case["cipher"]
+        offset = case["offset"]
+        repeat = case["repeat"]
+        case_id = f"{probe}-{cipher}"
+        if offset is not None:
+            case_id += f"-offset-{offset}"
+        case_id += f"-r{repeat:02d}"
+        trial = root / case_id
         trial.mkdir(parents=True, exist_ok=True)
         rows_path = trial / "test-rows.json"
         metrics_path = trial / "metrics.json"
         endpoint_path = trial / "endpoint-probes.json"
         log_path = trial / "host.log"
         pcap_path = trial / "wire.pcap"
+        case_timeout_ms = 360_000 if probe == "aead-plaintext-timing" else smoke_timeout_ms
+        case_process_timeout = 480 if probe == "aead-plaintext-timing" else smoke_process_timeout
         command_line = [
             "ip", "netns", "exec", ns.name,
             "env", f"NETTEST_OUTPUT_DIR={trial.resolve()}",
             sys.executable, str(run_py),
             "--suite", "tls", "--psk-only",
             "--adversarial-probe", probe,
-            "--timeout", str(smoke_timeout_ms),
+            "--adversarial-cipher", cipher,
+            "--timeout", str(case_timeout_ms),
             "--pcap", str(pcap_path.resolve()),
             "--rows", str(rows_path.resolve()),
             "--metrics", str(metrics_path.resolve()),
             "--endpoint-probes", str(endpoint_path.resolve()),
         ]
+        if offset is not None:
+            command_line.extend(["--adversarial-offset", str(offset)])
+        if probe == "aead-plaintext-timing":
+            command_line.extend(["--adversarial-records", str(case["records"])])
         try:
             run = subprocess.run(command_line, text=True, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, timeout=smoke_process_timeout)
+                                 stderr=subprocess.STDOUT, timeout=case_process_timeout)
             output, returncode = run.stdout or "", run.returncode
         except subprocess.TimeoutExpired as exc:
             partial = exc.stdout or ""
@@ -295,29 +323,53 @@ def run_adversarial_smoke(args: argparse.Namespace, ns: NetworkNamespace) -> tup
             output += "\nTLS adversarial smoke process timed out\n"
             returncode = 124
         log_path.write_text(output, encoding="utf-8")
+        timing_analysis_path = None
+        if probe == "aead-plaintext-timing" and returncode == 0:
+            timing_analysis_path = trial / "timing-analysis.json"
+            analysis = subprocess.run([
+                sys.executable, str(Path(__file__).with_name("tls_chosen_plaintext_timing.py")),
+                str(pcap_path), "--records", str(case["records"]),
+                "--output", str(timing_analysis_path),
+            ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+            (trial / "timing-analysis.log").write_text(analysis.stdout or "", encoding="utf-8")
+            if analysis.returncode:
+                returncode = analysis.returncode
+                output += "\nChosen-plaintext timing analysis failed; see timing-analysis.log\n"
+                log_path.write_text(output, encoding="utf-8")
         rows = json.loads(rows_path.read_text()) if rows_path.is_file() else []
         if not rows:
             rows = [{"group": "NETTEST", "module": "NETTEST",
-                     "test": f"TLS - adversarial probe {probe}", "grade": "Fail"}]
+                     "test": f"TLS - adversarial probe {case_id}", "grade": "Fail"}]
+        else:
+            for row in rows:
+                row["test"] = f"{row.get('test', 'TLS adversarial probe')} [{case_id}]"
         passed = returncode == 0 and all(row.get("grade") == "Pass" for row in rows)
         failed |= not passed
         all_rows.extend(rows)
-        metrics[probe] = json.loads(metrics_path.read_text()) if metrics_path.is_file() else {}
+        metrics[case_id] = json.loads(metrics_path.read_text()) if metrics_path.is_file() else {}
         proxy_path = trial / "proxy-events.json"
         proxy = json.loads(proxy_path.read_text()) if proxy_path.is_file() else {}
         campaign.append({
             "probe": probe,
+            "cipher": cipher,
+            "offset": offset,
+            "repeat": repeat,
+            "record_count": case.get("records"),
+            "case_id": case_id,
             "status": "pass" if passed else "fail",
             "returncode": returncode,
             "mutation_applied": proxy.get("mutation_applied", False),
             "pcap_bytes": pcap_path.stat().st_size if pcap_path.is_file() else 0,
             "evidence_directory": str(trial),
+            "timing_analysis": str(timing_analysis_path) if timing_analysis_path and timing_analysis_path.is_file() else None,
         })
-        print(f"TLS adversarial smoke {probe}: {'PASS' if passed else 'FAIL'}", flush=True)
+        print(f"TLS adversarial smoke {case_id}: {'PASS' if passed else 'FAIL'}", flush=True)
 
     (root / "campaign.json").write_text(json.dumps({
         "schema": "lwip-ce-tls-adversarial-smoke-v1",
         "status": "failed" if failed else "passed",
+        "case_count": len(campaign),
+        "timing_analysis": "CCA invalid-record timing uses two repeats per offset; CPA uses one 100,000-record session with 10 blocked timing comparisons. Exploratory CI smoke data only.",
         "probes": campaign,
     }, indent=2) + "\n", encoding="utf-8")
     unit = nested_unit("tls", int(failed), all_rows)

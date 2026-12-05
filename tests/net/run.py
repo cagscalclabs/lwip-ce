@@ -626,7 +626,7 @@ def link_local() -> str:
 class Control:
     def __init__(self, tmp: Path, fixtures: dict[str, tuple[Path, Path]],
                  local_trust: bool, ocsp_responses: dict[str, bytes], adversarial_probe: str | None = None,
-                 adversarial_offset: int = -1):
+                 adversarial_offset: int = -1, adversarial_records: int = 1_000_000):
         self.tmp = tmp
         self.fixtures = fixtures
         self.local_trust = local_trust
@@ -635,6 +635,7 @@ class Control:
         self.ocsp_requests = 0
         self.test_mode = "local"
         self.adversarial_probe = adversarial_probe
+        self.adversarial_records = adversarial_records
         self.adversarial_group = "classical"
         self.tls_proxy = None
         if adversarial_probe:
@@ -728,6 +729,9 @@ class Control:
 
     def cmd_probe_offset(self) -> str:
         return str(getattr(self, "adversarial_offset", -1))
+
+    def cmd_probe_count(self) -> str:
+        return str(self.adversarial_records)
 
     def cmd_probe_result(self) -> str:
         if not self.tls_proxy:
@@ -1602,6 +1606,8 @@ def main() -> int:
     ap.add_argument("--adversarial-cipher", choices=("gcm", "ccm"), default="gcm")
     ap.add_argument("--adversarial-offset", type=int, default=-1,
                     help="zero-based byte offset inside the TLSCiphertext payload for aead-bitflip")
+    ap.add_argument("--adversarial-records", type=int, default=1_000_000,
+                    help="chosen-plaintext request/response record count (multiple of 10,000)")
     ap.add_argument("--convbin", type=Path, default=shutil.which("convbin"),
                     help="convbin executable used to package the temporary TLS truststore")
     args = ap.parse_args()
@@ -1645,6 +1651,9 @@ def main() -> int:
         ap.error("keyshare-flip with hybrid/mlkem requires --require-pq for explicit capability checks")
     if args.adversarial_probe == "aead-bitflip" and args.adversarial_offset < 0:
         ap.error("aead-bitflip requires --adversarial-offset")
+    if args.adversarial_probe == "aead-plaintext-timing" and (
+            args.adversarial_records < 10_000 or args.adversarial_records % 10_000):
+        ap.error("aead-plaintext-timing requires --adversarial-records >= 10,000 and divisible by 10,000")
 
     record_lab_process("tls_test_controller", os.getpid(), suites=requested_suites)
     bridge = TapBridge(IFACE)
@@ -1694,7 +1703,8 @@ def main() -> int:
         global CONTROL
         control = CONTROL = Control(tmp, fixtures, local_trust, ocsp_responses,
                                     adversarial_probe=args.adversarial_probe,
-                                    adversarial_offset=args.adversarial_offset)
+                                    adversarial_offset=args.adversarial_offset,
+                                    adversarial_records=args.adversarial_records)
         control.adversarial_group = args.adversarial_group
         control.adversarial_cipher = args.adversarial_cipher
         control.adversarial_offset = args.adversarial_offset

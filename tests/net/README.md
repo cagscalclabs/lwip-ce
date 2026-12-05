@@ -114,11 +114,13 @@ and OCSP cases and does not require a truststore signer. It still requires
 OpenSSL 3.5+ and `convbin` to package the post-quantum calculator settings.
 
 Ordinary NETTEST runs do not load or start a traffic proxy. The separate
-`--adversarial-smoke` mode runs three fixed TLS mutations in isolated trial
-directories: a ClientHello bit flip and client-to-server and server-to-client
-application-record bit flips. It uses the same NETTLS workload and gates on
-the expected rejection and recorded mutation. CI runs this small mode after
-the regular network suites.
+`--adversarial-smoke` mode runs a fixed set of isolated TLS mutations: a
+ClientHello bit flip; client-to-server and server-to-client application-record
+bit flips; and AES-GCM/AES-CCM controls plus ciphertext flips at byte offsets 0,
+7, and 22 (two repetitions per case). It gates on the expected TLS behavior
+and recorded mutation. The small AEAD sample is functional CI coverage, not a
+timing-significance analysis. CI runs this mode after the regular network
+suites.
 
 For the full authorized local wire-manipulation campaign,
 `tests/security/tls_proxy.py` provides a one-shot TLS-record-aware TCP proxy

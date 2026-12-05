@@ -103,7 +103,7 @@ static void psk_reject(const char *name, const char *server)
 static void test_adversarial_probe(void)
 {
     char probe[40] = {0}, result[96] = {0}, group[32] = {0}, cipher[8] = {0};
-    char offset_text[12] = {0}, command[80];
+    char offset_text[12] = {0}, count_text[16] = {0}, command[80];
     struct lwip_socket *sock;
     uint8_t reply[16] = {0};
     bool echo = false, expects_success, duplicate_rejected = false;
@@ -115,6 +115,7 @@ static void test_adversarial_probe(void)
     if (!host_call("probe-group", group, sizeof(group), 5000)) strcpy(group, "x25519");
     if (!host_call("probe-cipher", cipher, sizeof(cipher), 5000)) strcpy(cipher, "gcm");
     if (!host_call("probe-offset", offset_text, sizeof(offset_text), 5000)) strcpy(offset_text, "-1");
+    if (!host_call("probe-count", count_text, sizeof(count_text), 5000)) strcpy(count_text, "1000000");
     if (strncmp(probe, "aead-", 5)) strcpy(cipher, "gcm");
     snprintf(command, sizeof(command), "psk-server %s %s rev", cipher, group);
     if (!host_call(command, NULL, 0, 15000))
@@ -131,7 +132,9 @@ static void test_adversarial_probe(void)
         uint32_t t0 = lwip_now_ms();
         if (!strcmp(probe, "aead-plaintext-timing"))
         {
-            /* One long-lived TLS session, exactly one million same-length
+            uint32_t record_count = (uint32_t)strtoul(count_text, NULL, 10);
+            uint32_t sample_count = record_count / 100u;
+            /* One long-lived TLS session, same-length
              * chosen-plaintext request/response records. A seeded schedule
              * interleaves two plaintext classes to limit time drift. */
             uint32_t state = 0x6a09e667u, counts[2] = {0, 0};
@@ -140,7 +143,7 @@ static void test_adversarial_probe(void)
             /* Batch 100 records per timing sample to avoid a million stop-
              * and-wait network round trips. Each individual write is still
              * one chosen-plaintext TLS record; batches are randomized A/B. */
-            for (uint32_t sample = 0; sample < 10000u; sample++)
+            for (uint32_t sample = 0; sample < sample_count; sample++)
             {
                 uint8_t cls;
                 uint32_t before, after;
@@ -175,18 +178,20 @@ static void test_adversarial_probe(void)
                 after = lwip_now_ms();
                 counts[cls] += 100u;
                 elapsed[cls] += (uint32_t)(after - before);
-                if ((sample + 1u) % 1000u == 0)
-                    note("  AES chosen-plaintext progress=%lu/10000 samples, %lu/1000000 records emu_ms=%lu",
+                if ((sample + 1u) % (sample_count / 10u ? sample_count / 10u : 1u) == 0)
+                    note("  AES chosen-plaintext progress=%lu/%lu samples, %lu/%lu records emu_ms=%lu",
                          (unsigned long)(sample + 1u),
+                         (unsigned long)sample_count,
                          (unsigned long)((sample + 1u) * 100u),
+                         (unsigned long)record_count,
                          (unsigned long)(lwip_now_ms() - t0));
             }
-            echo = all_ok && counts[0] + counts[1] == 1000000u;
+            echo = all_ok && counts[0] + counts[1] == record_count;
             note("  chosen-plaintext timing records=%lu class_A=%lu class_B=%lu "
-                 "emu_ms_A=%llu emu_ms_B=%llu batches=10000 batch_records=100 seed=0x6a09e667",
+                 "emu_ms_A=%llu emu_ms_B=%llu batches=%lu batch_records=100 seed=0x6a09e667",
                  (unsigned long)(counts[0] + counts[1]), (unsigned long)counts[0],
                  (unsigned long)counts[1], (unsigned long long)elapsed[0],
-                 (unsigned long long)elapsed[1]);
+                 (unsigned long long)elapsed[1], (unsigned long)sample_count);
         }
         else
         {
@@ -195,7 +200,9 @@ static void test_adversarial_probe(void)
         }
         if (!strcmp(probe, "aead-plaintext-timing"))
         {
-            metric("tls_aead_plaintext_timing_million_records_ms", lwip_now_ms() - t0, "ms");
+            snprintf(line, sizeof(line), "tls_aead_plaintext_timing_%lu_records_ms",
+                     (unsigned long)strtoul(count_text, NULL, 10));
+            metric(line, lwip_now_ms() - t0, "ms");
         }
         else if (!strncmp(probe, "aead-", 5))
         {
@@ -218,7 +225,7 @@ static void test_adversarial_probe(void)
     }
     snprintf(line, sizeof(line), "probe %s expected TLS %s", probe,
              expects_success ? (!strcmp(probe, "split-record") ? "success across stream framing" :
-                               !strcmp(probe, "aead-plaintext-timing") ? "one million chosen-plaintext records" :
+                               !strcmp(probe, "aead-plaintext-timing") ? "chosen-plaintext timing records" :
                                "valid authenticated echo") :
              ((!strcmp(probe, "app-c2s-duplicate") || !strcmp(probe, "app-s2c-duplicate"))
                   ? "reject replay after one original response" : "abort after mutation"));
