@@ -411,7 +411,8 @@ def run_adversarial_campaign(args: argparse.Namespace, ns: NetworkNamespace) -> 
     run_py = (args.tests_dir / "run.py").resolve()
     # The summary owns the reaction classifier and the CCA statistics; the
     # shard uses the same code to decide whether a result needs reproducing.
-    from tls_adversary_summary import ALPHA, cca_comparisons, cca_reaction, same_effect  # noqa: PLC0415
+    from tls_adversary_summary import (ALPHA, BLACKHOLE_PROBES, cca_comparisons,  # noqa: PLC0415
+                                       cca_reaction, ending_problem, same_effect, wire_reactions)
     all_rows: list[dict] = []
     metrics: dict = {}
     campaign: list[dict] = []
@@ -531,8 +532,22 @@ def run_adversarial_campaign(args: argparse.Namespace, ns: NetworkNamespace) -> 
         # peer's rejection is graded by the probe itself.
         events = proxy.get("events") or []
         directions = {event.get("direction") for event in events if event.get("event") == "probe-applied"}
+        # A blackhole drops the calculator's segments before the proxy reads
+        # them, so for those probes only the capture can show acceptance.
         accepted = (probe not in CLEAN_PROBES and "s2c" in directions
-                    and cca_reaction(events, None)[0] == "data-after-mutation")
+                    and ("data-after-mutation" in wire_reactions(trial, events)
+                         if probe in BLACKHOLE_PROBES
+                         else cca_reaction(events, None)[0] == "data-after-mutation"))
+        # The calculator-side checks only require that no echo got through,
+        # which a hung calculator also satisfies. Require the RFC 8446
+        # reaction on the wire too: a fatal alert where it can detect the
+        # tampering, and a close (FIN/RST) in every case.
+        problem = ending_problem(probe, trial, events) if returncode == 0 else None
+        if problem:
+            passed = False
+            rows.append({"group": "NETTEST", "module": "NETTEST",
+                         "test": f"TLS - probe {probe} wire reaction: {problem} [{case_id}]",
+                         "grade": "Fail"})
         entry = {
             "probe": probe,
             "cipher": cipher,
@@ -546,6 +561,7 @@ def run_adversarial_campaign(args: argparse.Namespace, ns: NetworkNamespace) -> 
             "status": "pass" if passed else "fail",
             "returncode": returncode,
             "accepted_mutation": accepted,
+            "ending_problem": problem,
             "mutation_applied": proxy.get("mutation_applied", False),
             "pcap_bytes": pcap_path.stat().st_size if pcap_path.is_file() else 0,
             "evidence_directory": str(trial),

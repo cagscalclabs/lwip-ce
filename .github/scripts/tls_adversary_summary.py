@@ -136,6 +136,140 @@ def cca_reaction(events: list[dict], emulator_ms: float | None) -> tuple[str, fl
     return "timeout", None
 
 
+CALC_ADDRESS = bytes((192, 168, 84, 2))   # tests/security/tls_proxy.py CALC_ADDRESS
+# Probes whose calculator segments are dropped by iptables before the proxy
+# socket sees them: the proxy log cannot show the alert/FIN/RST, the capture can.
+BLACKHOLE_PROBES = {"app-s2c-flip-blackhole", "app-s2c-flip-blackhole-repeat"}
+
+
+def tcp_segments(pcap: Path, port: int) -> list[tuple[float, bool, int, bytes]]:
+    """(time, sent by calculator, TCP flags, payload) for each segment of the
+    calculator's connection from `port`, read from a classic libpcap Ethernet
+    capture (tcpdump -w)."""
+    try:
+        data = pcap.read_bytes()
+    except OSError:
+        return []
+    if len(data) < 24:
+        return []
+    order = {b"\xd4\xc3\xb2\xa1": "<", b"\xa1\xb2\xc3\xd4": ">",
+             b"\x4d\x3c\xb2\xa1": "<", b"\xa1\xb2\x3c\x4d": ">"}.get(data[:4])
+    if not order or int.from_bytes(data[20:24], "little" if order == "<" else "big") != 1:
+        return []
+    endian = "little" if order == "<" else "big"
+    scale = 1e-9 if data[:4] in (b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d") else 1e-6
+    segments, offset = [], 24
+    while offset + 16 <= len(data):
+        sec = int.from_bytes(data[offset:offset + 4], endian)
+        frac = int.from_bytes(data[offset + 4:offset + 8], endian)
+        caplen = int.from_bytes(data[offset + 8:offset + 12], endian)
+        frame = data[offset + 16:offset + 16 + caplen]
+        offset += 16 + caplen
+        if len(frame) < 34 or frame[12:14] != b"\x08\x00":
+            continue
+        ip = frame[14:]
+        ihl = (ip[0] & 0x0F) * 4
+        if ip[9] != 6 or len(ip) < ihl + 20:
+            continue
+        from_calc = ip[12:16] == CALC_ADDRESS
+        if not from_calc and ip[16:20] != CALC_ADDRESS:
+            continue
+        total = int.from_bytes(ip[2:4], "big")
+        tcp = ip[ihl:total]
+        calc_port = tcp[0:2] if from_calc else tcp[2:4]
+        if len(tcp) < 20 or int.from_bytes(calc_port, "big") != port:
+            continue
+        segments.append((sec + frac * scale, from_calc, tcp[13], bytes(tcp[(tcp[12] >> 4) * 4:])))
+    return segments
+
+
+def wire_endings(evidence: Path, events: list[dict]) -> list[dict]:
+    """How the calculator ended each tampered session, from wire.pcap: one
+    {"direction", "alert", "data", "close"} per probe-applied connection.
+
+    Read from the capture because the proxy cannot always see it: a blackhole
+    drops the calculator's segments before the proxy reads them, and the proxy
+    times reactions from the end of its forward, which a reset can cut short.
+    The calculator's reaction is what it sends after the first server payload
+    captured once the probe was applied (the tampered record for s2c probes,
+    the server's answer for c2s ones), or after the probe itself if the server
+    sent nothing. An alert is a type 21 record or a type 23 record with a
+    19-byte payload (encrypted alert); any other first payload is data."""
+    from datetime import datetime  # noqa: PLC0415
+    ports = {e.get("connection"): int(m.group(1)) for e in events if e.get("event") == "connection-open"
+             for m in [re.search(r", (\d+)\)", str(e.get("client", "")))] if m}
+    endings = []
+    for event in events:
+        if event.get("event") != "probe-applied" or event.get("connection") not in ports:
+            continue
+        applied = datetime.fromisoformat(event["timestamp_utc"]).timestamp()
+        segments = tcp_segments(evidence / "wire.pcap", ports[event["connection"]])
+        start = next((t for t, from_calc, _, payload in segments
+                      if not from_calc and payload and t >= applied), applied)
+        ending = {"direction": event.get("direction"), "alert": False, "data": False, "close": None}
+        for t, from_calc, flags, payload in segments:
+            if not from_calc or t <= start:
+                continue
+            if payload and not (ending["alert"] or ending["data"]):
+                ending["alert"] = len(payload) >= 5 and (payload[0] == 21 or (
+                    payload[0] == 23 and int.from_bytes(payload[3:5], "big") == 19))
+                ending["data"] = not ending["alert"]
+            if ending["close"] is None and flags & 0x05:
+                ending["close"] = "rst" if flags & 0x04 else "fin"
+        endings.append(ending)
+    return endings
+
+
+def wire_reactions(evidence: Path, events: list[dict]) -> list[str]:
+    """cca_reaction's classes for each tampered s2c session, from the capture."""
+    classes = []
+    for e in wire_endings(evidence, events):
+        if e["direction"] != "s2c":
+            continue
+        if e["data"]:
+            classes.append("data-after-mutation")
+        elif e["alert"]:
+            classes.append("alert+" + e["close"] if e["close"] else "alert")
+        else:
+            classes.append(e["close"] or "timeout")
+    return classes
+
+
+# RFC 8446 behaviour required of the calculator when a probe tampers with the
+# session (enforced by the runner from the capture, on top of the calc checks):
+#  - s2c tampering it can detect: a fatal alert (bad_record_mac, record_overflow,
+#    unexpected_message, decrypt_error, ... sections 5.1, 5.2, 6) then close;
+#  - s2c record dropped, or truncated by FIN: nothing to detect (drop) or an
+#    EOF (truncate), so the alert is optional, but it must close, not hang;
+#  - c2s tampering: the server raises the alert; the calculator must close.
+# Closing is FIN or RST from the calculator, except after app-s2c-flip-rst,
+# where the peer resets the connection itself once the alert is sent.
+CLEAN_ENDING_PROBES = {"baseline", "split-record", "aead-baseline", "aead-plaintext-timing"}
+NO_ALERT_REQUIRED = {"app-s2c-drop", "app-s2c-truncate"}
+PEER_CLOSES = {"app-s2c-flip-rst"}
+
+
+def ending_problem(probe: str, evidence: Path, events: list[dict]) -> str | None:
+    """Why the calculator's wire behaviour after the tampering is wrong, or None."""
+    if probe in CLEAN_ENDING_PROBES or not any(e.get("event") == "probe-applied" for e in events):
+        return None
+    if not (evidence / "wire.pcap").is_file():
+        return "no wire.pcap to check the calculator's reaction"
+    endings = wire_endings(evidence, events)
+    if not endings:
+        return "no tampered session found in wire.pcap"
+    for number, e in enumerate(endings, 1):
+        where = f"session {number}: " if len(endings) > 1 else ""
+        must_alert = e["direction"] == "s2c" and probe not in NO_ALERT_REQUIRED
+        if must_alert and not e["alert"]:
+            return (f"{where}no fatal alert after the tampered server record "
+                    + ("(sent data instead)" if e["data"] else
+                       f"(went straight to {e['close'].upper()})" if e["close"] else "(silent)"))
+        if e["close"] is None and probe not in PEER_CLOSES:
+            return f"{where}calculator never closed the connection (no FIN or RST)"
+    return None
+
+
 ALPHA = 0.05   # significance level for the timing screens (Holm-adjusted for CCA)
 
 
@@ -311,11 +445,74 @@ PROBE_DETAIL = {
     "app-s2c-oversize-max-repeat": "Six oversize-record sessions, then a clean one",
     "aead-baseline": "Clean AEAD session",
 }
+# What passes for each probe: the calculator-side check in tests/net/tls/src/main.c
+# plus the runner's acceptance check (no calculator data after an s2c mutation).
+REJECT = "Session aborts; no echo reaches the app"
+EXPECT_PASS = {
+    "baseline": "Handshake and echo succeed; proxy changes nothing",
+    "aead-baseline": "Handshake and echo succeed; proxy changes nothing",
+    "split-record": "Handshake and echo succeed across 1-byte TCP writes",
+    "clienthello-flip": "Server rejects the handshake; no echo",
+    "clienthello-duplicate": "Server rejects the handshake; no echo",
+    "clienthello-truncate": "Server rejects the handshake; no echo",
+    "serverhello-flip": "Calculator rejects the handshake (alert); no echo",
+    "serverhello-drop": "Handshake never completes; no echo",
+    "client-finished-flip": "Server rejects the handshake; no echo",
+    "server-finished-flip": "Calculator rejects the handshake (alert); no echo",
+    "keyshare-flip": "Handshake fails (no shared key); no echo",
+    "keyshare-length": "Handshake fails; no echo",
+    "mlkem-ciphertext-flip": "Handshake fails (no shared key); no echo",
+    "hrr-flip": "Handshake fails; no echo",
+    "hrr-duplicate": "Handshake fails; no echo",
+    "app-c2s-flip": "Server rejects the record; no echo",
+    "app-c2s-duplicate": "One echo for the original; replay yields nothing",
+    "app-c2s-drop": "Server sees a sequence gap; no echo",
+    "app-c2s-content-type": "Server rejects the record; no echo",
+    "app-c2s-reorder": "Server rejects the out-of-order record; no echo",
+    "app-c2s-truncate": "Server rejects the record; no echo",
+    "app-s2c-flip": "Calculator sends an alert and aborts; no echo or later data",
+    "app-s2c-drop": "No echo; calculator sends no data after the gap",
+    "app-s2c-duplicate": "One echo for the original; replay rejected",
+    "app-s2c-reorder": "Calculator aborts on the out-of-order record; no echo",
+    "app-s2c-ccs": "Calculator rejects post-handshake CCS (alert); no echo",
+    "app-s2c-content-type": "Calculator rejects the record (alert); no echo",
+    "app-s2c-flip-then-valid": "Calculator aborts on the bad record; valid copy ignored; no echo",
+    "app-s2c-truncate": "Calculator aborts at the FIN; no partial data delivered",
+    "app-s2c-oversize": "Calculator rejects the oversize record (alert); no echo",
+    "app-s2c-oversize-max": "Calculator rejects at the header (alert) without buffering 64 KiB; no echo",
+    "app-s2c-zero-length": "Calculator rejects the empty ciphertext (alert); no echo",
+    "app-s2c-flip-rst": "Calculator alerts, then survives the peer's RST; no echo",
+    "app-s2c-flip-blackhole": "Calculator alerts, then tears down when the alert is never acked; no echo",
+    "app-s2c-flip-repeat": "0 of 6 corrupted sessions echo; clean 7th echoes",
+    "app-s2c-flip-blackhole-repeat": "0 of 6 blackholed sessions echo; clean 7th echoes",
+    "app-s2c-oversize-max-repeat": "0 of 6 oversize sessions echo; clean 7th echoes",
+}
+EXPECT_TIMING = {
+    "Chosen-ciphertext timing (AES-GCM/CCM)":
+        "All offset trials rejected; no timing difference that survives Holm correction on a re-run",
+    "Chosen-plaintext timing": "All records echo; no blocked timing difference that reproduces (p ≥ 0.05)",
+}
+EXPECT_AUDIT = {
+    "ram": "No session secret in any RAM image",
+    "appvars": "No session secret in any AppVar",
+    "wire": "No session secret in clear in any capture",
+    "records": "Every calculator record decrypts in sequence",
+    "post_alert": "Nothing sent after the calculator's own fatal alert",
+    "client_hello": "Randoms/session ids/key shares unique per boot; TLS 1.3 only",
+}
+
 GROUP_LABEL = {"classical": "", "p256-hrr": "P-256 HRR", "hybrid": "hybrid ML-KEM", "mlkem": "ML-KEM"}
 TIMING_PROBES = {"aead-bitflip", "aead-plaintext-timing"}
 
 
-def case_row(case: dict) -> tuple[str, str, bool | str]:
+def reaction_text(classes: list[str]) -> str:
+    if len(classes) == 1:
+        return classes[0]
+    counts = {cls: classes.count(cls) for cls in dict.fromkeys(classes)}
+    return ", ".join(f"{cls} ×{n}" for cls, n in counts.items()) + f" across {len(classes)} sessions"
+
+
+def case_row(case: dict) -> tuple[str, str, str, bool | str]:
     probe = str(case.get("probe", "?"))
     tags = [str(case.get("cipher", "gcm")).upper()]
     if GROUP_LABEL.get(case.get("group", "classical")):
@@ -324,20 +521,28 @@ def case_row(case: dict) -> tuple[str, str, bool | str]:
     detail = PROBE_DETAIL.get(probe, probe)
     status = case.get("status")
     passed = status in ("pass", "flaky")
-    events = (load_json(Path(str(case.get("evidence_directory", ""))) / "proxy-events.json") or {}).get("events", [])
+    evidence = Path(str(case.get("evidence_directory", "")))
+    events = (load_json(evidence / "proxy-events.json") or {}).get("events", [])
     if probe not in {"baseline", "split-record", "aead-baseline"} and events:
         ending, _ = cca_reaction(events, None)
+        if probe in BLACKHOLE_PROBES or ending == "timeout":
+            # The proxy cannot see these reactions; the capture can.
+            wire = wire_reactions(evidence, events)
+            if wire:
+                ending = reaction_text(wire) + " (from the capture)"
         detail += f"; calculator ended with {ending}"
     attempts, failures = case.get("attempts", 1), case.get("failed_attempts", 0)
     if status == "flaky":
         detail += f"; failed {failures} of {attempts} attempts, did not reproduce"
     elif not passed:
         detail += f"; runner exit {case.get('returncode')}"
+        if case.get("ending_problem"):
+            detail += f"; wrong reaction: {case['ending_problem']}"
         if case.get("accepted_mutation"):
             detail += "; calculator kept sending data after the mutation (possible acceptance)"
         elif attempts > 1:
             detail += f"; reproduced on all {attempts} attempts"
-    return name, detail, "flaky" if status == "flaky" else passed
+    return name, EXPECT_PASS.get(probe, REJECT), detail, "flaky" if status == "flaky" else passed
 
 
 def split_state(text: str) -> tuple[bool | None, str]:
@@ -396,7 +601,7 @@ AUDIT_EVIDENCE = {
 def render(campaign_paths: list[Path], audit_path: Path | None = None) -> str:
     cases, info = load_campaigns(campaign_paths)
     cca_text, cpa_text = timing_report(cases, info["reproduction"])
-    rows: list[tuple[str, str, bool | str | None]] = []
+    rows: list[tuple[str, str, str, bool | str | None]] = []
     for case in cases:
         if case.get("reproduction") or case.get("probe") in TIMING_PROBES or (
                 case.get("probe") == "aead-baseline" and not case.get("audit")):
@@ -404,8 +609,9 @@ def render(campaign_paths: list[Path], audit_path: Path | None = None) -> str:
         rows.append(case_row(case))
     cca_state, cca_detail = split_state(cca_text)
     cpa_state, cpa_detail = split_state(cpa_text)
-    rows.append(("Chosen-ciphertext timing (AES-GCM/CCM)", cca_detail, cca_state))
-    rows.append(("Chosen-plaintext timing", cpa_detail, cpa_state))
+    for label, detail, state in (("Chosen-ciphertext timing (AES-GCM/CCM)", cca_detail, cca_state),
+                                 ("Chosen-plaintext timing", cpa_detail, cpa_state)):
+        rows.append((label, EXPECT_TIMING[label], detail, state))
     audit = load_json(audit_path) if audit_path else None
     if isinstance(audit, dict):
         evidence = audit.get("evidence", {})
@@ -422,16 +628,17 @@ def render(campaign_paths: list[Path], audit_path: Path | None = None) -> str:
                 detail = "no evidence to examine"
             else:
                 detail = AUDIT_EVIDENCE[key](evidence)
-            rows.append((f"Secret audit: {item.get('test')}", detail, grade))
-    passed = sum(state is True or state == "flaky" for _, _, state in rows)
-    failed = any(state is False for _, _, state in rows)
+            rows.append((f"Secret audit: {item.get('test')}", EXPECT_AUDIT[key], detail, grade))
+    passed = sum(state is True or state == "flaky" for *_, state in rows)
+    failed = any(state is False for *_, state in rows)
     complete = bool(info["planned"]) and len(cases) == info["planned"] and not info["filtered"]
     lines = [f"### {ICONS[not failed and complete]} Adversarial tests — {passed}/{len(rows)} passed", ""]
     if not complete:
         lines += [f"**Incomplete:** {len(cases)} of {info['planned']} planned cases reported "
                   f"from {info['files']} shard(s).", ""]
-    lines += ["| Test | Detail | Result |", "|---|---|---|"]
-    lines += [f"| {md(name)} | {md(detail)} | {ICONS[state]} |" for name, detail, state in rows]
+    lines += ["| Test | Passes if | Detail | Result |", "|---|---|---|---|"]
+    lines += [f"| {md(name)} | {md(expected)} | {md(detail)} | {ICONS[state]} |"
+              for name, expected, detail, state in rows]
     return "\n".join(lines) + "\n"
 
 

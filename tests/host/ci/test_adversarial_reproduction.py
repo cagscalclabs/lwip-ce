@@ -17,6 +17,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[3] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(SCRIPTS.parents[1] / "tests/security"))   # tls_proxy (full campaign probe list)
 SPEC = importlib.util.spec_from_file_location("run_nettests", SCRIPTS / "run_nettests.py")
 RUN = importlib.util.module_from_spec(SPEC)
 sys.modules["run_nettests"] = RUN
@@ -33,6 +34,42 @@ DATA_AFTER_MUTATION = [S2C_APPLIED,
 # After a client-to-server mutation the calculator's next record is its normal
 # flight (run 47579357833: client-finished-flip, clienthello-duplicate).
 DATA_AFTER_C2S_MUTATION = [C2S_APPLIED] + DATA_AFTER_MUTATION[1:]
+
+
+CALC, HOST, CALC_PORT, T0 = bytes((192, 168, 84, 2)), bytes((192, 168, 84, 1)), 55008, 1_800_000_000.0
+ALERT = bytes((23, 3, 3, 0, 19)) + bytes(19)       # encrypted TLS 1.3 alert record
+DATA = bytes((23, 3, 3, 0, 23)) + bytes(23)        # encrypted application data record
+
+
+def segment(when: float, from_calc: bool, flags: int, payload: bytes = b"") -> bytes:
+    src, dst = (CALC, HOST) if from_calc else (HOST, CALC)
+    sport, dport = (CALC_PORT, 7100) if from_calc else (7100, CALC_PORT)
+    tcp = sport.to_bytes(2, "big") + dport.to_bytes(2, "big") + bytes(8) + bytes((0x50, flags)) + bytes(6) + payload
+    ip = bytes((0x45, 0)) + (20 + len(tcp)).to_bytes(2, "big") + bytes(5) + bytes((6,)) + bytes(2) + src + dst + tcp
+    frame = bytes(12) + b"\x08\x00" + ip
+    sec, usec = int(when), int(round((when - int(when)) * 1e6))
+    return (sec.to_bytes(4, "little") + usec.to_bytes(4, "little")
+            + len(frame).to_bytes(4, "little") * 2 + frame)
+
+
+def write_capture(trial: Path, events: list[dict], reaction) -> list[dict]:
+    """Give each probe-applied event a connection and time, and write a
+    wire.pcap in which the calculator reacts with `reaction` after the tampered
+    server record: a list of (payload or None, TCP flags) calculator segments."""
+    events = [{"event": "connection-open", "connection": 1, "client": f"('192.168.84.2', {CALC_PORT})"}] + [
+        {**e, "connection": 1, "timestamp_utc": __import__("datetime").datetime.fromtimestamp(
+            T0, __import__("datetime").timezone.utc).isoformat()} if e.get("event") == "probe-applied" else e
+        for e in events]
+    packets = [segment(T0 + 0.001, False, 0x18, DATA)]
+    packets += [segment(T0 + 0.002 + i * 0.001, True, flags, payload or b"")
+                for i, (payload, flags) in enumerate(reaction)]
+    header = bytes.fromhex("d4c3b2a1") + (2).to_bytes(2, "little") + (4).to_bytes(2, "little") + bytes(8) \
+        + (65535).to_bytes(4, "little") + (1).to_bytes(4, "little")
+    (trial / "wire.pcap").write_bytes(header + b"".join(packets))
+    return events
+
+
+ALERT_RST = [(ALERT, 0x18), (None, 0x14)]           # what lwIP does: alert, then abort
 
 
 class FakeEmulator:
@@ -54,7 +91,8 @@ class FakeEmulator:
                    and item.split("=", 1)[0].isupper())
         trial = Path(env["NETTEST_OUTPUT_DIR"])
         self.trials.append(trial.name)
-        passed, events, metrics = self.script(trial.name)
+        passed, events, metrics, *wire = self.script(trial.name)
+        events = write_capture(trial, events, wire[0] if wire else ALERT_RST)
         rows = Path(command[command.index("--rows") + 1])
         rows.write_text(json.dumps([{"test": "TLS - probe", "grade": "Pass" if passed else "Fail"}]))
         (trial / "proxy-events.json").write_text(json.dumps({"events": events, "mutation_applied": True}))
@@ -62,18 +100,18 @@ class FakeEmulator:
         return types.SimpleNamespace(stdout="", returncode=0 if passed else 1)
 
 
-def campaign(script, pattern: str, cpa=None) -> tuple[dict, FakeEmulator]:
+def campaign(script, pattern: str, cpa=None, mode: str = "smoke") -> tuple[dict, FakeEmulator]:
     fake = FakeEmulator(script, cpa)
     RUN.subprocess = types.SimpleNamespace(run=fake.run, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT,
                                            TimeoutExpired=subprocess.TimeoutExpired)
     RUN.command = lambda *a, **k: types.SimpleNamespace(stdout="", returncode=0)
     RUN.kill_namespace_processes = lambda ns: []
     tmp = Path(tempfile.mkdtemp())
-    args = argparse.Namespace(adversarial_campaign="smoke", shard=(1, 1), adversarial_filter=pattern,
+    args = argparse.Namespace(adversarial_campaign=mode, shard=(1, 1), adversarial_filter=pattern,
                               artifacts_dir=tmp, tests_dir=tmp, timeout=90_000, process_timeout=180,
                               convbin=None)
     RUN.run_adversarial_campaign(args, RUN.namespace_for(0))
-    return json.loads((tmp / "adversarial-smoke" / "campaign.json").read_text()), fake
+    return json.loads((tmp / f"adversarial-{mode}" / "campaign.json").read_text()), fake
 
 
 def by_id(document: dict) -> dict:
@@ -181,3 +219,46 @@ if __name__ == "__main__":
     test_cpa_effect_in_the_other_direction_does_not_reproduce()
     test_cpa_without_effect_is_not_repeated()
     print("adversarial reproduction self-test: PASS")
+
+
+# The calculator must react on the wire as RFC 8446 requires, not just withhold
+# the echo (which a hung calculator also does).
+def wire_case(probe: str, reaction, applied=S2C_APPLIED) -> dict:
+    document, _ = campaign(lambda trial: (True, [applied], {}, reaction), rf"^{probe}-gcm-r01$", mode="full")
+    return by_id(document)[f"{probe}-gcm-r01"]
+
+
+def test_silent_calculator_after_tampered_server_record_fails() -> None:
+    case = wire_case("app-s2c-flip", [])
+    assert case["status"] == "fail" and "no fatal alert" in case["ending_problem"]
+
+
+def test_reset_without_alert_after_tampered_server_record_fails() -> None:
+    case = wire_case("app-s2c-flip", [(None, 0x14)])
+    assert case["status"] == "fail" and "straight to RST" in case["ending_problem"]
+
+
+def test_alert_that_never_closes_fails() -> None:
+    case = wire_case("app-s2c-flip", [(ALERT, 0x18)])
+    assert case["status"] == "fail" and "never closed" in case["ending_problem"]
+
+
+def test_alert_then_fin_or_rst_passes() -> None:
+    for reaction in (ALERT_RST, [(ALERT, 0x18), (None, 0x11)]):
+        case = wire_case("app-s2c-flip", reaction)
+        assert case["status"] == "pass" and case["ending_problem"] is None
+
+
+def test_peer_reset_probe_needs_only_the_alert() -> None:
+    assert wire_case("app-s2c-flip-rst", [(ALERT, 0x18)])["status"] == "pass"
+
+
+def test_drop_and_truncate_need_a_close_but_no_alert() -> None:
+    for probe in ("app-s2c-drop", "app-s2c-truncate"):
+        assert wire_case(probe, [(None, 0x11)])["status"] == "pass", probe
+        assert "never closed" in wire_case(probe, [])["ending_problem"], probe
+
+
+def test_client_side_tampering_needs_the_calculator_to_close() -> None:
+    assert wire_case("app-c2s-flip", [(None, 0x14)], C2S_APPLIED)["status"] == "pass"
+    assert wire_case("app-c2s-flip", [], C2S_APPLIED)["status"] == "fail"
