@@ -13,9 +13,11 @@ on:
       - tools/build/meta/public_api_manifest.csv
       - tests/profiling/tls_rng_stats/tools/analyze_rng_stats.py
       - tests/profiling/tls_rng_stats/tools/summarize_rng_stats.py
-      - statistics/rng/**
-      - statistics/timing/**
       - .github/workflows/documentation.yml
+  # Capture data lives on the orphan `statistics` branch, which cannot trigger
+  # workflows. Rebuild the whitepaper daily when that branch has changed.
+  schedule:
+    - cron: '41 6 * * *'
   release:
     types: [published, edited]
   workflow_dispatch:
@@ -78,6 +80,19 @@ jobs:
             exit 0
           fi
 
+          if [ "${{ github.event_name }}" = schedule ]; then
+            # Rebuild the whitepaper only if capture data changed since the
+            # previous daily run.
+            git fetch --no-tags --depth=1 origin statistics
+            last=$(git log -1 --format=%ct FETCH_HEAD)
+            if [ $(( $(date +%s) - last )) -le $(( 25 * 3600 )) ]; then
+              whitepaper=true
+            fi
+            echo "pages=false" >> "$GITHUB_OUTPUT"
+            echo "whitepaper=$whitepaper" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           changed_paths="$RUNNER_TEMP/documentation-changed-paths"
           if [ -z "$BASE_SHA" ] || [[ "$BASE_SHA" =~ ^0+$ ]]; then
             git diff-tree --root --no-commit-id --name-only -r -z "$HEAD_SHA" > "$changed_paths"
@@ -94,7 +109,7 @@ jobs:
                 ;;
             esac
             case "$path" in
-              docs/whitepaper/whitepaper.tex|docs/whitepaper/scripts/*|docs/whitepaper/datasets/*|src/tls/includes/random.h|tests/profiling/tls_rng_stats/tools/analyze_rng_stats.py|tests/profiling/tls_rng_stats/tools/summarize_rng_stats.py|statistics/rng/*|statistics/timing/*|.github/workflows/documentation.yml)
+              docs/whitepaper/whitepaper.tex|docs/whitepaper/scripts/*|docs/whitepaper/datasets/*|src/tls/includes/random.h|tests/profiling/tls_rng_stats/tools/analyze_rng_stats.py|tests/profiling/tls_rng_stats/tools/summarize_rng_stats.py|.github/workflows/documentation.yml)
                 whitepaper=true
                 ;;
             esac
@@ -225,6 +240,13 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Check out capture data (statistics branch)
+        uses: actions/checkout@v4
+        with:
+          ref: statistics
+          path: statistics
+          persist-credentials: false
+
       - name: Cache LaTeX apt packages
         uses: actions/cache@v5
         with:
@@ -241,7 +263,7 @@ jobs:
             docs/whitepaper/whitepaper.fls
             docs/whitepaper/whitepaper.out
             docs/whitepaper/whitepaper.toc
-          key: ${{ runner.os }}-whitepaper-build-${{ hashFiles('docs/whitepaper/whitepaper.tex', 'docs/whitepaper/scripts/**', 'docs/whitepaper/datasets/**', 'src/tls/includes/random.h', 'tests/profiling/tls_rng_stats/tools/analyze_rng_stats.py', 'tests/profiling/tls_rng_stats/tools/summarize_rng_stats.py', 'statistics/rng/**') }}
+          key: ${{ runner.os }}-whitepaper-build-${{ hashFiles('docs/whitepaper/whitepaper.tex', 'docs/whitepaper/scripts/**', 'docs/whitepaper/datasets/**', 'src/tls/includes/random.h', 'tests/profiling/tls_rng_stats/tools/analyze_rng_stats.py', 'tests/profiling/tls_rng_stats/tools/summarize_rng_stats.py', 'statistics/rngstats/**', 'statistics/ctstats/**') }}
           restore-keys: |
             ${{ runner.os }}-whitepaper-build-
 
