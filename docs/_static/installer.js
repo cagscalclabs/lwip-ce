@@ -10,6 +10,11 @@ const TI_VENDOR = 0x0451;
 const TI_CE_PRODUCT = 0xe008;
 // OS 5.5 and newer refuse to run assembly programs without a jailbreak.
 const ASM_BLOCKED_FROM = [5, 5];
+// A link timeout or read/write error is often transient (the calculator was
+// busy or the cable hiccuped). Steps that are safe to repeat get this many
+// attempts in all, this far apart, with the link closed and reopened between.
+const RETRY_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 10000;
 
 const $ = (id) => document.getElementById(id);
 const button = $("inst-start");
@@ -81,11 +86,62 @@ async function call(name, returnType = "number", argTypes = [], args = []) {
   return module.ccall(name, returnType, argTypes, args, { async: true });
 }
 
+// An error from the transfer library; code is its error number.
+class LinkError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function linkError(err, prefix, fallback) {
+  const text = module.ccall("lw_error", "string", ["number"], [err]);
+  return new LinkError(text ? `${prefix}${text} (error ${err})` : fallback, err);
+}
+
 async function check(name, argTypes = [], args = []) {
   const err = await call(name, "number", argTypes, args);
-  if (err) {
-    const text = module.ccall("lw_error", "string", ["number"], [err]);
-    throw new Error(text ? `${text} (error ${err})` : `${name} failed with error ${err}.`);
+  if (err) throw linkError(err, "", `${name} failed with error ${err}.`);
+}
+
+// The errors installer_bridge.cpp's retryable() also waits out: calculator
+// not ready or busy, and cable read/write errors and timeouts.
+function retryable(e) {
+  const err = e instanceof LinkError ? e.code : 0;
+  return err === 257 || err === 269 || (err >= 3 && err <= 6);
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+let linkOpen = false;
+
+async function openLink() {
+  await check("lw_open");
+  linkOpen = true;
+}
+
+async function closeLink() {
+  linkOpen = false;
+  await call("lw_close").catch(() => {});
+}
+
+// Runs step (which must be safe to repeat), retrying a transient link error
+// RETRY_ATTEMPTS times in all. Before each retry the link is closed, and it
+// is reopened after the wait, so a wedged USB session starts fresh.
+async function withRetry(what, step) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      if (!linkOpen) await openLink();
+      return await step();
+    } catch (e) {
+      if (attempt >= RETRY_ATTEMPTS || !retryable(e)) throw e;
+      note(`${what} failed: ${e.message}`);
+      note(`Retrying in ${RETRY_DELAY_MS / 1000} s (attempt ${attempt + 1} of ${RETRY_ATTEMPTS})…`);
+      say(`${what} failed; retrying in ${RETRY_DELAY_MS / 1000} s ` +
+        `(attempt ${attempt + 1} of ${RETRY_ATTEMPTS})…`);
+      await closeLink();
+      await sleep(RETRY_DELAY_MS);
+    }
   }
 }
 
@@ -110,7 +166,11 @@ async function send(file, sent, total) {
     progress.value = (sent + part * file.size) / total;
   }, 100);
   try {
-    await check("lw_send", ["string", "number"], [path, file.archived ? 1 : 0]);
+    // Sending again replaces the variable, so a failed send can be repeated.
+    await withRetry(`Sending ${file.name}`, () => {
+      progress.value = sent / total;
+      return check("lw_send", ["string", "number"], [path, file.archived ? 1 : 0]);
+    });
   } finally {
     clearInterval(timer);
     module.FS.unlink(path);
@@ -132,18 +192,20 @@ async function install() {
   await loadModule();
 
   say("Connecting to the calculator…");
-  await check("lw_open");
   try {
-    let info = JSON.parse((await call("lw_info_json", "string")) ?? "{}");
+    let info = await withRetry("Connecting to the calculator", async () =>
+      JSON.parse((await call("lw_info_json", "string")) ?? "{}"));
     note(`Connected: ${info.model ?? "TI-84 Plus CE"}, OS ${info.os || "unknown"}.`);
 
     say("Checking the installed lwIP-CE version…");
-    const installed = JSON.parse((await call("lw_installed_app_info_json", "string")) ?? "{}");
-    if (installed.error) {
-      const error = module.ccall("lw_error", "string", ["number"], [installed.error]);
-      throw new Error(error ? `Could not check the installed lwIP-CE version: ${error}` :
-        `Could not check the installed lwIP-CE version (error ${installed.error}).`);
-    }
+    const installed = await withRetry("Checking the installed version", async () => {
+      const result = JSON.parse((await call("lw_installed_app_info_json", "string")) ?? "{}");
+      if (result.error) {
+        throw linkError(result.error, "Could not check the installed lwIP-CE version: ",
+          `Could not check the installed lwIP-CE version (error ${result.error}).`);
+      }
+      return result;
+    });
     if (installed.installed && !installed.version) {
       throw new Error("Could not read the installed lwIP-CE version; no changes were made.");
     }
@@ -162,7 +224,8 @@ async function install() {
       say("Garbage collecting calculator flash…");
       await check("lw_garbage_collect");
       note("Garbage collection completed.");
-      info = JSON.parse((await call("lw_info_json", "string")) ?? "{}");
+      info = await withRetry("Reading the calculator's free space", async () =>
+        JSON.parse((await call("lw_info_json", "string")) ?? "{}"));
     } else {
       note("No lwIP-CE Application is installed.");
     }
@@ -193,7 +256,7 @@ async function install() {
     await check("lw_execute", ["string", "number"], [run.name, run.type]);
     say(`prgm${run.name} is running on the calculator. Follow its prompts there.`, "ok");
   } finally {
-    await call("lw_close").catch(() => {});
+    await closeLink();
   }
 }
 
