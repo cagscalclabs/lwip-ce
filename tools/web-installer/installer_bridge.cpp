@@ -251,6 +251,23 @@ const char* lw_installed_app_info_json(void)
     return app_info_json.c_str();
 }
 
+// Whether an lwIP Flash Application is on the calculator, from the directory
+// listing only (no app transfer): 1 yes, 0 no, or minus the link error. Lets
+// the page retry a delete whose reply was lost without deleting twice.
+EMSCRIPTEN_KEEPALIVE
+int lw_installed_app_present(void)
+{
+    if (!calc) return -1;
+    GNode* vars = nullptr;
+    GNode* apps = nullptr;
+    int err = wait_ready();
+    if (!err) err = ticalcs_calc_get_dirlist(calc, &vars, &apps);
+    const bool found = !err && (find_lwip_app(vars) || find_lwip_app(apps));
+    ticalcs_dirlist_destroy(&vars);
+    ticalcs_dirlist_destroy(&apps);
+    return err ? -err : (found ? 1 : 0);
+}
+
 // Remove the old Flash Application before compacting flash storage.
 EMSCRIPTEN_KEEPALIVE
 int lw_delete_installed_app(void)

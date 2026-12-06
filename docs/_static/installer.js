@@ -134,7 +134,12 @@ async function withRetry(what, step) {
       if (!linkOpen) await openLink();
       return await step();
     } catch (e) {
-      if (attempt >= RETRY_ATTEMPTS || !retryable(e)) throw e;
+      if (attempt >= RETRY_ATTEMPTS || !retryable(e)) {
+        if (e instanceof LinkError && !e.message.startsWith(what)) {
+          throw new LinkError(`${what} failed: ${e.message}`, e.code);
+        }
+        throw e;
+      }
       note(`${what} failed: ${e.message}`);
       note(`Retrying in ${RETRY_DELAY_MS / 1000} s (attempt ${attempt + 1} of ${RETRY_ATTEMPTS})…`);
       say(`${what} failed; retrying in ${RETRY_DELAY_MS / 1000} s ` +
@@ -219,10 +224,22 @@ async function install() {
     if (installed.installed) {
       note(`Installed lwIP-CE ${installed.version}; release ${manifest.tag} is newer.`);
       say("Deleting the older lwIP-CE Application…");
-      await check("lw_delete_installed_app");
+      // A retry first checks the listing: if the reply to an earlier delete
+      // was lost after the app was removed, there is nothing left to delete.
+      let deleteTried = false;
+      await withRetry("Deleting the old lwIP-CE Application", async () => {
+        if (deleteTried) {
+          const present = await call("lw_installed_app_present");
+          if (present < 0) throw linkError(-present, "", `Listing failed with error ${-present}.`);
+          if (present === 0) return;
+        }
+        deleteTried = true;
+        await check("lw_delete_installed_app");
+      });
       note("Deleted the old lwIP-CE Application.");
       say("Garbage collecting calculator flash…");
-      await check("lw_garbage_collect");
+      // Running GarbageCollect again after a lost reply only compacts again.
+      await withRetry("Garbage collecting", () => check("lw_garbage_collect"));
       note("Garbage collection completed.");
       info = await withRetry("Reading the calculator's free space", async () =>
         JSON.parse((await call("lw_info_json", "string")) ?? "{}"));
@@ -253,7 +270,13 @@ async function install() {
       return;
     }
     say(`Starting prgm${run.name}…`);
-    await check("lw_execute", ["string", "number"], [run.name, run.type]);
+    // Not retried: if the reply was lost the program may already be running,
+    // and starting it again would run the installer twice.
+    try {
+      await check("lw_execute", ["string", "number"], [run.name, run.type]);
+    } catch (e) {
+      throw e instanceof LinkError ? new LinkError(`Starting prgm${run.name} failed: ${e.message}`, e.code) : e;
+    }
     say(`prgm${run.name} is running on the calculator. Follow its prompts there.`, "ok");
   } finally {
     await closeLink();

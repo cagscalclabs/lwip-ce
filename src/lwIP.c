@@ -57,6 +57,7 @@
 #include "tls/includes/tls.h"
 #include "wireless/wifi_hook.h"
 #include "tls/includes/random.h"
+#include "tls/includes/crypto_guard.h"
 
 #include <usbdrvce.h>
 #include <string.h>
@@ -1196,7 +1197,7 @@ static void lwip_membuffers_release(void)
     mem_buffer_release_all_tracked();
 }
 
-static void lwip_stack_cleanup(void)
+static void lwip_stack_teardown(void)
 {
     if (!g_lwip_started && !g_lwip_stopping)
     {
@@ -1309,6 +1310,18 @@ static void lwip_stack_cleanup(void)
     STOP_TRACE("P10 complete");
     g_lwip_stopping = false;
     g_lwip_stack_started = false;
+}
+
+/* Every teardown (lwip_stop, a failed lwip_start, fatal cleanup) ends here,
+ * whether or not the stack was running. tls_cleanup() only resets the crypto
+ * guard when TLS is enabled, and lwIP crypto is also callable without a
+ * running stack, so reset the guard unconditionally: it re-enables interrupts
+ * even if some guarded call left them off. TI-OS needs them (keypad, APD,
+ * clock) once the program exits. */
+static void lwip_stack_cleanup(void)
+{
+    lwip_stack_teardown();
+    tls_crypto_guard_cleanup();
 }
 
 static void lwip_fatal_cleanup(void)
