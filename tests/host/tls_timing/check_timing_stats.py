@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Host-side timing gate: reads checked-in statistics/timing/*_ctstats.json files
+Host-side timing gate: reads ctstats/*_ctstats.json from a checkout of the
+statistics branch (default <repo>/statistics, or LWIP_STATISTICS_DIR)
 and enforces the c=6 over-percent threshold without running on an emulator.
 
 Rows are parsed, graded and printed one at a time with the summarizer's parser
@@ -22,6 +23,7 @@ Exit codes:
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -56,7 +58,7 @@ def warn_reason(primitive: dict) -> str:
     return " (c4 fail)"
 
 
-def main(stats_dir: Path = ROOT / "statistics" / "timing") -> int:
+def main(stats_dir: Path = Path(os.environ.get("LWIP_STATISTICS_DIR") or ROOT / "statistics") / "ctstats") -> int:
     profiles, problems = STATS.load_profiles(stats_dir)
     for problem in problems:
         print(f"ERROR: {problem}", file=sys.stderr)

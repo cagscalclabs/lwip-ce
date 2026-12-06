@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import argparse
 import csv
 import json
@@ -27,7 +28,7 @@ STARTUP_LAG_MATCH_BOUNDS = {
     4: (135, 813),
 }
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
-STATISTICS_DIR = REPOSITORY_ROOT / "statistics" / "rng"
+STATISTICS_DIR = Path(os.environ.get("LWIP_STATISTICS_DIR") or REPOSITORY_ROOT / "statistics") / "rngstats"
 
 
 def load_text(path: Path, convbin: str) -> str:
@@ -776,7 +777,7 @@ def main() -> int:
         "--format",
         choices=("json", "csv"),
         default="json",
-        help="output format written to statistics/rng (default: json)",
+        help="output format written to rngstats/ in the statistics branch checkout (default: json)",
     )
     parser.add_argument(
         "--model",

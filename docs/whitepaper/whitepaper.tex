@@ -981,7 +981,7 @@ fontupper=\footnotesize
 
 	\subsubsection{Raw-Tap Min-Entropy Estimate}
 	\label{ssec:min_entropy}
-	The current profiler records eight tests of 32,768 selected raw bits per calculator, for 262,144 observations per profile. The checked-in reports are maintained directly in the repository's \href{https://github.com/cagscalclabs/lwip-ce/tree/master/statistics/rng}{\texttt{statistics/rng}} directory; this analysis does not depend on separately maintained appendix datasets.
+	The current profiler records eight tests of 32,768 selected raw bits per calculator, for 262,144 observations per profile. The reports are published directly to the repository's \href{https://github.com/cagscalclabs/lwip-ce/tree/statistics/rngstats}{\texttt{statistics} branch (\texttt{rngstats/})}; this analysis does not depend on separately maintained appendix datasets.
 
 	For each test, let
 	\[
@@ -1382,14 +1382,14 @@ A truststore age check (warning only, not a rejection condition, comparing \text
 	
 	Each unit is sampled $32$ times, where each sample is a composite of repeated executions selected by algorithm runtime class: fast units use $8$ repetitions, medium units use $4$, slow units use $2$, and the slowest (P-256 and P-384 operations) use $1$. This batching further suppresses class-independent timing jitter.
 
-	Hardware timing captures are collected through the same online capture resource (\url{https://cagscalclabs.net/contribute/captures/lwip/}), which provides the profiler (distributed as \texttt{XTIMING}) for the contributor to run on their own calculator, then collects the resulting metrics file. Accepted datasets are retained in the repository under \href{https://github.com/cagscalclabs/lwip-ce/tree/master/statistics/timing}{\texttt{statistics/timing}}, again with no personally identifying information: only the calculator model, a random capture identifier, the capture time, and the producing tool commits.
+	Hardware timing captures are collected through the same online capture resource (\url{https://cagscalclabs.net/contribute/captures/lwip/}), which provides the profiler (distributed as \texttt{XTIMING}) for the contributor to run on their own calculator, then collects the resulting metrics file. Accepted datasets are published to the repository's \href{https://github.com/cagscalclabs/lwip-ce/tree/statistics/ctstats}{\texttt{statistics} branch (\texttt{ctstats/})}, again with no personally identifying information: only the calculator model, a random capture identifier, the capture time, and the producing tool commits.
 
 	Latest timing-profiler workflow results: \url{https://github.com/cagscalclabs/lwip-ce/actions/workflows/statistics.yml}.
 
 	\subsubsection{RNG Profiler}
 	The \texttt{tls\_rng\_stats} profiler (distributed as \texttt{RNGSTAT}) characterizes the raw hardware entropy tap on real calculators, since \texttt{CEmu} cannot reproduce the SRAM bitline noise the source depends on. It collects eight windows of 32{,}768 raw bits from the selected tap, together with the generator's health-test results, and writes them as text to the \texttt{RNGSTATS} AppVar. The calculator side deliberately does no estimation; the host-side analyzer (\texttt{tools/analyze\_rng\_stats.py}) computes the most-common-value and Markov min-entropy bounds, the first-order dependency factor, and the conservative working estimate reported in Section~\ref{ssec:min_entropy}.
 
-	Captures are collected from contributors through the online capture resource at \url{https://cagscalclabs.net/contribute/captures/lwip/}, which provides the profiler for the contributor to run on their own calculator, then collects the resulting \texttt{RNGSTATS} file for inclusion in the project (see Section~\ref{ssec:contributing_data}). Accepted datasets are retained in the repository under \href{https://github.com/cagscalclabs/lwip-ce/tree/master/statistics/rng}{\texttt{statistics/rng}}. They contain no personally identifying information: each records only the calculator model, a random capture identifier, the capture time, and the commits of the tools that produced it.
+	Captures are collected from contributors through the online capture resource at \url{https://cagscalclabs.net/contribute/captures/lwip/}, which provides the profiler for the contributor to run on their own calculator, then collects the resulting \texttt{RNGSTATS} file for inclusion in the project (see Section~\ref{ssec:contributing_data}). Accepted datasets are published to the repository's \href{https://github.com/cagscalclabs/lwip-ce/tree/statistics/rngstats}{\texttt{statistics} branch (\texttt{rngstats/})}. They contain no personally identifying information: each records only the calculator model, a random capture identifier, the capture time, and the commits of the tools that produced it.
 
 	\subsection{Profiling and Mitigating Platform Security Limitations}
 	
@@ -1533,7 +1533,7 @@ When evaluated in unison, these mechanisms provide best-effort memory sanitizati
 
 	\subsection{RNG Per-Test Statistical Results}
 	\label{ssec:rng_statistical_results}
-	This appendix contains the complete per-test calculations summarized in Section~\ref{ssec:min_entropy}. It is generated directly from the checked-in JSON and CSV reports in \href{https://github.com/cagscalclabs/lwip-ce/tree/master/statistics/rng}{\texttt{statistics/rng}}; it does not use a separately maintained appendix dataset.
+	This appendix contains the complete per-test calculations summarized in Section~\ref{ssec:min_entropy}. It is generated directly from the published JSON reports on the \href{https://github.com/cagscalclabs/lwip-ce/tree/statistics/rngstats}{\texttt{statistics} branch (\texttt{rngstats/})}; it does not use a separately maintained appendix dataset.
 
 	\IfFileExists{generated/rng_entropy_appendix.tex}{
 		\input{generated/rng_entropy_appendix.tex}

@@ -156,3 +156,6 @@ tests/profiling/tls_adversary/*
 
 # Keccak code generator (local tool; keccak.s is committed output)
 tools/build/scripts/gen_keccak.py
+
+# Checkout of the orphan `statistics` branch (capture data); never tracked here.
+/statistics/
