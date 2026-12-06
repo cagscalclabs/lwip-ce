@@ -428,6 +428,36 @@ static void fill_pattern(uint8_t *buf, size_t len, uint8_t input_class)
 static bool g_meter_cycles;
 static bool g_cycle_timer_running;
 
+/* The -CYC rows reprogram timer 3 (CPU clock, counting up from 0, so it can
+ * run past its match values and latch match status). Returning to the OS
+ * with it left that way froze the calculator on hardware, so every exit puts
+ * it back to its power-on defaults: disabled, CPU clock, no interrupt,
+ * counting down, all four registers zero, and its status flags
+ * acknowledged. */
+#define TIMER3_CTRL_BITS (TIMER3_ENABLE | TIMER3_32K | TIMER3_0INT | TIMER3_UP)
+#define TIMER3_STATUS_BITS (TIMER3_MATCH1 | TIMER3_MATCH2 | TIMER3_RELOADED)
+
+static void cycle_timer_defaults(void)
+{
+    timer_Control = (uint16_t)(timer_Control & ~TIMER3_CTRL_BITS);
+    timer_3_Counter = 0;
+    timer_3_ReloadValue = 0;
+    timer_3_MatchValue_1 = 0;
+    timer_3_MatchValue_2 = 0;
+    timer_IntAcknowledge = TIMER3_STATUS_BITS;
+}
+
+/* Every exit from main(): timer 3 back to defaults, then lwip_stop(). Safe
+ * even when lwip_start() failed: after a failed load every export is a no-op
+ * (docs/developing.rst), and for a stack that never started lwip_stop()
+ * does nothing. */
+static int timing_exit(int status)
+{
+    cycle_timer_defaults();
+    lwip_stop();
+    return status;
+}
+
 static void cycle_timer_reset(void)
 {
     timer_Disable(CYCLE_TIMER);
@@ -1695,7 +1725,7 @@ int main(void)
         printf("Runtime: %u\n", (unsigned int)lwip_start_last_error());
         printf("Press any key");
         os_GetKey();
-        return 1;
+        return timing_exit(1);
     }
 
     /* This unattended hardware profile can run for well beyond TI-OS's APD
@@ -1892,5 +1922,5 @@ int main(void)
     os_GetKey();
 #endif
 
-    return 0;
+    return timing_exit(0);
 }

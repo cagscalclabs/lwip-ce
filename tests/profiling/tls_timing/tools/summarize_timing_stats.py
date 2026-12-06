@@ -6,75 +6,88 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 
-# Captures list primitives in XTIMING's run order. Reports from builds before
-# the post-quantum rows carry only the first LEGACY_COUNT entries, those from
-# before MLKEM512-D the first PQ768_COUNT, and those from before MLDSA44-KG the
-# first PQ512_COUNT; all four lengths are accepted and each primitive is
-# summarized over the profiles that measured it.
-PRIMITIVES = (
-    "BYTES",
-    "AESGCM-E",
-    "AESGCM-DV",
-    "AESCBC-E",
-    "AESCBC-D",
-    "AESCCM-E",
-    "AESCCM-D",
-    "X25519",
-    "P256-KG",
-    "P256-DH",
-    "P256-SG",
-    "P384-KG",
-    "P384-DH",
-    "P384-SG",
-    "MLKEM768-D",
-    "HYB-FIN",
-    "SHA3-256",
-    "MLKEM512-D",
-    "MLDSA44-KG",
+# One entry per row XTIMING can emit, in its run order. Each row of a capture
+# is parsed, graded and reported on its own: a capture may carry any subset of
+# these rows in any order (older builds stop after 14, 17, 18 or 19 rows,
+# `make CYC_ONLY=1` emits only the -CYC rows), and a row this table does not
+# know is still parsed and reported, graded like any other row.
+#
+# role: "graded"        counts toward the pass rate; fails at c=6 >= 75%.
+#       "control"       deliberately leaky positive control: it must be
+#                       flagged in every profile, or the harness could not
+#                       have seen a real leak and the passes mean nothing.
+#       "informational" reported, never graded.
+class RowSpec(NamedTuple):
+    name: str
+    role: str
+    description: str
+
+
+ROWS: tuple[RowSpec, ...] = (
+    RowSpec("BYTES", "graded", "tls_bytes_compare"),
+    RowSpec("AESGCM-E", "graded", "AES-128-GCM encrypt"),
+    RowSpec("AESGCM-DV", "graded", "AES-128-GCM decrypt and verify"),
+    RowSpec("AESCBC-E", "graded", "AES-128-CBC encrypt"),
+    RowSpec("AESCBC-D", "graded", "AES-128-CBC decrypt"),
+    RowSpec("AESCCM-E", "graded", "AES-128-CCM encrypt"),
+    RowSpec("AESCCM-D", "graded", "AES-128-CCM decrypt"),
+    RowSpec("X25519", "graded", "X25519 shared secret"),
+    RowSpec("P256-KG", "graded", "P-256 key generation"),
+    RowSpec("P256-DH", "graded", "P-256 ECDH"),
+    RowSpec("P256-SG", "graded", "P-256 signing"),
+    RowSpec("P384-KG", "graded", "P-384 key generation"),
+    RowSpec("P384-DH", "graded", "P-384 ECDH"),
+    RowSpec("P384-SG", "graded", "P-384 signing"),
+    RowSpec("MLKEM768-D", "graded", "ML-KEM-768 decapsulation (valid vs implicit rejection)"),
+    RowSpec("HYB-FIN", "graded", "X25519MLKEM768 client finish"),
+    RowSpec("SHA3-256", "graded", "SHA3-256 over 272 bytes"),
+    RowSpec("MLKEM512-D", "graded", "ML-KEM-512 decapsulation (valid vs implicit rejection)"),
+    # One fixed seed per class; ExpandA/ExpandS rejection sampling runs a
+    # seed-dependent number of SHAKE blocks, which FIPS 204 permits (rejected
+    # bytes are discarded), so the classes differ by design.
+    RowSpec("MLDSA44-KG", "informational", "ML-DSA-44 key generation (seed-dependent by design)"),
+    RowSpec("BYTES16-CYC", "graded", "tls_bytes_compare on 16 bytes (tag compare)"),
+    RowSpec("LEAKCTL-CYC", "control", "deliberately leaky early-exit compare (must be flagged)"),
+    RowSpec("GCMTAG-CYC", "graded", "AES-GCM tag verify, invalid tag"),
+    RowSpec("CCMTAG-CYC", "graded", "AES-CCM tag verify, invalid tag"),
+    RowSpec("AESGCM-E-CYC", "graded", "AES-128-GCM encrypt"),
+    RowSpec("AESGCM-DV-CYC", "graded", "AES-128-GCM decrypt and verify"),
+    RowSpec("AESCCM-E-CYC", "graded", "AES-128-CCM encrypt"),
+    RowSpec("AESCCM-D-CYC", "graded", "AES-128-CCM decrypt"),
 )
-LEGACY_COUNT = 14
-# Reports from before MLKEM512-D was appended carry the first 17 entries.
-PQ768_COUNT = 17
-# Reports from before MLDSA44-KG was appended carry the first 18 entries.
-PQ512_COUNT = 18
-
-# CPU-cycle rows, appended after the base rows (and after MLDSA44-KG). LEAKCTL-CYC is a deliberately leaky positive control: it
-# must FAIL the differential test, or the harness lacks the sensitivity to
-# make the other rows' passes meaningful.
-CYCLE_PRIMITIVES = (
-    "BYTES16-CYC",
-    "LEAKCTL-CYC",
-    "GCMTAG-CYC",
-    "CCMTAG-CYC",
-    "AESGCM-E-CYC",
-    "AESGCM-DV-CYC",
-    "AESCCM-E-CYC",
-    "AESCCM-D-CYC",
-)
-POSITIVE_CONTROLS = frozenset({"LEAKCTL-CYC"})
-# Rows reported but not graded. MLDSA44-KG uses one fixed seed per class, and
-# ML-DSA keygen's rejection sampling (ExpandA/ExpandS) runs a seed-dependent
-# number of SHAKE blocks, which FIPS 204 permits: the rejected bytes are
-# discarded. The classes therefore differ by design.
-INFORMATIONAL = frozenset({"MLDSA44-KG"})
+ROW_SPECS = {spec.name: spec for spec in ROWS}
+ALL_PRIMITIVES = tuple(spec.name for spec in ROWS)
+PRIMITIVES = tuple(name for name in ALL_PRIMITIVES if not name.endswith("-CYC"))
+CYCLE_PRIMITIVES = tuple(name for name in ALL_PRIMITIVES if name.endswith("-CYC"))
+POSITIVE_CONTROLS = frozenset(spec.name for spec in ROWS if spec.role == "control")
+INFORMATIONAL = frozenset(spec.name for spec in ROWS if spec.role == "informational")
 UNGRADED = POSITIVE_CONTROLS | INFORMATIONAL
-ALL_PRIMITIVES = PRIMITIVES + CYCLE_PRIMITIVES
-_BASE = PRIMITIVES[:PQ512_COUNT]
-# Every row layout a capture may have, in run order.
-LAYOUTS = (
-    PRIMITIVES[:LEGACY_COUNT],
-    PRIMITIVES[:PQ768_COUNT],
-    _BASE,
-    PRIMITIVES,
-    _BASE + CYCLE_PRIMITIVES,
-    PRIMITIVES + CYCLE_PRIMITIVES,
-)
-CLASSES = {"best", "worst", "random", "edge"}
+CLASSES = ("best", "worst", "random", "edge")
 CONFIGURATION = {"c": 6, "c_rig": 4, "sigma_scale": 14826}
+FAIL_THRESHOLD = 75.0   # c=6 over% at which a graded row fails
+WARN_THRESHOLD = 50.0   # c=6 over% above which a graded row warns
+CAPTURE_FORMAT = re.compile(r"^cagscalclabs-ctstats-v[0-9]+$")
+
+
+def spec_for(name: str) -> RowSpec:
+    """The row's spec; a name this table does not know is graded by default."""
+    return ROW_SPECS.get(name) or RowSpec(name, "graded", "not in this summarizer's row table")
+
+
+def unit_for(name: str) -> str:
+    return "CPU cycles" if name.endswith("-CYC") else "clock() ticks"
+
+
+def run_order(names: Any) -> list[str]:
+    """Known rows in XTIMING's run order, then unknown rows in first-seen order."""
+    unique = list(dict.fromkeys(names))
+    known = [name for name in ALL_PRIMITIVES if name in unique]
+    return known + [name for name in unique if name not in ROW_SPECS]
 
 
 def require_int(value: Any, label: str, minimum: int = 0) -> int:
@@ -93,10 +106,18 @@ def require_number(value: Any, label: str, minimum: float = 0.0) -> float:
 
 
 def validate_classes(value: Any, label: str) -> dict[str, dict[str, Any]]:
-    if not isinstance(value, dict) or set(value) != CLASSES:
-        raise ValueError(f"{label} must contain exactly {sorted(CLASSES)}")
+    """The input classes a row measured. A missing class is allowed (and left
+    out); an unknown class name or a malformed class rejects the row."""
+    if not isinstance(value, dict) or not value:
+        raise ValueError(f"{label} must be a non-empty object")
+    unknown = set(value) - set(CLASSES)
+    if unknown:
+        raise ValueError(f"{label} has unknown classes {sorted(unknown)}")
     normalized: dict[str, dict[str, Any]] = {}
-    for name, row in value.items():
+    for name in CLASSES:
+        if name not in value:
+            continue
+        row = value[name]
         if not isinstance(row, dict):
             raise ValueError(f"{label}.{name} must be an object")
         trend = row.get("trend")
@@ -135,14 +156,37 @@ def validate_threshold(value: Any, label: str, expected_c: int) -> dict[str, Any
     }
 
 
+def parse_row(row: Any, label: str) -> dict[str, Any]:
+    """Validate one capture row on its own; raises ValueError if it is unusable."""
+    if not isinstance(row, dict):
+        raise ValueError(f"{label}: row must be an object")
+    name = row.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"{label}: row has no name")
+    name = name.strip()
+    label = f"{label}:{name}"
+    return {
+        "name": name,
+        "reps": require_int(row.get("reps"), f"{label}.reps", 1),
+        "samples": require_int(row.get("samples"), f"{label}.samples", 1),
+        "robust": validate_threshold(row.get("robust"), f"{label}.robust", 6),
+        "rigorous": validate_threshold(row.get("rigorous"), f"{label}.rigorous", 4),
+        "classes": validate_classes(row.get("classes"), f"{label}.classes"),
+        "rigorous_classes": validate_classes(
+            row.get("rigorous_classes"), f"{label}.rigorous_classes"
+        ),
+    }
+
+
 def validate_profile(path: Path, stored: Any) -> dict[str, Any]:
+    """Parse one capture. File-level problems (format, model, configuration,
+    no usable rows, a stored summary that contradicts the rows) raise
+    ValueError. A single bad or duplicated row is skipped and listed in
+    "skipped_rows"; every other row is kept."""
     if not isinstance(stored, dict):
         raise ValueError(f"{path}: root must be an object")
-    if stored.get("capture_format") not in (
-        "cagscalclabs-ctstats-v1",
-        "cagscalclabs-ctstats-v3",
-        "cagscalclabs-ctstats-v4",
-    ):
+    capture_format = stored.get("capture_format")
+    if not isinstance(capture_format, str) or not CAPTURE_FORMAT.match(capture_format):
         raise ValueError(f"{path}: unsupported capture_format")
     model = stored.get("model")
     if not isinstance(model, str) or not model.strip():
@@ -150,39 +194,28 @@ def validate_profile(path: Path, stored: Any) -> dict[str, Any]:
     if stored.get("configuration") != CONFIGURATION:
         raise ValueError(f"{path}: unsupported timing configuration")
     rows = stored.get("primitives")
-    names = tuple(row.get("name") if isinstance(row, dict) else None
-                  for row in rows) if isinstance(rows, list) else ()
-    layout = next((candidate for candidate in LAYOUTS if candidate == names), None)
-    if layout is None:
-        lengths = ", ".join(str(len(candidate)) for candidate in LAYOUTS)
-        raise ValueError(f"{path}: primitive order or name is invalid "
-                         f"(expected one of the known layouts: {lengths} rows)")
+    if not isinstance(rows, list):
+        raise ValueError(f"{path}: primitives must be a list")
 
     primitives: list[dict[str, Any]] = []
-    for expected_name, row in zip(layout, rows):
-        label = f"{path}:{expected_name}"
-        if not isinstance(row, dict) or row.get("name") != expected_name:
-            raise ValueError(f"{label}: primitive order or name is invalid")
-        samples = require_int(row.get("samples"), f"{label}.samples", 1)
-        primitives.append(
-            {
-                "name": expected_name,
-                "reps": require_int(row.get("reps"), f"{label}.reps", 1),
-                "samples": samples,
-                "robust": validate_threshold(row.get("robust"), f"{label}.robust", 6),
-                "rigorous": validate_threshold(
-                    row.get("rigorous"), f"{label}.rigorous", 4
-                ),
-                "classes": validate_classes(row.get("classes"), f"{label}.classes"),
-                "rigorous_classes": validate_classes(
-                    row.get("rigorous_classes"), f"{label}.rigorous_classes"
-                ),
-            }
-        )
+    skipped: list[str] = []
+    for index, row in enumerate(rows):
+        try:
+            parsed = parse_row(row, f"{path.name}[{index}]")
+        except ValueError as error:
+            skipped.append(str(error))
+            continue
+        if any(item["name"] == parsed["name"] for item in primitives):
+            skipped.append(f"{path.name}[{index}]:{parsed['name']}: duplicate row")
+            continue
+        primitives.append(parsed)
+    if not primitives:
+        raise ValueError(f"{path}: no usable primitive rows"
+                         + (f" ({'; '.join(skipped)})" if skipped else ""))
 
     standard_passes = sum(row["robust"]["differential_pass"] for row in primitives)
     rigorous_passes = sum(row["rigorous"]["differential_pass"] for row in primitives)
-    expected_summary = {
+    summary = {
         "primitives": len(primitives),
         "samples_per_class": primitives[0]["samples"],
         "standard_passes": standard_passes,
@@ -190,37 +223,63 @@ def validate_profile(path: Path, stored: Any) -> dict[str, Any]:
         "rigorous_passes": rigorous_passes,
         "rigorous_failures": len(primitives) - rigorous_passes,
     }
-    if any(row["samples"] != expected_summary["samples_per_class"] for row in primitives):
-        raise ValueError(f"{path}: samples_per_class differs between primitives")
-    if stored.get("summary") != expected_summary:
-        raise ValueError(f"{path}: stored summary does not match primitive results")
+    # The stored summary is the collector's own count; when every row parsed
+    # it must agree with the rows, or the file is internally inconsistent.
+    stored_summary = stored.get("summary")
+    if not skipped and isinstance(stored_summary, dict):
+        compared = {key: value for key, value in summary.items()
+                    if key != "samples_per_class"
+                    or len({row["samples"] for row in primitives}) == 1}
+        if any(stored_summary.get(key) != value for key, value in compared.items()):
+            raise ValueError(f"{path}: stored summary does not match primitive results")
 
     return {
         "source_file": path.name,
+        "capture_id": str(stored.get("capture_id") or path.stem.removesuffix("_ctstats")),
         "model": model.strip(),
-        "summary": expected_summary,
+        "summary": summary,
         "primitives": primitives,
+        "skipped_rows": skipped,
     }
 
 
-def load_profiles(stats_dir: Path) -> list[dict[str, Any]]:
-    profiles = []
+def load_profiles(stats_dir: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """Every readable capture, and one message per rejected file or row."""
+    profiles: list[dict[str, Any]] = []
+    problems: list[str] = []
     for path in sorted(stats_dir.glob("*_ctstats.json")):
         try:
             stored = json.loads(path.read_text(encoding="utf-8"))
+            profile = validate_profile(path, stored)
         except (OSError, json.JSONDecodeError) as error:
-            raise ValueError(f"{path}: cannot read JSON: {error}") from error
-        profiles.append(validate_profile(path, stored))
-    if not profiles:
-        raise ValueError(f"no *_ctstats.json profiles found in {stats_dir}")
-    return profiles
+            problems.append(f"{path.name}: cannot read JSON: {error}")
+            continue
+        except ValueError as error:
+            problems.append(str(error))
+            continue
+        profiles.append(profile)
+        problems.extend(f"skipped row {message}" for message in profile["skipped_rows"])
+    return profiles, problems
+
+
+def rows_named(name: str, profiles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [row for profile in profiles for row in profile["primitives"]
+            if row["name"] == name]
+
+
+def max_over(row: dict[str, Any], key: str = "classes") -> float:
+    return max((item["over_percent"] for item in row[key].values()), default=0.0)
+
+
+def flagged(row: dict[str, Any]) -> bool:
+    return not row["robust"]["differential_pass"] or max_over(row) >= FAIL_THRESHOLD
 
 
 def summarize_scope(name: str, profiles: list[dict[str, Any]]) -> dict[str, Any]:
     # Positive controls fail by design and informational rows are not graded;
     # both are reported per primitive, not counted against the pass rate.
     rows = [row for profile in profiles for row in profile["primitives"]
-            if row["name"] not in UNGRADED]
+            if spec_for(row["name"]).role == "graded"]
     evaluations = len(rows)
     standard_passes = sum(row["robust"]["differential_pass"] for row in rows)
     rigorous_passes = sum(row["rigorous"]["differential_pass"] for row in rows)
@@ -230,52 +289,73 @@ def summarize_scope(name: str, profiles: list[dict[str, Any]]) -> dict[str, Any]
         "primitive_evaluations": evaluations,
         "standard_passes": standard_passes,
         "standard_failures": evaluations - standard_passes,
-        "standard_pass_rate": standard_passes / evaluations,
+        "standard_pass_rate": standard_passes / evaluations if evaluations else None,
         "rigorous_passes": rigorous_passes,
         "rigorous_failures": evaluations - rigorous_passes,
-        "rigorous_pass_rate": rigorous_passes / evaluations,
+        "rigorous_pass_rate": rigorous_passes / evaluations if evaluations else None,
     }
 
 
 def summarize_primitive(name: str, profiles: list[dict[str, Any]]) -> dict[str, Any]:
-    rows = [row for profile in profiles for row in profile["primitives"]
-            if row["name"] == name]
+    """One summary row for one primitive, over the profiles that measured it."""
+    spec = spec_for(name)
+    rows = rows_named(name, profiles)
     standard_passes = sum(row["robust"]["differential_pass"] for row in rows)
     rigorous_passes = sum(row["rigorous"]["differential_pass"] for row in rows)
-    return {
+    summary = {
         "primitive": name,
-        "positive_control": name in POSITIVE_CONTROLS,
-        "informational": name in INFORMATIONAL,
+        "description": spec.description,
+        "unit": unit_for(name),
+        "role": spec.role,
+        "known": name in ROW_SPECS,
+        "positive_control": spec.role == "control",
+        "informational": spec.role == "informational",
         "profiles": len(rows),
         "standard_passes": standard_passes,
         "standard_failures": len(rows) - standard_passes,
         "rigorous_passes": rigorous_passes,
         "rigorous_failures": len(rows) - rigorous_passes,
-        "worst_standard_over_percent": max(
-            item["over_percent"] for row in rows for item in row["classes"].values()
-        ),
+        "worst_standard_over_percent": max((max_over(row) for row in rows), default=0.0),
         "worst_rigorous_over_percent": max(
-            item["over_percent"]
-            for row in rows
-            for item in row["rigorous_classes"].values()
-        ),
+            (max_over(row, "rigorous_classes") for row in rows), default=0.0),
+        # Flagged in a profile: the profiler's own differential test failed
+        # there, or a class reached the c=6 fail threshold.
+        "detected_in": sum(flagged(row) for row in rows),
+        "missing_classes": sorted({cls for row in rows for cls in CLASSES
+                                   if cls not in row["classes"]}),
     }
+    summary["result"] = grade(summary)
+    return summary
+
+
+def grade(primitive: dict[str, Any]) -> str:
+    """pass / warn / fail / control-detected / control-missed / informational."""
+    if primitive["role"] == "control":
+        detected = primitive["detected_in"] == primitive["profiles"] and primitive["profiles"]
+        return "control-detected" if detected else "control-missed"
+    if primitive["role"] == "informational":
+        return "informational"
+    if primitive["detected_in"]:
+        return "fail"
+    if primitive["worst_standard_over_percent"] > WARN_THRESHOLD or primitive["rigorous_failures"]:
+        return "warn"
+    return "pass"
 
 
 def measured(profiles: list[dict[str, Any]]) -> list[str]:
     """Primitives present in at least one of the profiles, in run order."""
-    present = {row["name"] for profile in profiles for row in profile["primitives"]}
-    return [name for name in ALL_PRIMITIVES if name in present]
+    return run_order(row["name"] for profile in profiles for row in profile["primitives"])
 
 
-def build_report(profiles: list[dict[str, Any]]) -> dict[str, Any]:
+def build_report(profiles: list[dict[str, Any]], problems: list[str] | None = None) -> dict[str, Any]:
     grouped: dict[str, list[dict[str, Any]]] = {}
     for profile in profiles:
         grouped.setdefault(profile["model"], []).append(profile)
     return {
-        "capture_format": "cagscalclabs-ctstats-summary-v1",
+        "capture_format": "cagscalclabs-ctstats-summary-v2",
         "configuration": CONFIGURATION,
         "source_files": [profile["source_file"] for profile in profiles],
+        "problems": list(problems or []),
         "scopes": [summarize_scope("All models", profiles)]
         + [
             summarize_scope(model, grouped[model])
@@ -305,20 +385,18 @@ def ratio(passes: int, failures: int) -> str:
     return f"{passes}/{passes + failures}"
 
 
+RESULT_LABELS = {
+    "pass": "✅ Pass",
+    "warn": "⚠️ Warn",
+    "fail": "❌ Fail",
+    "control-detected": "✅ Control detected",
+    "control-missed": "❌ Control not detected",
+    "informational": "ℹ️ Informational (not graded)",
+}
+
+
 def timing_result(primitive: dict[str, Any]) -> str:
-    if primitive.get("positive_control"):
-        # Must be flagged in every profile that measured it.
-        if primitive["standard_passes"] == 0:
-            return "✅ Control detected"
-        return "❌ Control not detected"
-    if primitive.get("informational"):
-        return "ℹ️ Informational (not graded)"
-    if primitive["standard_failures"]:
-        return "❌ Fail"
-    if (primitive["worst_standard_over_percent"] > 50.0
-            or primitive["rigorous_failures"]):
-        return "⚠️ Warn"
-    return "✅ Pass"
+    return RESULT_LABELS[primitive.get("result") or grade(primitive)]
 
 
 def write_markdown(path: Path, report: dict[str, Any]) -> None:
@@ -384,17 +462,27 @@ def write_markdown(path: Path, report: dict[str, Any]) -> None:
                 f"### {markdown_escape(model['model'])} "
                 f"({model['profiles']} {profile_label})",
                 "",
-                "| Primitive | Max c=6 deviation | Max c=4 deviation | Result |",
-                "|---|---:|---:|:---:|",
+                "| Primitive | Unit | Profiles | Max c=6 deviation | Max c=4 deviation | Result |",
+                "|---|---|---:|---:|---:|:---:|",
             ]
         )
         for primitive in model["primitives"]:
+            note = "" if primitive["known"] else " (unrecognised row)"
+            if primitive["missing_classes"]:
+                note += f" (missing: {', '.join(primitive['missing_classes'])})"
             lines.append(
-                f"| {primitive['primitive']} "
+                f"| {markdown_escape(primitive['primitive'])}{note} "
+                f"| {primitive['unit']} "
+                f"| {primitive['profiles']} "
                 f"| {primitive['worst_standard_over_percent']:.2f}% "
                 f"| {primitive['worst_rigorous_over_percent']:.2f}% "
                 f"| {timing_result(primitive)} |"
             )
+
+    if report["problems"]:
+        lines.extend(["", "## Rejected input", "",
+                      "These files or rows could not be parsed and are left out of every table above:", ""])
+        lines.extend(f"- {markdown_escape(problem)}" for problem in report["problems"])
 
     lines.extend(
         [
@@ -406,21 +494,29 @@ def write_markdown(path: Path, report: dict[str, Any]) -> None:
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+CSV_FIELDS = [
+    "primitive",
+    "description",
+    "unit",
+    "role",
+    "known",
+    "positive_control",
+    "informational",
+    "profiles",
+    "standard_passes",
+    "standard_failures",
+    "rigorous_passes",
+    "rigorous_failures",
+    "worst_standard_over_percent",
+    "worst_rigorous_over_percent",
+    "detected_in",
+    "result",
+]
+
+
 def write_csv(path: Path, report: dict[str, Any]) -> None:
-    fields = [
-        "primitive",
-        "positive_control",
-        "informational",
-        "profiles",
-        "standard_passes",
-        "standard_failures",
-        "rigorous_passes",
-        "rigorous_failures",
-        "worst_standard_over_percent",
-        "worst_rigorous_over_percent",
-    ]
     with path.open("w", encoding="utf-8", newline="") as output:
-        writer = csv.DictWriter(output, fieldnames=fields)
+        writer = csv.DictWriter(output, fieldnames=CSV_FIELDS, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(report["primitives"])
 
@@ -431,8 +527,13 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
 
-    profiles = load_profiles(args.stats_dir)
-    report = build_report(profiles)
+    profiles, problems = load_profiles(args.stats_dir)
+    for problem in problems:
+        print(f"warning: {problem}")
+    if not profiles:
+        print(f"error: no usable *_ctstats.json profiles in {args.stats_dir}")
+        return 1
+    report = build_report(profiles, problems)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "timing-statistics.json").write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf-8"
@@ -443,7 +544,8 @@ def main() -> int:
         f"wrote timing report for {len(profiles)} profiles and "
         f"{sum(len(p['primitives']) for p in profiles)} primitive evaluations to {args.output_dir}"
     )
-    return 0
+    # Rejected input is reported in the summary and fails the step.
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

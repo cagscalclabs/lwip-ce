@@ -92,15 +92,30 @@ First CEbox run (median cycles; best / worst / random / edge):
 | `GCMTAG-CYC` | 270852 | 270864 | 270839 | 270820 | pass (accept ±534) |
 | `CCMTAG-CYC` | 171634 | 171714 | 171554 | 171651 | pass (accept ±552) |
 
-`make CYC_ONLY=1` builds only the `-CYC` rows, for a quick local check. Its
-captures do not match a known row layout, so do not commit them to
-`statistics/timing/`.
+`make CYC_ONLY=1` builds only the `-CYC` rows, for a quick local check.
 
-The post-quantum rows are appended after `P384-SG`, `MLKEM512-D` after
-`SHA3-256`, and `MLDSA44-KG` after that, so reports captured before they
-existed (14, 17 or 18 primitives) are a prefix of the 19-row base layout.
-`tools/summarize_timing_stats.py` accepts both and summarizes each primitive
-over the profiles that measured it.
+### Host-side reports
+
+`tools/summarize_timing_stats.py` (the Statistics workflow's report),
+`tests/host/tls_timing/check_timing_stats.py` (its gate) and the whitepaper's
+timing appendix (`docs/whitepaper/scripts/generate_docs_data.py`) all parse
+captures with the summarizer's per-row parser. Every row is validated, graded
+and reported on its own, so a capture may hold any subset of rows in any
+order: older 14-, 17-, 18- and 19-row captures, full 27-row captures and
+`CYC_ONLY` captures can sit side by side, and each primitive is summarized
+over the captures that measured it. The row table (`ROWS` in the summarizer)
+gives each row its role:
+
+- graded: fails when the profiler's differential test failed or a class
+  reached 75% over at c=6; warns above 50% or on a failed c=4 check;
+- control (`LEAKCTL-CYC`): must be flagged in every capture that has it;
+- informational (`MLDSA44-KG`): reported, never graded.
+
+A row the table does not know yet is still reported and graded like any
+other row; add it to `ROWS` to give it a description or another role. A
+malformed or duplicated row is skipped and listed under "Rejected input",
+and the rest of its capture is still used; the gate and the report then exit
+non-zero.
 
 Run:
 ```sh
