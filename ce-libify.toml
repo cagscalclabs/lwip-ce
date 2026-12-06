@@ -72,6 +72,10 @@ CXXFLAGS = "-Wall -Wextra -Oz -I src/include"
 # CFLAGS += "-Xclang -fmerge-functions -mllvm -inline-threshold=0 -mllvm -z80-machine-outliner-min-sequence-bytes=11 -mllvm -z80-internal-regargs-on-merged-ir"
 ASFLAGS = "-I src/tls/core/primitives -I src/tls/core/share"
 BSSHEAP_HIGH = "0xD06AC6"
+# convbin records the fast-RAM code images as app init data, which TI-OS
+# copies over its stack when the app is opened. The wrapper clears that
+# header field after convbin runs (see tools/build/scripts/convbin_app.py).
+"override CONVBIN" = "python3 tools/build/scripts/convbin_app.py $(BIN)/convbin"
 
 [[step]]
 run = ["env", "LWIP_EXPORTS=obj/libify/functable.s", "LWIP_RELEASE_DIR=build", "python3", "tools/build/scripts/generate_lwip_headers.py"]
