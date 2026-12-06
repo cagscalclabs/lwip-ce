@@ -1,0 +1,2012 @@
+{
+    "capture_format": "cagscalclabs-ctstats-v5",
+    "model": "TI-84 Plus CE / AA",
+    "profiler": "lwIP-CE tests/profiling/tls_timing",
+    "configuration": {
+        "c": 6,
+        "c_rig": 4,
+        "sigma_scale": 14826
+    },
+    "summary": {
+        "primitives": 27,
+        "samples_per_class": 32,
+        "standard_passes": 25,
+        "standard_failures": 2,
+        "rigorous_passes": 25,
+        "rigorous_failures": 2
+    },
+    "sections": [
+        "P256",
+        "P384",
+        "PQ",
+        "CYC"
+    ],
+    "skipped": [],
+    "unrecognized_primitives": [],
+    "primitives": [
+        {
+            "name": "BYTES",
+            "reps": 8,
+            "samples": 32,
+            "robust": {
+                "median": 20,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 20,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 20,
+                    "median": 20,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 20,
+                    "median": 20,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 20,
+                    "median": 20,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 20,
+                    "median": 20,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 20,
+                    "median": 20,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 20,
+                    "median": 20,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 20,
+                    "median": 20,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 20,
+                    "median": 20,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "AESGCM-E",
+            "reps": 4,
+            "samples": 32,
+            "robust": {
+                "median": 1516,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 1516,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 1516,
+                    "median": 1516,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1516,
+                    "median": 1516,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1516,
+                    "median": 1516,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1516,
+                    "median": 1516,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 1516,
+                    "median": 1516,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1516,
+                    "median": 1516,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1516,
+                    "median": 1516,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1516,
+                    "median": 1516,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "AESGCM-DV",
+            "reps": 4,
+            "samples": 32,
+            "robust": {
+                "median": 1502,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 1502,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 1502,
+                    "median": 1502,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1502,
+                    "median": 1502,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1502,
+                    "median": 1503,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1501,
+                    "median": 1502,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 1502,
+                    "median": 1502,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1502,
+                    "median": 1502,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1502,
+                    "median": 1503,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1501,
+                    "median": 1502,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "AESCBC-E",
+            "reps": 4,
+            "samples": 32,
+            "robust": {
+                "median": 408,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 408,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 408,
+                    "median": 408,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 408,
+                    "median": 408,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 408,
+                    "median": 409,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 408,
+                    "median": 408,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 408,
+                    "median": 408,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 408,
+                    "median": 408,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 408,
+                    "median": 409,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 408,
+                    "median": 408,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "AESCBC-D",
+            "reps": 4,
+            "samples": 32,
+            "robust": {
+                "median": 390,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 390,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 389,
+                    "median": 390,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 390,
+                    "median": 390,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 390,
+                    "median": 390,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 390,
+                    "median": 390,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 389,
+                    "median": 390,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 390,
+                    "median": 390,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 390,
+                    "median": 390,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 390,
+                    "median": 390,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "AESCCM-E",
+            "reps": 4,
+            "samples": 32,
+            "robust": {
+                "median": 1247,
+                "mad": 0,
+                "sigma": 0,
+                "c": 6,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 1247,
+                "mad": 0,
+                "sigma": 0,
+                "c": 4,
+                "accept": 4,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 1246,
+                    "median": 1247,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1246,
+                    "median": 1247,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1246,
+                    "median": 1247,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1246,
+                    "median": 1246,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 1246,
+                    "median": 1247,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1246,
+                    "median": 1247,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1246,
+                    "median": 1247,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1246,
+                    "median": 1246,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "AESCCM-D",
+            "reps": 4,
+            "samples": 32,
+            "robust": {
+                "median": 1578,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 1578,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 1578,
+                    "median": 1578,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1578,
+                    "median": 1578,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1578,
+                    "median": 1578,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1578,
+                    "median": 1578,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 1578,
+                    "median": 1578,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1578,
+                    "median": 1578,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1578,
+                    "median": 1578,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1578,
+                    "median": 1578,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "X25519",
+            "reps": 2,
+            "samples": 32,
+            "robust": {
+                "median": 269949,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 269949,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 269948,
+                    "median": 269949,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 269948,
+                    "median": 269949,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 269948,
+                    "median": 269948,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 269948,
+                    "median": 269948,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 269948,
+                    "median": 269949,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 269948,
+                    "median": 269949,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 269948,
+                    "median": 269948,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 269948,
+                    "median": 269948,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "P256-KG",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 45494,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 45494,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 45493,
+                    "median": 45494,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 45493,
+                    "median": 45494,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 45493,
+                    "median": 45494,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 45493,
+                    "median": 45493,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 45493,
+                    "median": 45494,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 45493,
+                    "median": 45494,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 45493,
+                    "median": 45494,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 45493,
+                    "median": 45493,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "P256-DH",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 100479,
+                "mad": 12,
+                "sigma": 17.7912,
+                "c": 6,
+                "accept": 107,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 100479,
+                "mad": 12,
+                "sigma": 17.7912,
+                "c": 4,
+                "accept": 71,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 100475,
+                    "median": 100479,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 100473,
+                    "median": 100470,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 100480,
+                    "median": 100481,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 100469,
+                    "median": 100464,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 100475,
+                    "median": 100479,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 100473,
+                    "median": 100470,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 100480,
+                    "median": 100481,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 100469,
+                    "median": 100464,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "P256-SG",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 67114,
+                "mad": 2,
+                "sigma": 2.9652,
+                "c": 6,
+                "accept": 18,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 67114,
+                "mad": 2,
+                "sigma": 2.9652,
+                "c": 4,
+                "accept": 12,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 67113,
+                    "median": 67114,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 67114,
+                    "median": 67114,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 67113,
+                    "median": 67113,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 67113,
+                    "median": 67114,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 67113,
+                    "median": 67114,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 67114,
+                    "median": 67114,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 67113,
+                    "median": 67113,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 67113,
+                    "median": 67114,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "P384-KG",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 130746,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 130746,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 130746,
+                    "median": 130746,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 130746,
+                    "median": 130746,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 130746,
+                    "median": 130746,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 130746,
+                    "median": 130746,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 130746,
+                    "median": 130746,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 130746,
+                    "median": 130746,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 130746,
+                    "median": 130746,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 130746,
+                    "median": 130746,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "P384-DH",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 287980,
+                "mad": 2,
+                "sigma": 2.9652,
+                "c": 6,
+                "accept": 18,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 287980,
+                "mad": 2,
+                "sigma": 2.9652,
+                "c": 4,
+                "accept": 12,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 287980,
+                    "median": 287980,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 287979,
+                    "median": 287980,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 287980,
+                    "median": 287980,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 287980,
+                    "median": 287980,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 287980,
+                    "median": 287980,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 287979,
+                    "median": 287980,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 287980,
+                    "median": 287980,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 287980,
+                    "median": 287980,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "P384-SG",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 219116,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 219116,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 219115,
+                    "median": 219116,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 219115,
+                    "median": 219115,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 219115,
+                    "median": 219115,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 219115,
+                    "median": 219115,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 219115,
+                    "median": 219116,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 219115,
+                    "median": 219115,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 219115,
+                    "median": 219115,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 219115,
+                    "median": 219115,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "MLKEM768-D",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 50466,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 50466,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 50466,
+                    "median": 50466,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 50466,
+                    "median": 50467,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 50467,
+                    "median": 50467,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 50467,
+                    "median": 50467,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 50466,
+                    "median": 50466,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 50466,
+                    "median": 50467,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 50467,
+                    "median": 50467,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 50467,
+                    "median": 50467,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "HYB-FIN",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 185455,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 185455,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 185455,
+                    "median": 185455,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 185455,
+                    "median": 185455,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 185454,
+                    "median": 185455,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 185455,
+                    "median": 185455,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 185455,
+                    "median": 185455,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 185455,
+                    "median": 185455,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 185454,
+                    "median": 185455,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 185455,
+                    "median": 185455,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "SHA3-256",
+            "reps": 8,
+            "samples": 32,
+            "robust": {
+                "median": 10597,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 10597,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 10596,
+                    "median": 10597,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 10597,
+                    "median": 10597,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 10596,
+                    "median": 10596,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 10597,
+                    "median": 10597,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 10596,
+                    "median": 10597,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 10597,
+                    "median": 10597,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 10596,
+                    "median": 10596,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 10597,
+                    "median": 10597,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "MLKEM512-D",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 32299,
+                "mad": 0,
+                "sigma": 0,
+                "c": 6,
+                "accept": 6,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 32299,
+                "mad": 0,
+                "sigma": 0,
+                "c": 4,
+                "accept": 4,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 32299,
+                    "median": 32299,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 32299,
+                    "median": 32299,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 32299,
+                    "median": 32299,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 32299,
+                    "median": 32299,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 32299,
+                    "median": 32299,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 32299,
+                    "median": 32299,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 32299,
+                    "median": 32299,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 32299,
+                    "median": 32299,
+                    "trend": "=",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "MLDSA44-KG",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 59863,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 6,
+                "accept": 9,
+                "differential_pass": false
+            },
+            "rigorous": {
+                "median": 59863,
+                "mad": 1,
+                "sigma": 1.4826,
+                "c": 4,
+                "accept": 6,
+                "differential_pass": false
+            },
+            "classes": {
+                "best": {
+                    "mean": 59862,
+                    "median": 59863,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 59862,
+                    "median": 59863,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 61180,
+                    "median": 61180,
+                    "trend": "+",
+                    "over_percent": 100
+                },
+                "edge": {
+                    "mean": 59423,
+                    "median": 59423,
+                    "trend": "-",
+                    "over_percent": 100
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 59862,
+                    "median": 59863,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 59862,
+                    "median": 59863,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 61180,
+                    "median": 61180,
+                    "trend": "+",
+                    "over_percent": 100
+                },
+                "edge": {
+                    "mean": 59423,
+                    "median": 59423,
+                    "trend": "-",
+                    "over_percent": 100
+                }
+            }
+        },
+        {
+            "name": "BYTES16-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 1412,
+                "mad": 17,
+                "sigma": 25.2042,
+                "c": 6,
+                "accept": 151,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 1412,
+                "mad": 17,
+                "sigma": 25.2042,
+                "c": 4,
+                "accept": 101,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 1410,
+                    "median": 1412,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1407,
+                    "median": 1410,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1408,
+                    "median": 1406,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1412,
+                    "median": 1418,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 1410,
+                    "median": 1412,
+                    "trend": "=",
+                    "over_percent": 3.12
+                },
+                "worst": {
+                    "mean": 1407,
+                    "median": 1410,
+                    "trend": "-",
+                    "over_percent": 3.12
+                },
+                "random": {
+                    "mean": 1408,
+                    "median": 1406,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1412,
+                    "median": 1418,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "LEAKCTL-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 968,
+                "mad": 19,
+                "sigma": 28.1694,
+                "c": 6,
+                "accept": 169,
+                "differential_pass": false
+            },
+            "rigorous": {
+                "median": 968,
+                "mad": 19,
+                "sigma": 28.1694,
+                "c": 4,
+                "accept": 113,
+                "differential_pass": false
+            },
+            "classes": {
+                "best": {
+                    "mean": 966,
+                    "median": 968,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 4496,
+                    "median": 4508,
+                    "trend": "+",
+                    "over_percent": 100
+                },
+                "random": {
+                    "mean": 2772,
+                    "median": 2506,
+                    "trend": "+",
+                    "over_percent": 93.75
+                },
+                "edge": {
+                    "mean": 962,
+                    "median": 967,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 966,
+                    "median": 968,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 4496,
+                    "median": 4508,
+                    "trend": "+",
+                    "over_percent": 100
+                },
+                "random": {
+                    "mean": 2772,
+                    "median": 2506,
+                    "trend": "+",
+                    "over_percent": 93.75
+                },
+                "edge": {
+                    "mean": 962,
+                    "median": 967,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "GCMTAG-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 1796383,
+                "mad": 1540,
+                "sigma": 2283.204,
+                "c": 6,
+                "accept": 13699,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 1796383,
+                "mad": 1540,
+                "sigma": 2283.204,
+                "c": 4,
+                "accept": 9133,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 1858214,
+                    "median": 1796383,
+                    "trend": "=",
+                    "over_percent": 15.62
+                },
+                "worst": {
+                    "mean": 1853171,
+                    "median": 1796021,
+                    "trend": "-",
+                    "over_percent": 21.87
+                },
+                "random": {
+                    "mean": 1769071,
+                    "median": 1796083,
+                    "trend": "-",
+                    "over_percent": 18.75
+                },
+                "edge": {
+                    "mean": 1957272,
+                    "median": 1796293,
+                    "trend": "-",
+                    "over_percent": 15.62
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 1858214,
+                    "median": 1796383,
+                    "trend": "=",
+                    "over_percent": 15.62
+                },
+                "worst": {
+                    "mean": 1853171,
+                    "median": 1796021,
+                    "trend": "-",
+                    "over_percent": 21.87
+                },
+                "random": {
+                    "mean": 1769071,
+                    "median": 1796083,
+                    "trend": "-",
+                    "over_percent": 18.75
+                },
+                "edge": {
+                    "mean": 1957272,
+                    "median": 1796293,
+                    "trend": "-",
+                    "over_percent": 15.62
+                }
+            }
+        },
+        {
+            "name": "CCMTAG-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 1700911,
+                "mad": 1479,
+                "sigma": 2192.7654,
+                "c": 6,
+                "accept": 13157,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 1700911,
+                "mad": 1479,
+                "sigma": 2192.7654,
+                "c": 4,
+                "accept": 8771,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 1687418,
+                    "median": 1700911,
+                    "trend": "=",
+                    "over_percent": 12.5
+                },
+                "worst": {
+                    "mean": 1878585,
+                    "median": 1701117,
+                    "trend": "+",
+                    "over_percent": 12.5
+                },
+                "random": {
+                    "mean": 1684024,
+                    "median": 1701163,
+                    "trend": "+",
+                    "over_percent": 15.62
+                },
+                "edge": {
+                    "mean": 1782238,
+                    "median": 1701060,
+                    "trend": "+",
+                    "over_percent": 15.62
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 1687418,
+                    "median": 1700911,
+                    "trend": "=",
+                    "over_percent": 12.5
+                },
+                "worst": {
+                    "mean": 1878585,
+                    "median": 1701117,
+                    "trend": "+",
+                    "over_percent": 12.5
+                },
+                "random": {
+                    "mean": 1684024,
+                    "median": 1701163,
+                    "trend": "+",
+                    "over_percent": 15.62
+                },
+                "edge": {
+                    "mean": 1782238,
+                    "median": 1701060,
+                    "trend": "+",
+                    "over_percent": 15.62
+                }
+            }
+        },
+        {
+            "name": "AESGCM-E-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 567761,
+                "mad": 233,
+                "sigma": 345.4458,
+                "c": 6,
+                "accept": 2073,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 567761,
+                "mad": 233,
+                "sigma": 345.4458,
+                "c": 4,
+                "accept": 1382,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 567640,
+                    "median": 567761,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 567573,
+                    "median": 567738,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 567617,
+                    "median": 567802,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 567600,
+                    "median": 567781,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 567640,
+                    "median": 567761,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 567573,
+                    "median": 567738,
+                    "trend": "-",
+                    "over_percent": 3.12
+                },
+                "random": {
+                    "mean": 567617,
+                    "median": 567802,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 567600,
+                    "median": 567781,
+                    "trend": "+",
+                    "over_percent": 3.12
+                }
+            }
+        },
+        {
+            "name": "AESGCM-DV-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 556695,
+                "mad": 195,
+                "sigma": 289.107,
+                "c": 6,
+                "accept": 1735,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 556695,
+                "mad": 195,
+                "sigma": 289.107,
+                "c": 4,
+                "accept": 1156,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 556654,
+                    "median": 556695,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 556706,
+                    "median": 556700,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 556676,
+                    "median": 556784,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 556632,
+                    "median": 556643,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 556654,
+                    "median": 556695,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 556706,
+                    "median": 556700,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 556676,
+                    "median": 556784,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 556632,
+                    "median": 556643,
+                    "trend": "-",
+                    "over_percent": 3.12
+                }
+            }
+        },
+        {
+            "name": "AESCCM-E-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 472187,
+                "mad": 420,
+                "sigma": 622.692,
+                "c": 6,
+                "accept": 3736,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 472187,
+                "mad": 420,
+                "sigma": 622.692,
+                "c": 4,
+                "accept": 2491,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 472212,
+                    "median": 472187,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 472294,
+                    "median": 472180,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 472047,
+                    "median": 472138,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 472259,
+                    "median": 472162,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 472212,
+                    "median": 472187,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 472294,
+                    "median": 472180,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 472047,
+                    "median": 472138,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 472259,
+                    "median": 472162,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            }
+        },
+        {
+            "name": "AESCCM-D-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 583927,
+                "mad": 144,
+                "sigma": 213.4944,
+                "c": 6,
+                "accept": 1281,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 583927,
+                "mad": 144,
+                "sigma": 213.4944,
+                "c": 4,
+                "accept": 854,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 583898,
+                    "median": 583927,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 584013,
+                    "median": 584023,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 584131,
+                    "median": 584031,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 583805,
+                    "median": 583846,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 583898,
+                    "median": 583927,
+                    "trend": "=",
+                    "over_percent": 6.25
+                },
+                "worst": {
+                    "mean": 584013,
+                    "median": 584023,
+                    "trend": "+",
+                    "over_percent": 3.12
+                },
+                "random": {
+                    "mean": 584131,
+                    "median": 584031,
+                    "trend": "+",
+                    "over_percent": 15.62
+                },
+                "edge": {
+                    "mean": 583805,
+                    "median": 583846,
+                    "trend": "-",
+                    "over_percent": 9.37
+                }
+            }
+        }
+    ],
+    "capture_id": "ef7b6208d136",
+    "captured_at": "2026-12-06T19:20:57+00:00",
+    "collector": {
+        "name": "CagsCalcLabs browser capture",
+        "version": "2",
+        "webtilp_commit": "4617f02dde021bb63a766a86fbbc696114b67070",
+        "lwip_commit": "d355e5921e6a57d9e2f05e0748d617253d12ff0c",
+        "ctstats_commit": "34f2c20d12a650f17567d7f4afe24f2da50253ed",
+        "runtime_version": "4.0.0",
+        "library_version_byte": 6,
+        "xtiming_asset_sha256": "969f4f4dc55db4bd3727d4829c46a72a1b095fe8283aecab9ab73e637ada6e65",
+        "capture_bundle": "capture-builds"
+    }
+}
