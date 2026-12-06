@@ -12,18 +12,15 @@ BSSHEAP_LOW = 0xD06AC6
 DESCRIPTION = "tls_timing test"
 COMPRESSED = NO
 
-# TLS_TIMING_AUTORUN: skip the per-primitive "Press any key" waits and the
-# final "Done." prompt. Required for unattended CI runs (CEmu autotester has
-# no way to send a keypress) -- without it, the test hangs forever on
-# os_GetKey() after the first primitive (BYTES) and CI sees only that one
-# result. Omit this define for interactive/manual runs on real hardware.
-CFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN -DTLS_HYBRID_GROUP_API
+# XTIMING is run by hand on the calculator: rows run back to back with no
+# key waits, and only the final summary screen waits for a key.
+CFLAGS = -Wall -Wextra -Oz -DTLS_HYBRID_GROUP_API
 # CYC_ONLY=1 builds only the CPU-cycle rows (quick local check; not for
 # captures published to the statistics branch).
 ifeq ($(CYC_ONLY),1)
 CFLAGS += -DTLS_TIMING_CYC_ONLY
 endif
-CXXFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN -DTLS_HYBRID_GROUP_API
+CXXFLAGS = -Wall -Wextra -Oz -DTLS_HYBRID_GROUP_API
 
 SOURCES = src/main.c
 

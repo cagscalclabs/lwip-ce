@@ -280,28 +280,37 @@ int lw_delete_installed_app(void)
     return err;
 }
 
-// Runs GarbageCollect from the home screen and waits for it to finish.
-// The token key only pastes the command, so press Enter to run it and 2 to
-// answer Yes at the "Garbage Collect?" prompt. The calculator does not answer
-// the link while collecting, so poll until it is ready again.
+// One readiness check, with no waiting of its own: 0 when the calculator
+// answers, else the link error. The page retries it as its own step between
+// every action.
+EMSCRIPTEN_KEEPALIVE
+int lw_ready(void)
+{
+    if (!calc) return -1;
+    return ticalcs_calc_isready(calc);
+}
+
+// Starts GarbageCollect from the home screen. The token key only pastes the
+// command, so press Enter to run it and 2 to answer Yes at the "Garbage
+// Collect?" prompt. Returns once the 2 is sent, without waiting: the
+// calculator drops off the link while it collects, and the page's next
+// readiness step (lw_ready, reopening the link between tries) waits it out.
+// Returns 0 when collection was started, the link error if it failed before
+// the 2 was sent (nothing started; safe to repeat), or minus the link error if
+// sending the 2 failed (collection may have started; do not press the keys
+// again, wait for the calculator instead).
 EMSCRIPTEN_KEEPALIVE
 int lw_garbage_collect(void)
 {
     static const uint16_t keys[] = { KEY83P_Clear, KEY83P_GarbageC, KEY83P_Enter };
+    if (!calc) return -1;
     int err = wait_ready();
     for (size_t i = 0; !err && i < sizeof(keys) / sizeof(keys[0]); i++)
         err = ticalcs_calc_send_key(calc, keys[i]);
     if (err) return err;
     emscripten_sleep(1000);          // let the prompt appear
     err = ticalcs_calc_send_key(calc, KEY83P_2);
-    if (err) return err;
-    emscripten_sleep(1500);          // collection has started
-    for (int waited = 0; waited < 120000; waited += 500) {
-        err = ticalcs_calc_isready(calc);
-        if (!err || !retryable(err)) return err;
-        emscripten_sleep(500);
-    }
-    return err;
+    return err ? -err : 0;
 }
 
 // Sends one variable file from the module's filesystem. archive: 1 stores it

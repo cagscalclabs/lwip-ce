@@ -194,36 +194,29 @@ jobs:
           : > "$summary_md"
           echo "### Timing Statistics Gate (statistics branch: ctstats/*.json)" >> "$summary_md"
           echo "" >> "$summary_md"
-          echo "Pass threshold: c=6 over% < 75% for every primitive across all published profiles." >> "$summary_md"
-          echo "Warning: c=6 over% > 50%, or any profile's c=4 rigorous differential_pass is false." >> "$summary_md"
+          echo "Fails: a reproducible timing distinction (the same class pair Holm-rejected in the same direction in two or more captures), or the LEAKCTL-CYC control not detected." >> "$summary_md"
+          echo "Warns: a distinction in one capture only (investigation required). Rows captured before the comparisons existed keep the c=6 / c=4 gate." >> "$summary_md"
           echo "" >> "$summary_md"
-
           cat >> "$summary_md" <<'EOF'
           #### What this means
 
-          This is a median-absolute-deviation (MAD) based statistical
-          constant-time profiler. For each primitive it collects 32 timing
-          samples from each of four input classes: `best`, `worst`, `random`,
-          and `edge`. The `best` class is the calibration baseline. From its
-          32 samples the profiler computes:
+          XTIMING times each primitive in CPU cycles, with 32 samples from
+          each of four input classes: `best` (the baseline), `worst`,
+          `random` and `edge`. Each class is compared with `best` by two
+          permutation tests on the same random relabelings of the pooled
+          samples: a difference-of-means test (`p`) and a
+          Kolmogorov-Smirnov test of the whole distribution (`KS p`). They
+          assume no particular distribution and handle tied cycle counts
+          exactly. p-values are Besag-Clifford sequential Monte Carlo
+          estimates (stop at 20 hits, at most 19,999 permutations).
 
-          `median = median(samples)`
-
-          `MAD = median(abs(sample - median))`
-
-          `acceptable CPU jitter margin = max(c, 1.4826 * MAD * c)`
-
-          The standard check uses `c=6`; the more sensitive rigorous check
-          uses `c=4`. A class becomes a candidate timing deviation when its
-          median differs from the baseline median by more than the applicable
-          jitter margin.
-
-          To distinguish a likely input-dependent branch from an isolated
-          jitter spike, the profiler reports a branch-style deviation only
-          when at least 75% of that class's samples—24 of 32—cross the same
-          side of the baseline margin. In other words, the deviation must be
-          both large enough and directionally consistent across three quarters
-          of the measurements.
+          Holm-Bonferroni corrects for testing many rows and classes in one
+          capture. A rejection in one capture is "investigation required";
+          the same class pair rejected in the same direction in two or more
+          captures is a "reproducible timing distinction". The median
+          difference and the MAD of each class are reported as the effect
+          size and spread. The legacy MAD check (c=6 / c=4) is still
+          recorded for comparison with older captures.
 
           EOF
 

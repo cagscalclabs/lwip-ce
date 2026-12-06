@@ -29,13 +29,9 @@
  * wall-clock budget. TIMING_SAMPLES is kept high enough for MAD/sigma to
  * stay meaningful. */
 #define TIMING_SAMPLES 32u
-#define TIMING_REPS_FAST 8u
-#define TIMING_REPS_MEDIUM 4u
-#define TIMING_REPS_SLOW 2u
-/* Low-rep count for asymmetric (P-256) operations that take hundreds of
- * milliseconds per call; 1 rep keeps the suite inside CI wall-clock budget
- * (half of X25519's TIMING_REPS_SLOW=2). */
-#define TIMING_REPS_LOWREP 1u
+/* One call per sample: every row counts CPU cycles, so repetitions are no
+ * longer needed to rise above clock()'s ~1465-cycle tick. */
+#define TIMING_REPS 1u
 
 #define STABILITY_MAX_PCT_X100 100u
 #define MAD_SIGMA_SCALE_X10000 14826u
@@ -45,6 +41,25 @@
 #define DIFF_CONSISTENCY_DEN 4u
 #define TIMING_LOG_APPVAR "TLSTMLOG"
 #define TIMING_CALIB_CLASS TIMING_CLASS_BEST
+
+/* Side-channel comparison of each class against the `best` baseline: a
+ * two-sided permutation test on the difference of means and a
+ * permutation-calibrated two-sample Kolmogorov-Smirnov test (exact for the
+ * tied integer timings), sharing the same random label permutations. (A
+ * difference-of-medians permutation test is not used: with deterministic,
+ * heavily tied cycle counts a random relabelling usually splits the two
+ * medians across the clusters too, so it misses gross differences; the
+ * median difference is still reported as the effect size.) Each p-value is
+ * a Besag-Clifford sequential estimate: a statistic stops once
+ * CMP_PERM_HITS permutations reach the observed value (p = hits / perms), or
+ * after CMP_PERM_MAX permutations (p = (hits + 1) / (perms + 1), resolution
+ * 1/20000). Null rows stop after a few dozen permutations; only flagged rows
+ * run the full count. */
+#define CMP_PERM_MAX 19999u
+#define CMP_PERM_HITS 20u
+#define CMP_ALPHA_X1E6 50000u      /* 0.05, Holm family-wise */
+#define CMP_POOL (2u * TIMING_SAMPLES)
+#define CMP_MAX_ROWS 40u
 
 enum timing_input_class
 {
@@ -82,6 +97,13 @@ struct primitive_result
     bool differential_pass_rigorous;
 
     bool fail;
+
+    /* Per class against the baseline (index TIMING_CALIB_CLASS unused). */
+    uint32_t class_mads[TIMING_CLASS_COUNT];
+    uint8_t ks_dn[TIMING_CLASS_COUNT];              /* KS D x samples */
+    uint16_t mean_ge[TIMING_CLASS_COUNT], mean_n[TIMING_CLASS_COUNT];
+    uint16_t ks_ge[TIMING_CLASS_COUNT], ks_n[TIMING_CLASS_COUNT];
+    uint32_t p_x1e6[TIMING_CLASS_COUNT], ks_p_x1e6[TIMING_CLASS_COUNT];
 };
 
 static void show_progress(const char *name, uint16_t step, uint16_t total)
@@ -269,6 +291,227 @@ static const char *class_name(uint16_t class_id)
     }
 }
 
+/* Label-permutation workspace for one baseline-vs-class comparison: the two
+ * classes' samples pooled and sorted once; a permutation only shuffles which
+ * pooled positions count as the baseline, so each statistic is one pass. */
+static uint32_t cmp_pool[CMP_POOL];
+static uint8_t cmp_label[CMP_POOL];   /* 1 = baseline sample */
+static uint8_t cmp_break[CMP_POOL];   /* 1 = last of a run of equal values */
+static uint32_t cmp_prng_state;
+
+static unsigned int cmp_rand16(void)
+{
+    static uint8_t spare;
+    static uint16_t half;
+    uint32_t x;
+    if (spare)
+    {
+        spare = 0;
+        return half;
+    }
+    x = cmp_prng_state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    cmp_prng_state = x;
+    half = (uint16_t)(x >> 16);
+    spare = 1;
+    return (uint16_t)x;
+}
+
+/* |2 x baseline sum - pooled sum| (the mean difference times the class
+ * size, as the classes are equal-sized) and KS D x samples, for the current
+ * labels. cmp_pool holds offset (and if needed scaled) values here, so the
+ * sums fit in 32 bits; cmp_break was taken from the raw values. */
+static uint32_t cmp_total;
+
+static void cmp_scan(uint32_t *mean_stat, uint8_t *ks_stat)
+{
+    uint8_t ca = 0, cb = 0, d, max_d = 0, k;
+    uint32_t a = 0, twice;
+    for (k = 0; k < CMP_POOL; k++)
+    {
+        if (cmp_label[k])
+        {
+            ca++;
+            a += cmp_pool[k];
+        }
+        else
+            cb++;
+        if (cmp_break[k])
+        {
+            d = (ca > cb) ? (uint8_t)(ca - cb) : (uint8_t)(cb - ca);
+            if (d > max_d)
+                max_d = d;
+        }
+    }
+    twice = a << 1;
+    *mean_stat = (twice > cmp_total) ? twice - cmp_total : cmp_total - twice;
+    *ks_stat = max_d;
+}
+
+static uint32_t cmp_p_x1e6(uint16_t ge, uint16_t n)
+{
+    uint32_t num = ge, den = n;
+    if (ge < CMP_PERM_HITS)
+    {
+        num++;
+        den++;
+    }
+    return (uint32_t)(((uint64_t)num * 1000000u + den / 2u) / den);
+}
+
+static void compare_classes(const uint32_t *base, const uint32_t *other, uint16_t class_id,
+                            struct primitive_result *out)
+{
+    uint32_t obs_mean, mean, base_value;
+    uint8_t obs_ks, ks, shift = 0;
+    uint16_t i, j, perm;
+    uint16_t mean_ge = 0, ks_ge = 0, mean_n = 0, ks_n = 0;
+
+    for (i = 0; i < TIMING_SAMPLES; i++)
+    {
+        cmp_pool[i] = base[i];
+        cmp_label[i] = 1;
+        cmp_pool[TIMING_SAMPLES + i] = other[i];
+        cmp_label[TIMING_SAMPLES + i] = 0;
+    }
+    for (i = 1; i < CMP_POOL; i++)        /* insertion sort, labels follow */
+    {
+        uint32_t v = cmp_pool[i];
+        uint8_t l = cmp_label[i];
+        j = i;
+        while (j > 0 && cmp_pool[j - 1] > v)
+        {
+            cmp_pool[j] = cmp_pool[j - 1];
+            cmp_label[j] = cmp_label[j - 1];
+            j--;
+        }
+        cmp_pool[j] = v;
+        cmp_label[j] = l;
+    }
+    for (i = 0; i < CMP_POOL; i++)
+        cmp_break[i] = (i + 1u == CMP_POOL) || cmp_pool[i + 1u] != cmp_pool[i];
+    /* Offset by the pool minimum, and scale down only if the range is so
+     * wide (genuinely different classes) that 64 values could reach 2^31. */
+    base_value = cmp_pool[0];
+    while (((cmp_pool[CMP_POOL - 1u] - base_value) >> shift) >= (1ul << 25))
+        shift++;
+    cmp_total = 0;
+    for (i = 0; i < CMP_POOL; i++)
+    {
+        cmp_pool[i] = (cmp_pool[i] - base_value) >> shift;
+        cmp_total += cmp_pool[i];
+    }
+
+    cmp_scan(&obs_mean, &obs_ks);
+    cmp_prng_state = 0x9E3779B9u ^ ((uint32_t)class_id << 24);
+    for (perm = 1; perm <= CMP_PERM_MAX && (mean_n == 0 || ks_n == 0); perm++)
+    {
+        for (i = CMP_POOL - 1u; i > 0; i--)   /* Fisher-Yates, in place */
+        {
+            unsigned int r = (cmp_rand16() * (unsigned int)(i + 1u)) >> 16;
+            uint8_t t = cmp_label[i];
+            cmp_label[i] = cmp_label[r];
+            cmp_label[r] = t;
+        }
+        cmp_scan(&mean, &ks);
+        if (mean_n == 0 && mean >= obs_mean && ++mean_ge == CMP_PERM_HITS)
+            mean_n = perm;
+        if (ks_n == 0 && ks >= obs_ks && ++ks_ge == CMP_PERM_HITS)
+            ks_n = perm;
+    }
+    out->ks_dn[class_id] = obs_ks;
+    out->mean_ge[class_id] = mean_ge;
+    out->mean_n[class_id] = mean_n ? mean_n : CMP_PERM_MAX;
+    out->ks_ge[class_id] = ks_ge;
+    out->ks_n[class_id] = ks_n ? ks_n : CMP_PERM_MAX;
+    out->p_x1e6[class_id] = cmp_p_x1e6(mean_ge, out->mean_n[class_id]);
+    out->ks_p_x1e6[class_id] = cmp_p_x1e6(ks_ge, out->ks_n[class_id]);
+}
+
+/* Rows kept for the end-of-run Holm summary. */
+enum cmp_role { CMP_GRADED, CMP_CONTROL, CMP_INFORMATIONAL };
+static struct
+{
+    const char *name;
+    uint8_t role;
+    uint32_t p[2u * (TIMING_CLASS_COUNT - 1u)];
+} cmp_rows[CMP_MAX_ROWS];
+static uint8_t cmp_row_count;
+
+static void cmp_record(const char *name, const struct primitive_result *result)
+{
+    uint8_t c, k = 0;
+    if (cmp_row_count >= CMP_MAX_ROWS)
+        return;
+    cmp_rows[cmp_row_count].name = name;
+    cmp_rows[cmp_row_count].role = !strcmp(name, "LEAKCTL-CYC") ? CMP_CONTROL :
+                                   !strcmp(name, "MLDSA44-KG") ? CMP_INFORMATIONAL : CMP_GRADED;
+    for (c = 0; c < TIMING_CLASS_COUNT; c++)
+    {
+        if (c == TIMING_CALIB_CLASS)
+            continue;
+        cmp_rows[cmp_row_count].p[k++] = result->p_x1e6[c];
+        cmp_rows[cmp_row_count].p[k++] = result->ks_p_x1e6[c];
+    }
+    cmp_row_count++;
+}
+
+/* Holm step-down over every test of the rows with `role`: marks a row
+ * flagged[] when any of its tests is rejected at CMP_ALPHA_X1E6. */
+static uint8_t cmp_holm(uint8_t role, bool *flagged)
+{
+    static uint16_t order[CMP_MAX_ROWS * 2u * (TIMING_CLASS_COUNT - 1u)];
+    const uint8_t per_row = 2u * (TIMING_CLASS_COUNT - 1u);
+    uint16_t m = 0, i, j;
+    uint8_t rows = 0;
+    for (i = 0; i < cmp_row_count; i++)
+    {
+        flagged[i] = false;
+        if (cmp_rows[i].role != role)
+            continue;
+        for (j = 0; j < per_row; j++)
+            order[m++] = (uint16_t)(i * per_row + j);
+    }
+    for (i = 1; i < m; i++)           /* ascending p */
+    {
+        uint16_t key = order[i];
+        uint32_t pk = cmp_rows[key / per_row].p[key % per_row];
+        j = i;
+        while (j > 0 && cmp_rows[order[j - 1] / per_row].p[order[j - 1] % per_row] > pk)
+        {
+            order[j] = order[j - 1];
+            j--;
+        }
+        order[j] = key;
+    }
+    for (i = 0; i < m; i++)           /* reject while p(i) * (m - i) < alpha */
+    {
+        uint16_t key = order[i];
+        if ((uint64_t)cmp_rows[key / per_row].p[key % per_row] * (m - i) >= CMP_ALPHA_X1E6)
+            break;
+        if (!flagged[key / per_row])
+        {
+            flagged[key / per_row] = true;
+            rows++;
+        }
+    }
+    return rows;
+}
+
+/* p in exactly 5 characters: "1.000", ".0421", "<1e-4". */
+static void print_p(uint32_t p_x1e6)
+{
+    uint32_t q = (p_x1e6 + 50u) / 100u;   /* p x 10^4, rounded */
+    if (p_x1e6 < 100u)
+        printf("<1e-4");
+    else if (q >= 10000u)
+        printf("1.000");
+    else
+        printf(".%04lu", (unsigned long)q);
+}
+
 static bool timing_log_begin(void)
 {
     (void)ti_Delete(TIMING_LOG_APPVAR);
@@ -413,17 +656,17 @@ static void fill_pattern(uint8_t *buf, size_t len, uint8_t input_class)
     }
 }
 
-/* Two meters. The default is clock() (32768 Hz, ~1465 CPU cycles per tick at
- * 48 MHz), which the original rows and their captured profiles use. The
- * "-CYC" rows count CPU cycles on general-purpose timer 3, which nothing else
+/* Every row counts CPU cycles on general-purpose timer 3, which nothing else
  * here uses (timer 1 is clock()/sys_now, timer 2 belongs to usbdrvce once
  * the network is up), with no interrupt. Every timed case calls meter_now()
- * exactly twice: in cycle mode the first call zeroes and starts the timer and
- * returns 0, the second stops it and returns the count, so the counter is
- * only ever read while stopped (timers.h: no timer_Get on a running
- * CPU-clocked timer). run_primitive() disables interrupts around each
- * cycle-metered call, so OS interrupts add no noise and an emulator run is
- * cycle-exact. */
+ * exactly twice: the first call zeroes and starts the timer and returns 0,
+ * the second stops it and returns the count, so the counter is only ever
+ * read while stopped (timers.h: no timer_Get on a running CPU-clocked
+ * timer). call_metered() disables interrupts around each call, so OS
+ * interrupts add no noise and an emulator run is cycle-exact. The 32-bit
+ * counter wraps after about 89 s at 48 MHz; the slowest call (P-384) takes
+ * a few seconds. meter_now() falls back to clock() only while
+ * g_meter_cycles is false, i.e. before the counter has been checked. */
 #define CYCLE_TIMER 3
 static bool g_meter_cycles;
 static bool g_cycle_timer_running;
@@ -903,7 +1146,7 @@ static uint32_t time_x25519_case(uint8_t input_class)
     uint8_t secret[32];
     const uint8_t *priv;
     bool ok;
-    clock_t start;
+    uint32_t start;
 
     fill_pattern(private_random, sizeof(private_random), TIMING_CLASS_RANDOM);
     fill_pattern(private_edge, sizeof(private_edge), TIMING_CLASS_EDGE);
@@ -927,16 +1170,16 @@ static uint32_t time_x25519_case(uint8_t input_class)
         break;
     }
 
-    start = clock();
+    start = meter_now();
     ok = tls_x25519_secret(secret, priv, peer_public, NULL, NULL);
     if (!ok)
     {
         timing_sink ^= 0xAB;
-        return (uint32_t)(clock() - start);
+        return (uint32_t)(meter_now() - start);
     }
 
     timing_sink ^= secret[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 /* ---------------------------------------------------------------------------
@@ -1105,7 +1348,7 @@ static uint8_t p384_random_hash[48];
 static uint32_t time_p384_keygen(uint8_t input_class)
 {
     const uint8_t *priv;
-    clock_t start;
+    uint32_t start;
     bool ok;
 
     switch (input_class)
@@ -1121,16 +1364,16 @@ static uint32_t time_p384_keygen(uint8_t input_class)
     default:                  priv = p384_scalar_best;   break;
     }
 
-    start = clock();
+    start = meter_now();
     ok = tls_p384_publickey(p384_pub_scratch, priv);
     timing_sink ^= (uint8_t)ok ^ p384_pub_scratch[1];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_p384_secret(uint8_t input_class)
 {
     const uint8_t *priv;
-    clock_t start;
+    uint32_t start;
     bool ok;
 
     switch (input_class)
@@ -1146,16 +1389,16 @@ static uint32_t time_p384_secret(uint8_t input_class)
     default:                  priv = p384_scalar_best;   break;
     }
 
-    start = clock();
+    start = meter_now();
     ok = tls_p384_secret(p384_ss_scratch, priv, p384_peer_pub);
     timing_sink ^= (uint8_t)ok ^ p384_ss_scratch[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_p384_sign(uint8_t input_class)
 {
     const uint8_t *hash;
-    clock_t start;
+    uint32_t start;
     bool ok;
 
     switch (input_class)
@@ -1170,16 +1413,16 @@ static uint32_t time_p384_sign(uint8_t input_class)
     default:                  hash = p384_hash_best;   break;
     }
 
-    start = clock();
+    start = meter_now();
     ok = tls_p384_sign(p384_sig_scratch, hash, p384_sign_priv);
     timing_sink ^= (uint8_t)ok ^ p384_sig_scratch[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_p256_keygen(uint8_t input_class)
 {
     const uint8_t *priv;
-    clock_t start;
+    uint32_t start;
     bool ok;
 
     switch (input_class)
@@ -1196,16 +1439,16 @@ static uint32_t time_p256_keygen(uint8_t input_class)
     default:                  priv = p256_scalar_best;   break;
     }
 
-    start = clock();
+    start = meter_now();
     ok = tls_p256_publickey(p256_pub_scratch, priv);
     timing_sink ^= (uint8_t)ok ^ p256_pub_scratch[1];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_p256_secret(uint8_t input_class)
 {
     const uint8_t *priv;
-    clock_t start;
+    uint32_t start;
     bool ok;
 
     switch (input_class)
@@ -1221,16 +1464,16 @@ static uint32_t time_p256_secret(uint8_t input_class)
     default:                  priv = p256_scalar_best;   break;
     }
 
-    start = clock();
+    start = meter_now();
     ok = tls_p256_secret(p256_ss_scratch, priv, p256_peer_pub);
     timing_sink ^= (uint8_t)ok ^ p256_ss_scratch[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_p256_sign(uint8_t input_class)
 {
     const uint8_t *hash;
-    clock_t start;
+    uint32_t start;
     bool ok;
 
     switch (input_class)
@@ -1245,10 +1488,10 @@ static uint32_t time_p256_sign(uint8_t input_class)
     default:                  hash = p256_hash_best;   break;
     }
 
-    start = clock();
+    start = meter_now();
     ok = tls_p256_sign(p256_sig_scratch, hash, p256_sign_priv);
     timing_sink ^= (uint8_t)ok ^ p256_sig_scratch[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 /* --- Post-quantum: ML-KEM-768 and ML-KEM-512 decapsulation (the latter is
@@ -1329,40 +1572,40 @@ static void pq_ciphertext(uint8_t input_class)
 
 static uint32_t time_mlkem512_decaps(uint8_t input_class)
 {
-    clock_t start;
+    uint32_t start;
     bool ok;
 
     memcpy(pq_test, pq512_ct, sizeof(pq512_ct));
     pq_classify(TLS_MLKEM512_CT_LEN, input_class);
-    start = clock();
+    start = meter_now();
     ok = tls_mlkem512_decaps(pq_secret, pq_test, pq512_dk);
     timing_sink ^= (uint8_t)ok ^ pq_secret[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_mlkem768_decaps(uint8_t input_class)
 {
-    clock_t start;
+    uint32_t start;
     bool ok;
 
     pq_ciphertext(input_class);
-    start = clock();
+    start = meter_now();
     ok = tls_mlkem768_decaps(pq_secret, pq_test, pq_state);
     timing_sink ^= (uint8_t)ok ^ pq_secret[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t time_hybrid_finish(uint8_t input_class)
 {
-    clock_t start;
+    uint32_t start;
     uint8_t alert;
 
     pq_ciphertext(input_class);
-    start = clock();
+    start = meter_now();
     alert = tls_x25519mlkem768_client_finish(pq_secret, pq_test, sizeof(pq_test),
                                              pq_state, pq_cpriv);
     timing_sink ^= alert ^ pq_secret[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 /* --- Post-quantum: ML-DSA-44 key generation (FIPS 204) ---
@@ -1387,7 +1630,7 @@ static uint32_t time_mldsa44_keygen(uint8_t input_class)
 {
     uint8_t seed[TLS_MLDSA44_SEED_LEN];
     uint8_t i;
-    clock_t start;
+    uint32_t start;
     bool ok;
 
     switch (input_class)
@@ -1408,27 +1651,27 @@ static uint32_t time_mldsa44_keygen(uint8_t input_class)
         break;
     }
 
-    start = clock();
+    start = meter_now();
     ok = tls_mldsa44_keygen_internal(dsa_keys, dsa_keys + TLS_MLDSA44_PK_LEN, seed);
     timing_sink ^= (uint8_t)ok ^ dsa_keys[0];
     if (!ok)
         dsa_ok = false;
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 /* SHA3-256 over two rate blocks (272 bytes) of class-patterned data. */
 static uint32_t time_sha3_256_case(uint8_t input_class)
 {
     struct tls_sha3_context ctx;
-    clock_t start;
+    uint32_t start;
 
     fill_pattern(pq_test, 272, input_class);
-    start = clock();
+    start = meter_now();
     tls_sha3_256_init(&ctx);
     tls_sha3_256_update(&ctx, pq_test, 272);
     tls_sha3_256_digest(&ctx, pq_secret);
     timing_sink ^= pq_secret[0];
-    return (uint32_t)(clock() - start);
+    return (uint32_t)(meter_now() - start);
 }
 
 static uint32_t call_metered(uint32_t (*fn)(uint8_t), uint8_t class_id)
@@ -1442,6 +1685,12 @@ static uint32_t call_metered(uint32_t (*fn)(uint8_t), uint8_t class_id)
     cycle_timer_reset();
     __asm__ volatile("ei");
     return t;
+}
+
+static void show_analysis(const char *name)
+{
+    os_ClrHome();
+    printf("%s\nAnalysing...", name);
 }
 
 static void run_primitive(const char *name, uint32_t (*fn)(uint8_t), uint16_t reps,
@@ -1632,17 +1881,77 @@ static void run_primitive(const char *name, uint32_t (*fn)(uint8_t), uint16_t re
                     (unsigned long)(out->class_over_thresh_pct_x100_rigorous[class_id] / 100u),
                     (unsigned long)(out->class_over_thresh_pct_x100_rigorous[class_id] % 100u));
     }
+
+    /* Side-channel comparison against the baseline. One self-describing
+     * key=value line per pair, so a new row or class needs no schema change:
+     *   cmp,<row>,<class A>,<class B>,mean_a=,mean_b=,median_a=,median_b=,
+     *   mad_a=,mad_b=,ks_dn=,mean_ge=,mean_n=,ks_ge=,ks_n=,p=,ks_p=
+     * p is the difference-of-means permutation test, ks_p the KS test;
+     * ks_dn is the KS statistic D times the per-class sample count (the
+     * row's samples=); mean_ge/ks_ge permutations reached the observed
+     * statistic out of mean_n/ks_n run (the start line gives perm_max and
+     * perm_h). */
+    show_analysis(name);
+    for (class_id = 0; class_id < TIMING_CLASS_COUNT; class_id++)
+    {
+        uint32_t median_unused, sigma_unused;
+        compute_robust_stats(samples[class_id], TIMING_SAMPLES, &median_unused,
+                             &out->class_mads[class_id], &sigma_unused);
+    }
+    for (class_id = 0; class_id < TIMING_CLASS_COUNT; class_id++)
+    {
+        if (class_id == TIMING_CALIB_CLASS)
+            continue;
+        compare_classes(samples[TIMING_CALIB_CLASS], samples[class_id], class_id, out);
+        timing_logf("cmp,%s,%s,%s,mean_a=%lu,mean_b=%lu,median_a=%lu,median_b=%lu,mad_a=%lu,"
+                    "mad_b=%lu,ks_dn=%u,mean_ge=%u,mean_n=%u,ks_ge=%u,ks_n=%u,p=%lu.%06lu,"
+                    "ks_p=%lu.%06lu\n",
+                    name, class_name(TIMING_CALIB_CLASS), class_name(class_id),
+                    (unsigned long)out->class_means[TIMING_CALIB_CLASS],
+                    (unsigned long)out->class_means[class_id],
+                    (unsigned long)out->class_medians[TIMING_CALIB_CLASS],
+                    (unsigned long)out->class_medians[class_id],
+                    (unsigned long)out->class_mads[TIMING_CALIB_CLASS],
+                    (unsigned long)out->class_mads[class_id],
+                    (unsigned int)out->ks_dn[class_id],
+                    (unsigned int)out->mean_ge[class_id], (unsigned int)out->mean_n[class_id],
+                    (unsigned int)out->ks_ge[class_id], (unsigned int)out->ks_n[class_id],
+                    (unsigned long)(out->p_x1e6[class_id] / 1000000u),
+                    (unsigned long)(out->p_x1e6[class_id] % 1000000u),
+                    (unsigned long)(out->ks_p_x1e6[class_id] / 1000000u),
+                    (unsigned long)(out->ks_p_x1e6[class_id] % 1000000u));
+    }
+    cmp_record(name, out);
 }
 
+/* The home screen is 26 columns in the large font (printf ignores
+ * os_FontSelect), so every line here stays within 26 characters. */
 static void show_result(const char *name, const struct primitive_result *result)
 {
+    uint16_t c;
+    os_ClrHome();
+    printf("%s", name);
+    printf("\nbest %lu cyc", (unsigned long)result->class_medians[TIMING_CALIB_CLASS]);
+    printf("\nMAD %lu", (unsigned long)result->class_mads[TIMING_CALIB_CLASS]);
+    printf("\ncls  dmedian    p   KS p");
+    for (c = 0; c < TIMING_CLASS_COUNT; c++)
+    {
+        if (c == TIMING_CALIB_CLASS)
+            continue;
+        printf("\n%.3s%+9ld ", class_name(c),
+               (long)result->class_medians[c] - (long)result->class_medians[TIMING_CALIB_CLASS]);
+        print_p(result->p_x1e6[c]);
+        printf(" ");
+        print_p(result->ks_p_x1e6[c]);
+    }
+    printf("\nHolm verdict at the end");
+#ifdef TLS_TIMING_VERBOSE
+    /* Legacy c=6 / c=4 detail (still logged for historical comparison). */
+    uint16_t class_id;
+    os_GetKey();
     os_ClrHome();
     os_FontSelect(os_LargeFont);
-    printf("%s:%s",
-           name,
-           result->differential_pass ? "PASS" : "FAIL");
-#ifdef TLS_TIMING_VERBOSE
-    uint16_t class_id;
+    printf("%s:%s", name, result->differential_pass ? "PASS" : "FAIL");
     os_FontSelect(os_SmallFont);
     printf("\nc=%u sig=%lu.%04lu max_delta=%lu",
            (unsigned int)MAD_ACCEPT_C,
@@ -1680,38 +1989,14 @@ static void show_result(const char *name, const struct primitive_result *result)
                (unsigned long)(result->class_over_thresh_pct_x100_rigorous[class_id] % 100u));
     }
 #endif
-#ifndef TLS_TIMING_AUTORUN
-    os_FontSelect(os_LargeFont);
-    printf("\nPress any key");
-    os_GetKey();
-#endif
 }
 
 int main(void)
 {
-    /* Static, not stack: 20 results are ~2 KB, and the eZ80 stack is ~4 KB
+    /* Static, not stack: a result is ~200 bytes, and the eZ80 stack is ~4 KB
      * shared with the deepest crypto calls (one more on-stack result crashed
      * the AESGCM-E row with RAM Cleared). */
-    static struct primitive_result r_bytes;
-    static struct primitive_result r_aes_gcm_enc;
-    static struct primitive_result r_aes_gcm_decver;
-    static struct primitive_result r_aes_cbc_enc;
-    static struct primitive_result r_aes_cbc_dec;
-    static struct primitive_result r_aes_ccm_enc;
-    static struct primitive_result r_aes_ccm_dec;
-    static struct primitive_result r_x25519;
-    static struct primitive_result r_p256_kg;
-    static struct primitive_result r_p256_dh;
-    static struct primitive_result r_p256_sg;
-    static struct primitive_result r_p384_kg;
-    static struct primitive_result r_p384_dh;
-    static struct primitive_result r_p384_sg;
-    static struct primitive_result r_mlkem_d;
-    static struct primitive_result r_hyb_fin;
-    static struct primitive_result r_mlkem512_d;
-    static struct primitive_result r_sha3;
-    static struct primitive_result r_mldsa_kg;
-    static struct primitive_result r_cyc;
+    static struct primitive_result r_row;
 
     if (!lwip_start())
     {
@@ -1741,81 +2026,92 @@ int main(void)
 #endif
 
     (void)timing_log_begin();
-    timing_logf("tls_timing,start,c=%u,c_rig=%u,sigma_scale=%u\n",
+    timing_logf("tls_timing,start,c=%u,c_rig=%u,sigma_scale=%u,unit=cycles,perm_max=%u,perm_h=%u\n",
                 (unsigned int)MAD_ACCEPT_C,
                 (unsigned int)MAD_ACCEPT_C_RIGOROUS,
-                (unsigned int)MAD_SIGMA_SCALE_X10000);
+                (unsigned int)MAD_SIGMA_SCALE_X10000,
+                (unsigned int)CMP_PERM_MAX, (unsigned int)CMP_PERM_HITS);
+
+    /* Every row is metered in CPU cycles (named -CYC, so captures from the
+     * clock() era stay separate rows). Check the counter runs first. */
+    {
+        uint32_t c1;
+        g_meter_cycles = true;
+        (void)meter_now();
+        for (volatile uint16_t spin = 0; spin < 1000u; spin++)
+            ;
+        c1 = meter_now();
+        if (c1 == 0)
+        {
+            g_meter_cycles = false;
+            timing_logf("tls_timing,error,cycle_counter\n");
+            timing_logf("tls_timing,end\n");
+            timing_log_end();
+            os_EnableAPD();
+            os_ClrHome();
+            printf("Cycle counter stopped\n");
+            printf("Press any key");
+            os_GetKey();
+            return timing_exit(1);
+        }
+    }
 
 #ifndef TLS_TIMING_CYC_ONLY
-    run_primitive("BYTES", time_bytes_compare_case, TIMING_REPS_FAST, &r_bytes);
-    show_result("BYTES", &r_bytes);
-
-    run_primitive("AESGCM-E", time_aes_gcm_encrypt_case, TIMING_REPS_MEDIUM, &r_aes_gcm_enc);
-    show_result("AESGCM-E", &r_aes_gcm_enc);
-
-    run_primitive("AESGCM-DV", time_aes_gcm_decrypt_verify_case, TIMING_REPS_MEDIUM, &r_aes_gcm_decver);
-    show_result("AESGCM-DV", &r_aes_gcm_decver);
-
-    run_primitive("AESCBC-E", time_aes_cbc_encrypt_case, TIMING_REPS_MEDIUM, &r_aes_cbc_enc);
-    show_result("AESCBC-E", &r_aes_cbc_enc);
-
-    run_primitive("AESCBC-D", time_aes_cbc_decrypt_case, TIMING_REPS_MEDIUM, &r_aes_cbc_dec);
-    show_result("AESCBC-D", &r_aes_cbc_dec);
-
-    run_primitive("AESCCM-E", time_aes_ccm_encrypt_case, TIMING_REPS_MEDIUM, &r_aes_ccm_enc);
-    show_result("AESCCM-E", &r_aes_ccm_enc);
-
-    run_primitive("AESCCM-D", time_aes_ccm_decrypt_case, TIMING_REPS_MEDIUM, &r_aes_ccm_dec);
-    show_result("AESCCM-D", &r_aes_ccm_dec);
-
-    run_primitive("X25519", time_x25519_case, TIMING_REPS_SLOW, &r_x25519);
-    show_result("X25519", &r_x25519);
+    {
+        static const struct
+        {
+            const char *name;
+            uint32_t (*fn)(uint8_t);
+        } sym_rows[] = {
+            {"BYTES-CYC", time_bytes_compare_case},
+            {"AESGCM-E-CYC", time_aes_gcm_encrypt_case},
+            {"AESGCM-DV-CYC", time_aes_gcm_decrypt_verify_case},
+            {"AESCBC-E-CYC", time_aes_cbc_encrypt_case},
+            {"AESCBC-D-CYC", time_aes_cbc_decrypt_case},
+            {"AESCCM-E-CYC", time_aes_ccm_encrypt_case},
+            {"AESCCM-D-CYC", time_aes_ccm_decrypt_case},
+            {"X25519-CYC", time_x25519_case},
+        };
+        for (uint8_t i = 0; i < sizeof(sym_rows) / sizeof(sym_rows[0]); i++)
+        {
+            run_primitive(sym_rows[i].name, sym_rows[i].fn, TIMING_REPS, &r_row);
+            show_result(sym_rows[i].name, &r_row);
+        }
+    }
 
     /* --- P256 --- */
     timing_logf("tls_timing,section,P256\n");
     os_ClrHome();
     os_FontSelect(os_LargeFont);
     printf("--- P256 ---\n");
-#ifndef TLS_TIMING_AUTORUN
-    printf("Press any key");
-    os_GetKey();
-#endif
-    run_primitive("P256-KG", time_p256_keygen, TIMING_REPS_LOWREP, &r_p256_kg);
-    show_result("P256-KG", &r_p256_kg);
+    run_primitive("P256-KG-CYC", time_p256_keygen, TIMING_REPS, &r_row);
+    show_result("P256-KG-CYC", &r_row);
 
-    run_primitive("P256-DH", time_p256_secret, TIMING_REPS_LOWREP, &r_p256_dh);
-    show_result("P256-DH", &r_p256_dh);
+    run_primitive("P256-DH-CYC", time_p256_secret, TIMING_REPS, &r_row);
+    show_result("P256-DH-CYC", &r_row);
 
-    run_primitive("P256-SG", time_p256_sign, TIMING_REPS_LOWREP, &r_p256_sg);
-    show_result("P256-SG", &r_p256_sg);
+    run_primitive("P256-SG-CYC", time_p256_sign, TIMING_REPS, &r_row);
+    show_result("P256-SG-CYC", &r_row);
 
     /* --- P384 --- */
     timing_logf("tls_timing,section,P384\n");
     os_ClrHome();
     os_FontSelect(os_LargeFont);
     printf("--- P384 ---\n");
-#ifndef TLS_TIMING_AUTORUN
-    printf("Press any key");
-    os_GetKey();
-#endif
-    run_primitive("P384-KG", time_p384_keygen, TIMING_REPS_LOWREP, &r_p384_kg);
-    show_result("P384-KG", &r_p384_kg);
+    run_primitive("P384-KG-CYC", time_p384_keygen, TIMING_REPS, &r_row);
+    show_result("P384-KG-CYC", &r_row);
 
-    run_primitive("P384-DH", time_p384_secret, TIMING_REPS_LOWREP, &r_p384_dh);
-    show_result("P384-DH", &r_p384_dh);
+    run_primitive("P384-DH-CYC", time_p384_secret, TIMING_REPS, &r_row);
+    show_result("P384-DH-CYC", &r_row);
 
-    run_primitive("P384-SG", time_p384_sign, TIMING_REPS_LOWREP, &r_p384_sg);
-    show_result("P384-SG", &r_p384_sg);
+    run_primitive("P384-SG-CYC", time_p384_sign, TIMING_REPS, &r_row);
+    show_result("P384-SG-CYC", &r_row);
 
-    /* --- Post-quantum (appended so legacy captures stay a prefix) --- */
+    /* --- Post-quantum --- */
     timing_logf("tls_timing,section,PQ\n");
     os_ClrHome();
     os_FontSelect(os_LargeFont);
     printf("--- PQ ---\n");
-#ifndef TLS_TIMING_AUTORUN
-    printf("Press any key");
-    os_GetKey();
-#endif
     if (!pq_ready)
     {
         timing_logf("tls_timing,error,pq_setup\n");
@@ -1823,36 +2119,29 @@ int main(void)
     }
     else
     {
-        run_primitive("MLKEM768-D", time_mlkem768_decaps, TIMING_REPS_LOWREP, &r_mlkem_d);
-        show_result("MLKEM768-D", &r_mlkem_d);
+        run_primitive("MLKEM768-D-CYC", time_mlkem768_decaps, TIMING_REPS, &r_row);
+        show_result("MLKEM768-D-CYC", &r_row);
 
-        run_primitive("HYB-FIN", time_hybrid_finish, TIMING_REPS_LOWREP, &r_hyb_fin);
-        show_result("HYB-FIN", &r_hyb_fin);
+        run_primitive("HYB-FIN-CYC", time_hybrid_finish, TIMING_REPS, &r_row);
+        show_result("HYB-FIN-CYC", &r_row);
     }
 
-    run_primitive("SHA3-256", time_sha3_256_case, TIMING_REPS_FAST, &r_sha3);
-    show_result("SHA3-256", &r_sha3);
+    run_primitive("SHA3-256-CYC", time_sha3_256_case, TIMING_REPS, &r_row);
+    show_result("SHA3-256-CYC", &r_row);
 
-    /* ML-KEM-512 (and so the standalone MLKEM512 group) is appended after
-     * SHA3-256 so 17-primitive captures stay a prefix of this report. */
     if (pq_ready)
     {
-        run_primitive("MLKEM512-D", time_mlkem512_decaps, TIMING_REPS_LOWREP, &r_mlkem512_d);
-        show_result("MLKEM512-D", &r_mlkem512_d);
-    }
-    else
-    {
-        timing_logf("tls_timing,error,pq_setup\n");
+        run_primitive("MLKEM512-D-CYC", time_mlkem512_decaps, TIMING_REPS, &r_row);
+        show_result("MLKEM512-D-CYC", &r_row);
     }
 
-    /* ML-DSA-44 key generation (informational), appended after the 18 base
-     * rows so earlier captures stay a prefix. */
+    /* ML-DSA-44 key generation (informational: seed-dependent by design). */
     dsa_ok = true;
     dsa_keys = malloc(TLS_MLDSA44_PK_LEN + TLS_MLDSA44_SK_LEN);
     if (dsa_keys)
     {
-        run_primitive("MLDSA44-KG", time_mldsa44_keygen, TIMING_REPS_LOWREP, &r_mldsa_kg);
-        show_result("MLDSA44-KG", &r_mldsa_kg);
+        run_primitive("MLDSA44-KG-CYC", time_mldsa44_keygen, TIMING_REPS, &r_row);
+        show_result("MLDSA44-KG-CYC", &r_row);
         free(dsa_keys);
         dsa_keys = NULL;
     }
@@ -1864,63 +2153,76 @@ int main(void)
     {
         timing_logf("tls_timing,error,mldsa_keygen\n");
     }
-
 #endif /* TLS_TIMING_CYC_ONLY */
 
-    /* --- CPU-cycle rows (appended last so earlier captures stay a prefix) ---
-     * Same classes and grading as above, metered in CPU cycles with
-     * interrupts off. LEAKCTL-CYC is the positive control and MUST fail. */
-    timing_logf("tls_timing,section,CYC\n");
+    /* --- Tag and compare rows. LEAKCTL-CYC is the positive control and
+     * MUST be flagged. `make CYC_ONLY=1` builds only this section. */
+    timing_logf("tls_timing,section,TAG\n");
     {
-        uint32_t c1;
-        g_meter_cycles = true;
-        (void)meter_now();
-        for (volatile uint16_t spin = 0; spin < 1000u; spin++)
-            ;
-        c1 = meter_now();
-        g_meter_cycles = false;
-        if (c1 == 0)
+        static const struct
         {
-            timing_logf("tls_timing,error,cycle_counter\n");
-            printf("Cycle counter stopped\n");
-        }
-        else
+            const char *name;
+            uint32_t (*fn)(uint8_t);
+        } tag_rows[] = {
+            {"BYTES16-CYC", time_tag16_compare_case},
+            {"LEAKCTL-CYC", time_leaky16_compare_case},
+            {"GCMTAG-CYC", time_gcm_tag_verify_case},
+            {"CCMTAG-CYC", time_ccm_tag_verify_case},
+        };
+        for (uint8_t i = 0; i < sizeof(tag_rows) / sizeof(tag_rows[0]); i++)
         {
-            static const struct
-            {
-                const char *name;
-                uint32_t (*fn)(uint8_t);
-            } cyc_rows[] = {
-                {"BYTES16-CYC", time_tag16_compare_case},
-                {"LEAKCTL-CYC", time_leaky16_compare_case},
-                {"GCMTAG-CYC", time_gcm_tag_verify_case},
-                {"CCMTAG-CYC", time_ccm_tag_verify_case},
-                {"AESGCM-E-CYC", time_aes_gcm_encrypt_case},
-                {"AESGCM-DV-CYC", time_aes_gcm_decrypt_verify_case},
-                {"AESCCM-E-CYC", time_aes_ccm_encrypt_case},
-                {"AESCCM-D-CYC", time_aes_ccm_decrypt_case},
-            };
-            g_meter_cycles = true;
-            for (uint8_t i = 0; i < sizeof(cyc_rows) / sizeof(cyc_rows[0]); i++)
-            {
-                run_primitive(cyc_rows[i].name, cyc_rows[i].fn, 1u, &r_cyc);
-                show_result(cyc_rows[i].name, &r_cyc);
-            }
-            g_meter_cycles = false;
+            run_primitive(tag_rows[i].name, tag_rows[i].fn, TIMING_REPS, &r_row);
+            show_result(tag_rows[i].name, &r_row);
         }
     }
+    g_meter_cycles = false;
 
     timing_logf("tls_timing,end\n");
     timing_log_end();
     os_EnableAPD();
 
-#ifndef TLS_TIMING_AUTORUN
-    os_ClrHome();
-    os_FontSelect(os_LargeFont);
-    printf("TLS Timing\n");
-    printf("Done.");
-    os_GetKey();
-#endif
+    {
+        /* Holm across every test of the graded rows (two per class pair);
+         * the control is tested in its own family and must be flagged. The
+         * host report repeats this per capture and marks a row reproducible
+         * only when a second capture flags it the same way. */
+        static bool flagged[CMP_MAX_ROWS];
+        static bool control_flagged[CMP_MAX_ROWS];
+        uint8_t i, shown = 0, n = cmp_holm(CMP_GRADED, flagged);
+        bool control_seen = false, control_ok = true;
+        (void)cmp_holm(CMP_CONTROL, control_flagged);
+        for (i = 0; i < cmp_row_count; i++)
+        {
+            if (cmp_rows[i].role == CMP_CONTROL)
+            {
+                control_seen = true;
+                control_ok &= control_flagged[i];
+            }
+        }
+        os_ClrHome();
+        printf("TLS Timing done");
+        printf("\nHolm, alpha 0.05:");
+        if (!n)
+            printf("\nNo difference detected");
+        else
+            printf("\nInvestigate %u row(s):", (unsigned int)n);
+        for (i = 0; i < cmp_row_count && shown < 5u; i++)
+        {
+            if (flagged[i])
+            {
+                printf("\n %s", cmp_rows[i].name);
+                shown++;
+            }
+        }
+        if (n > shown)
+            printf("\n +%u more in TLSTMLOG", (unsigned int)(n - shown));
+        if (control_seen)
+            printf("\nControl: %s", control_ok ? "detected" : "NOT DETECTED");
+        /* The run's only wait: this is its summary, and TLSTMLOG is already
+         * closed and archived. */
+        printf("\nPress any key");
+        os_GetKey();
+    }
 
     return timing_exit(0);
 }

@@ -1079,6 +1079,22 @@ def build_timing_appendix(timing_stats_dir: Path) -> str:
         item = row[key].get(cls)
         return f"{item['over_percent']:.2f}\\%" if item else "--"
 
+    cmp_header = (
+        "\\textbf{Model} & \\textbf{Capture} & \\textbf{A vs B} & "
+        "\\textbf{Med A} & \\textbf{Med B} & \\textbf{$\\Delta$ med} & "
+        "\\textbf{MAD A/B} & \\textbf{p} & \\textbf{Holm p} & \\textbf{KS p} & "
+        "\\textbf{Holm KS p} \\\\"
+    )
+    cmp_spec = (
+        "@{}>{ \\raggedright\\arraybackslash}p{0.13\\textwidth}"
+        ">{ \\raggedright\\arraybackslash}p{0.10\\textwidth}"
+        ">{ \\raggedright\\arraybackslash}p{0.11\\textwidth}"
+        "*{8}{>{\\centering\\arraybackslash}X}@{}"
+    )
+
+    def p_text(value: float) -> str:
+        return TIMING.format_p(value).replace("<", "$<$")
+
     for name in TIMING.measured(profiles):
         spec = TIMING.spec_for(name)
         entries = sorted(
@@ -1086,6 +1102,38 @@ def build_timing_appendix(timing_stats_dir: Path) -> str:
              if row["name"] == name),
             key=lambda item: (model_sort_key(item[0]["model"]), item[0]["capture_id"]),
         )
+        compared = [(profile, row) for profile, row in entries if row["comparisons"]]
+        if compared:
+            out.extend([
+                "",
+                f"\\paragraph{{{tex_escape(name)}}}",
+                f"{tex_escape(spec.description)}; measured in {tex_escape(TIMING.unit_for(name))}."
+                + TIMING_ROLE_NOTE.get(spec.role, "")
+                + " Permutation tests against \\texttt{best}: difference of means (p) and"
+                " two-sample Kolmogorov--Smirnov (KS p), Holm-adjusted over the capture's"
+                " graded rows; shaded rows are rejected at $\\alpha = 0.05$.",
+                "{\\scriptsize",
+                "\\rowcolors{2}{ltgray}{white}",
+                f"\\begin{{xltabular}}{{\\textwidth}}{{{cmp_spec}}}",
+                "\\toprule", "\\rowcolor{gray!18}", cmp_header, "\\midrule", "\\endfirsthead",
+                "\\toprule", "\\rowcolor{gray!18}", cmp_header, "\\midrule", "\\endhead",
+            ])
+            for profile, row in compared:
+                for c in row["comparisons"]:
+                    highlight = (not c["rejected"]) if spec.role == "control" else (
+                        c["rejected"] and spec.role == "graded")
+                    out.append(
+                        ("\\rowcolor{orange!25}" if highlight else "")
+                        + f"{tex_escape(profile['model'])} & {tex_escape(profile['capture_id'])} & "
+                        f"{c['a']} vs {c['b']} & {c['median_a']} & {c['median_b']} & "
+                        f"{c['median_b'] - c['median_a']:+d} & {c['mad_a']}/{c['mad_b']} & "
+                        f"{p_text(c['p'])} & {p_text(c['holm_p'])} & "
+                        f"{p_text(c['ks_p'])} & {p_text(c['holm_ks_p'])} \\\\"
+                    )
+            out.extend(["\\bottomrule", "\\end{xltabular}", "}", ""])
+            entries = [(profile, row) for profile, row in entries if not row["comparisons"]]
+            if not entries:
+                continue
         out.extend([
             "",
             f"\\paragraph{{{tex_escape(name)}}}",

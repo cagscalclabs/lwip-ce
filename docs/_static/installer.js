@@ -15,6 +15,15 @@ const ASM_BLOCKED_FROM = [5, 5];
 // attempts in all, this far apart, with the link closed and reopened between.
 const RETRY_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 10000;
+// The readiness step between actions waits longer and treats every link error
+// as transient: the calculator stops answering while it garbage collects
+// (minutes on a full Archive) or while the installer program runs.
+const READY_ATTEMPTS = 100;
+const READY_DELAY_MS = 3000;
+// After the installer program starts, the calculator answers again as soon as
+// it finishes: 3 tries 15 s apart (45 s) before the install is called failed.
+const FINAL_READY_ATTEMPTS = 3;
+const FINAL_READY_DELAY_MS = 15000;
 
 const $ = (id) => document.getElementById(id);
 const button = $("inst-start");
@@ -126,28 +135,66 @@ async function closeLink() {
 }
 
 // Runs step (which must be safe to repeat), retrying a transient link error
-// RETRY_ATTEMPTS times in all. Before each retry the link is closed, and it
-// is reopened after the wait, so a wedged USB session starts fresh.
-async function withRetry(what, step) {
+// attempts times in all. Before each retry the link is closed, and it is
+// reopened after the wait, so a wedged USB session starts fresh. anyLinkError
+// treats every link error as transient, not only retryable() ones.
+async function withRetry(what, step,
+  { attempts = RETRY_ATTEMPTS, delay = RETRY_DELAY_MS, anyLinkError = false, quiet = false } = {}) {
   for (let attempt = 1; ; attempt++) {
     try {
       if (!linkOpen) await openLink();
       return await step();
     } catch (e) {
-      if (attempt >= RETRY_ATTEMPTS || !retryable(e)) {
+      const transient = anyLinkError ? e instanceof LinkError : retryable(e);
+      if (attempt >= attempts || !transient) {
         if (e instanceof LinkError && !e.message.startsWith(what)) {
           throw new LinkError(`${what} failed: ${e.message}`, e.code);
         }
         throw e;
       }
-      note(`${what} failed: ${e.message}`);
-      note(`Retrying in ${RETRY_DELAY_MS / 1000} s (attempt ${attempt + 1} of ${RETRY_ATTEMPTS})…`);
-      say(`${what} failed; retrying in ${RETRY_DELAY_MS / 1000} s ` +
-        `(attempt ${attempt + 1} of ${RETRY_ATTEMPTS})…`);
+      if (!quiet || attempt === 1) {
+        note(`${what}: ${e.message}`);
+        note(quiet ? `Retrying every ${delay / 1000} s (up to ${attempts} attempts)…`
+          : `Retrying in ${delay / 1000} s (attempt ${attempt + 1} of ${attempts})…`);
+      }
+      if (!quiet) {
+        say(`${what} failed; retrying in ${delay / 1000} s (attempt ${attempt + 1} of ${attempts})…`);
+      }
       await closeLink();
-      await sleep(RETRY_DELAY_MS);
+      await sleep(delay);
     }
   }
+}
+
+// The readiness step run between actions, with its own (longer) retry.
+async function isReady(what = "Waiting for the calculator",
+  { attempts = READY_ATTEMPTS, delay = READY_DELAY_MS } = {}) {
+  await withRetry(what, () => check("lw_ready"), { attempts, delay, anyLinkError: true, quiet: true });
+}
+
+// The installed lwIP-CE Application: {installed, version}.
+async function installedVersion() {
+  return withRetry("Checking the installed version", async () => {
+    const result = JSON.parse((await call("lw_installed_app_info_json", "string")) ?? "{}");
+    if (result.error) {
+      throw linkError(result.error, "Could not check the installed lwIP-CE version: ",
+        `Could not check the installed lwIP-CE version (error ${result.error}).`);
+    }
+    return result;
+  });
+}
+
+// Starts GarbageCollect, retried only while no keypress could have started a
+// collection. It does not wait for the collection to finish: the readiness
+// step after it does.
+async function garbageCollect() {
+  await withRetry("Starting garbage collection", async () => {
+    const err = await call("lw_garbage_collect");
+    // 0: started. < 0: the Yes keypress went unanswered, so collection may be
+    // running; pressing the keys again could land on it. Let isReady decide.
+    if (err < 0) note(`The Yes keypress was not acknowledged (error ${-err}); waiting for the calculator.`);
+    if (err > 0) throw linkError(err, "", `lw_garbage_collect failed with error ${err}.`);
+  });
 }
 
 async function loadModule() {
@@ -203,14 +250,8 @@ async function install() {
     note(`Connected: ${info.model ?? "TI-84 Plus CE"}, OS ${info.os || "unknown"}.`);
 
     say("Checking the installed lwIP-CE version…");
-    const installed = await withRetry("Checking the installed version", async () => {
-      const result = JSON.parse((await call("lw_installed_app_info_json", "string")) ?? "{}");
-      if (result.error) {
-        throw linkError(result.error, "Could not check the installed lwIP-CE version: ",
-          `Could not check the installed lwIP-CE version (error ${result.error}).`);
-      }
-      return result;
-    });
+    await isReady();
+    const installed = await installedVersion();
     if (installed.installed && !installed.version) {
       throw new Error("Could not read the installed lwIP-CE version; no changes were made.");
     }
@@ -224,6 +265,7 @@ async function install() {
     if (installed.installed) {
       note(`Installed lwIP-CE ${installed.version}; release ${manifest.tag} is newer.`);
       say("Deleting the older lwIP-CE Application…");
+      await isReady();
       // A retry first checks the listing: if the reply to an earlier delete
       // was lost after the app was removed, there is nothing left to delete.
       let deleteTried = false;
@@ -237,9 +279,12 @@ async function install() {
         await check("lw_delete_installed_app");
       });
       note("Deleted the old lwIP-CE Application.");
+
       say("Garbage collecting calculator flash…");
-      // Running GarbageCollect again after a lost reply only compacts again.
-      await withRetry("Garbage collecting", () => check("lw_garbage_collect"));
+      await isReady();
+      await garbageCollect();
+      say("Waiting for garbage collection to finish…");
+      await isReady("Waiting for garbage collection to finish");
       note("Garbage collection completed.");
       info = await withRetry("Reading the calculator's free space", async () =>
         JSON.parse((await call("lw_info_json", "string")) ?? "{}"));
@@ -258,10 +303,12 @@ async function install() {
     for (const [i, file] of manifest.files.entries()) {
       say(`Sending ${file.name} (${i + 1} of ${manifest.files.length})…`);
       note(`Sending ${file.file.split("/").pop()} as ${file.name} to ${file.archived ? "Archive" : "RAM"}.`);
+      await isReady();
       await send(file, sent, total);
       sent += file.size;
       progress.value = sent / total;
     }
+    await isReady("Checking the calculator after sending");
 
     const run = manifest.run;
     if (info.os && osAtLeast(info.os, ASM_BLOCKED_FROM)) {
@@ -278,6 +325,20 @@ async function install() {
       throw e instanceof LinkError ? new LinkError(`Starting prgm${run.name} failed: ${e.message}`, e.code) : e;
     }
     say(`prgm${run.name} is running on the calculator. Follow its prompts there.`, "ok");
+    note(`Started prgm${run.name}; waiting for the calculator to answer again.`);
+    // The installer finishes in well under 30 s once its prompts are answered.
+    await isReady(`Waiting for prgm${run.name} to finish`,
+      { attempts: FINAL_READY_ATTEMPTS, delay: FINAL_READY_DELAY_MS });
+
+    say("Checking the installed lwIP-CE version…");
+    const result = await installedVersion();
+    if (!result.installed || !result.version || compareVersions(manifest.tag, result.version) !== 0) {
+      throw new Error(`prgm${run.name} finished, but the calculator reports ` +
+        (result.installed ? `lwIP-CE ${result.version ?? "with an unreadable version"}`
+          : "no lwIP-CE Application") + ` instead of ${manifest.tag}.`);
+    }
+    say(`lwIP-CE ${manifest.tag} is installed.`, "ok");
+    note(`Installation complete: lwIP-CE ${result.version} is installed.`);
   } finally {
     await closeLink();
   }

@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 """
 Host-side timing gate: reads ctstats/*_ctstats.json from a checkout of the
-statistics branch (default <repo>/statistics, or LWIP_STATISTICS_DIR)
-and enforces the c=6 over-percent threshold without running on an emulator.
+statistics branch (default <repo>/statistics, or LWIP_STATISTICS_DIR) and
+grades every primitive without running on an emulator.
 
 Rows are parsed, graded and printed one at a time with the summarizer's parser
 (tests/profiling/tls_timing/tools/summarize_timing_stats.py), so a capture may
 carry any subset of XTIMING's rows, old or new, in any order. A row the
 summarizer does not know is graded like any other row.
 
+Rows captured with side-channel comparisons (permutation difference of means
+and permutation KS per class pair, Holm-adjusted per capture):
+  - "reproducible": the same class pair rejected at Holm alpha 0.05, same
+    direction, in two or more captures                         -> fails;
+  - "investigate": rejected in one capture only                -> warns;
+  - "no difference detected"                                   -> passes.
+Rows only ever captured without comparisons keep the legacy c=6 grade (fail
+at 75% over, warn above 50% or on a failed c=4 check).
+
 Exit codes:
-  0  All graded primitives pass (no profile failed the differential test and
-     max c=6 over% < 75% across all profiles/classes). Warnings are printed
-     for primitives where max c=6 over% > 50% or any profile's c=4
-     (rigorous) differential_pass is False, but these do not fail the gate.
-  1  A graded primitive failed, or a positive control (a deliberately leaky
-     row) was NOT flagged in every profile that measured it.
+  0  No graded primitive failed and every positive control was detected.
+  1  A graded primitive failed (reproducible difference, or legacy c=6
+     failure), or a positive control (a deliberately leaky row) was NOT
+     detected in every profile that measured it.
   2  No usable *_ctstats.json profile, or a file or row could not be parsed
      (the rest are still checked and printed).
 """
@@ -38,6 +45,9 @@ CLASSES = STATS.CLASSES
 BAR_WIDTH = 40
 
 STATUS = {
+    "no-difference": "✅ no difference detected",
+    "investigate": "⚠️  INVESTIGATE (one capture)",
+    "reproducible": "❌ FAIL (reproducible difference)",
     "pass": "✅ pass",
     "warn": "⚠️  WARN",
     "fail": "❌ FAIL",
@@ -78,19 +88,39 @@ def main(stats_dir: Path = Path(os.environ.get("LWIP_STATISTICS_DIR") or ROOT / 
     if unknown:
         print(f"NOTE: graded by default, not in the summarizer's row table: {', '.join(unknown)}\n")
 
-    print("=" * 72)
-    print(f"{'Primitive':<16} {'Max c6 over%':>13} {'Max c4 over%':>13}  Status")
-    print("=" * 72)
-    for s in summaries:
-        status = STATUS[s["result"]] + (warn_reason(s) if s["result"] == "warn" else "")
-        print(f"  {s['primitive']:<14} {s['worst_standard_over_percent']:>12.2f}%  "
-              f"{s['worst_rigorous_over_percent']:>12.2f}%  {status}")
-    print("=" * 72)
-    print()
+    compared = [s for s in summaries if s["comparison_profiles"]]
+    legacy = [s for s in summaries if not s["comparison_profiles"]]
+    if compared:
+        print("=" * 96)
+        print(f"{'Primitive':<16} {'A vs B':<15} {'Med A':>10} {'Med B':>10} {'Δmed':>8} "
+              f"{'p':>8} {'Holm p':>8} {'KS p':>8} {'flagged':>8}")
+        print("=" * 96)
+        for s in compared:
+            for index, c in enumerate(s["comparisons"]):
+                name = s["primitive"] if index == 0 else ""
+                print(f"  {name:<14} {c['a'] + ' vs ' + c['b']:<15} {c['median_a']:>10} {c['median_b']:>10} "
+                      f"{c['delta_median']:>+8d} {STATS.format_p(c['p']):>8} "
+                      f"{STATS.format_p(min(c['holm_p'], c['holm_ks_p'])):>8} "
+                      f"{STATS.format_p(c['ks_p']):>8} {c['rejected_in']:>4}/{c['profiles']:<3}")
+            print(f"  {'':<14} -> {STATUS[s['result']]}")
+        print("=" * 96)
+        print()
 
-    print("Chart: average c=6 over% per class (each bar = 0–100%)")
-    print()
-    for s in summaries:
+    if legacy:
+        print("Rows captured without comparisons (legacy c=6 / c=4 grading):")
+        print("=" * 72)
+        print(f"{'Primitive':<16} {'Max c6 over%':>13} {'Max c4 over%':>13}  Status")
+        print("=" * 72)
+        for s in legacy:
+            status = STATUS[s["result"]] + (warn_reason(s) if s["result"] == "warn" else "")
+            print(f"  {s['primitive']:<14} {s['worst_standard_over_percent']:>12.2f}%  "
+                  f"{s['worst_rigorous_over_percent']:>12.2f}%  {status}")
+        print("=" * 72)
+        print()
+
+        print("Chart: average c=6 over% per class (each bar = 0–100%)")
+        print()
+    for s in legacy:
         rows = STATS.rows_named(s["primitive"], profiles)
         flag = {"control-detected": " (positive control)",
                 "control-missed": " (positive control) ❌",
@@ -108,10 +138,11 @@ def main(stats_dir: Path = Path(os.environ.get("LWIP_STATISTICS_DIR") or ROOT / 
         print()
 
     results = [s["result"] for s in summaries]
-    failing = [s["primitive"] for s in summaries if s["result"] in ("fail", "control-missed")]
-    warnings = [s["primitive"] for s in summaries if s["result"] == "warn"]
+    failing = [s["primitive"] for s in summaries
+               if s["result"] in ("fail", "control-missed", "reproducible")]
+    warnings = [s["primitive"] for s in summaries if s["result"] in ("warn", "investigate")]
     n_info = results.count("informational")
-    n_pass = results.count("pass") + results.count("control-detected")
+    n_pass = results.count("pass") + results.count("control-detected") + results.count("no-difference")
 
     print("=" * 72)
     print(f"Result: {len(summaries)} primitives — {n_pass} pass, {len(warnings)} warn, "

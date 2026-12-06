@@ -28,7 +28,9 @@ GRADED = sum(name not in SUMMARIZER.UNGRADED for name in SUMMARIZER.PRIMITIVES)
 # Row counts of real captures: before the post-quantum rows, before
 # MLKEM512-D, before MLDSA44-KG.
 LEGACY_COUNT, PQ768_COUNT, PQ512_COUNT = 14, 17, 18
-FULL = SUMMARIZER.PRIMITIVES + SUMMARIZER.CYCLE_PRIMITIVES
+# Every known row in run order: the all-cycles rows, then the clock() rows of
+# earlier builds.
+FULL = SUMMARIZER.ALL_PRIMITIVES
 
 
 def load(stats_dir: Path) -> list[dict]:
@@ -54,7 +56,8 @@ def load_module(name: str, path: Path):
 
 def fixture(model: str = "TI-84 Plus CE / M", failure: str = "BYTES",
             count: int = COUNT, names: tuple[str, ...] | None = None,
-            failures: frozenset[str] = frozenset()) -> dict:
+            failures: frozenset[str] = frozenset(),
+            comparisons: dict[str, list[dict]] | None = None) -> dict:
     primitives = []
     names = SUMMARIZER.PRIMITIVES[:count] if names is None else names
     for index, name in enumerate(names):
@@ -95,6 +98,7 @@ def fixture(model: str = "TI-84 Plus CE / M", failure: str = "BYTES",
                 },
                 "classes": classes,
                 "rigorous_classes": rigorous_classes,
+                **({"comparisons": comparisons[name]} if comparisons and name in comparisons else {}),
             }
         )
     return {
@@ -316,8 +320,8 @@ class TimingStatisticsTests(unittest.TestCase):
             self.assertTrue((output_dir / "timing-statistics.csv").is_file())
             self.assertIn("# TLS timing statistics", markdown)
             self.assertIn("## What this means", markdown)
-            self.assertIn("acceptable CPU jitter margin", markdown)
-            self.assertIn("24 of 32", markdown)
+            self.assertIn("permutation tests", markdown)
+            self.assertIn("legacy MAD threshold", markdown)
             self.assertIn("### TI-84 Plus CE / M", markdown)
             self.assertIn("| BYTES | clock() ticks | 1 | 0.00% | 0.50% | ❌ Fail |", markdown)
 
@@ -358,6 +362,114 @@ class TimingStatisticsTests(unittest.TestCase):
             path.write_text(json.dumps(profile), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "stored summary"):
                 load(path.parent)
+
+
+def comparison(b: str, p: float = 1.0, ks_p: float = 1.0, median_b: int = 1000, **extra) -> dict:
+    return {"a": "best", "b": b, "mean_a": 1000, "mean_b": median_b, "median_a": 1000,
+            "median_b": median_b, "mad_a": 2, "mad_b": 2, "ks_dn": 0 if p == 1.0 else 20,
+            "mean_ge": 20, "mean_n": 20, "ks_ge": 20, "ks_n": 20, "p": p, "ks_p": ks_p, **extra}
+
+
+NULL_PAIRS = [comparison("worst"), comparison("random"), comparison("edge")]
+LEAKY_PAIRS = [comparison("worst", 0.00005, 0.00005, 4000), comparison("random", 0.00005, 0.00005, 2800),
+               comparison("edge")]
+CYCLE_ROWS = ("BYTES16-CYC", "LEAKCTL-CYC", "GCMTAG-CYC", "CCMTAG-CYC")
+
+
+def cycle_capture(gcmtag: list[dict] | None = None, leakctl: list[dict] | None = None) -> dict:
+    return fixture(failure="", names=CYCLE_ROWS, failures=frozenset({"LEAKCTL-CYC"}), comparisons={
+        "BYTES16-CYC": NULL_PAIRS, "LEAKCTL-CYC": leakctl or LEAKY_PAIRS,
+        "GCMTAG-CYC": gcmtag or NULL_PAIRS, "CCMTAG-CYC": NULL_PAIRS})
+
+
+def primitive(report: dict, name: str) -> dict:
+    return next(p for p in report["primitives"] if p["primitive"] == name)
+
+
+class ComparisonTests(unittest.TestCase):
+    """Rows captured with side-channel comparisons: Holm per capture, and
+    no-difference / investigate / reproducible across captures."""
+
+    def report(self, *captures: dict) -> dict:
+        with tempfile.TemporaryDirectory() as temporary:
+            for index, capture in enumerate(captures):
+                write(Path(temporary), f"c{index}", capture)
+            return SUMMARIZER.build_report(load(Path(temporary)))
+
+    def test_holm_adjust_matches_step_down_definition(self) -> None:
+        self.assertEqual(SUMMARIZER.holm_adjust([0.01, 0.04, 0.03, 0.5]), [0.04, 0.09, 0.09, 0.5])
+        self.assertEqual(SUMMARIZER.holm_adjust([0.5, 0.6]), [1.0, 1.0])
+
+    def test_clean_capture_detects_nothing_and_the_control(self) -> None:
+        report = self.report(cycle_capture())
+        self.assertEqual(primitive(report, "GCMTAG-CYC")["result"], "no-difference")
+        self.assertEqual(primitive(report, "LEAKCTL-CYC")["result"], "control-detected")
+
+    def test_holm_family_is_the_capture_graded_rows(self) -> None:
+        # 3 graded rows x 3 pairs x 2 tests = 18 tests: p = 0.004 is
+        # significant alone but not after Holm (0.004 x 18 = 0.072).
+        report = self.report(cycle_capture(gcmtag=[comparison("worst", 0.004, 1.0, 1003),
+                                                   comparison("random"), comparison("edge")]))
+        gcm = primitive(report, "GCMTAG-CYC")
+        self.assertAlmostEqual(gcm["comparisons"][0]["holm_p"], 0.072)
+        self.assertEqual(gcm["result"], "no-difference")
+
+    def test_one_capture_is_investigate_two_same_direction_is_reproducible(self) -> None:
+        leak = [comparison("worst", 0.00005, 0.00005, 1012), comparison("random"), comparison("edge")]
+        once = self.report(cycle_capture(gcmtag=leak), cycle_capture())
+        self.assertEqual(primitive(once, "GCMTAG-CYC")["result"], "investigate")
+        twice = self.report(cycle_capture(gcmtag=leak), cycle_capture(gcmtag=leak))
+        gcm = primitive(twice, "GCMTAG-CYC")
+        self.assertEqual(gcm["result"], "reproducible")
+        self.assertEqual(gcm["comparisons"][0]["rejected_in"], 2)
+        self.assertEqual(gcm["comparisons"][0]["delta_median"], 12)
+
+    def test_opposite_directions_do_not_reproduce(self) -> None:
+        up = [comparison("worst", 0.00005, 0.00005, 1012), comparison("random"), comparison("edge")]
+        down = [comparison("worst", 0.00005, 0.00005, 988), comparison("random"), comparison("edge")]
+        report = self.report(cycle_capture(gcmtag=up), cycle_capture(gcmtag=down))
+        self.assertEqual(primitive(report, "GCMTAG-CYC")["result"], "investigate")
+
+    def test_control_missed_in_one_capture_fails(self) -> None:
+        report = self.report(cycle_capture(), cycle_capture(leakctl=NULL_PAIRS))
+        self.assertEqual(primitive(report, "LEAKCTL-CYC")["result"], "control-missed")
+
+    def test_unknown_comparison_keys_are_ignored_and_bad_ones_reject_the_row(self) -> None:
+        extra = [comparison("worst", future_key=7), comparison("random"), comparison("edge")]
+        self.assertEqual(primitive(self.report(cycle_capture(gcmtag=extra)), "GCMTAG-CYC")["result"],
+                         "no-difference")
+        for bad in ({"p": 1.5}, {"ks_dn": 33}, {"mean_ge": 21}, {"b": "best"}, {"mad_b": None}):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as temporary:
+                pairs = [comparison("worst", **{}) | bad, comparison("random"), comparison("edge")]
+                write(Path(temporary), "bad", cycle_capture(gcmtag=pairs))
+                profiles, problems = SUMMARIZER.load_profiles(Path(temporary))
+                self.assertTrue(any("GCMTAG-CYC" in problem for problem in problems), problems)
+                self.assertNotIn("GCMTAG-CYC", [r["name"] for r in profiles[0]["primitives"]])
+
+    def test_gate_fails_on_reproducible_and_passes_investigate(self) -> None:
+        gate = load_module("check_timing_stats", ROOT / "tests/host/tls_timing/check_timing_stats.py")
+        leak = [comparison("worst", 0.00005, 0.00005, 1012), comparison("random"), comparison("edge")]
+        for captures, expected in (((cycle_capture(gcmtag=leak), cycle_capture()), 0),
+                                   ((cycle_capture(gcmtag=leak), cycle_capture(gcmtag=leak)), 1)):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temporary:
+                for index, capture in enumerate(captures):
+                    write(Path(temporary), f"c{index}", capture)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(gate.main(Path(temporary)), expected)
+
+    def test_markdown_headline_lists_comparisons(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            write(Path(temporary), "c0", cycle_capture())
+            output = Path(temporary) / "out"
+            output.mkdir()
+            report = SUMMARIZER.build_report(load(Path(temporary)))
+            SUMMARIZER.write_markdown(output / "t.md", report)
+            markdown = (output / "t.md").read_text(encoding="utf-8")
+        self.assertIn("| Primitive | A vs B | Median A | Median B | Δ median | Δ % | MAD A / B "
+                      "| p (means) | Holm p | KS p | n | Captures flagged | Verdict |", markdown)
+        self.assertIn("| LEAKCTL-CYC | best vs worst | 1000 | 4000 | +3000 | +300.000% | 2 / 2 "
+                      "| <0.0001 | 0.0003 | <0.0001 | 32 | 1/1 | ✅ Control detected |", markdown)
+        self.assertNotIn("legacy MAD threshold", markdown)
 
 
 if __name__ == "__main__":
