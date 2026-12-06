@@ -137,16 +137,19 @@ python3 tests/common/scripts/parse_timing_appvar.py \
 
 ## Statistics analysis
 
-JSON reports produced by the CagsCalcLabs CTStats capture belong in
-`statistics/timing/` with names ending in `_ctstats.json`. The timing workflow
+JSON reports produced by the CagsCalcLabs CTStats capture are published to
+`ctstats/` on the orphan `statistics` branch, with names ending in
+`_ctstats.json`. The timing workflow
 validates every report and gates standard (`c=6`) and rigorous (`c=4`)
 differential-pass decisions. Timing reports are not part of the RNG statistics
 publishing workflow.
 
-Generate the same outputs locally with:
+Generate the same outputs locally from a checkout of that branch:
 
 ```sh
+git fetch origin statistics
+git worktree add statistics statistics
 python3 tests/profiling/tls_timing/tools/summarize_timing_stats.py \
-  --stats-dir statistics/timing \
+  --stats-dir statistics/ctstats \
   --output-dir build/statistics/timing
 ```

@@ -20,8 +20,18 @@ python3 tests/profiling/tls_rng_stats/tools/analyze_rng_stats.py \
   path/to/RNGSTATS.8xv --model AA
 ```
 
-The analyzer writes one JSON report to `statistics/rng/` using a random name
-of the form `<uniq>_rngstats.json`. To write per-window CSV instead, use:
+Capture data lives on the orphan `statistics` branch (`rngstats/` and
+`ctstats/`), published there by the CagsCalcLabs capture site. Tools look for a
+checkout of it at `statistics/` in the repository root (ignored on `master`),
+or wherever `LWIP_STATISTICS_DIR` points:
+
+```sh
+git fetch origin statistics
+git worktree add statistics statistics
+```
+
+The analyzer writes one JSON report to `statistics/rngstats/` using a random
+name of the form `<uniq>_rngstats.json`. To write per-window CSV instead, use:
 
 ```sh
 python3 tests/profiling/tls_rng_stats/tools/analyze_rng_stats.py \
@@ -67,11 +77,11 @@ health-test summary when version 4 captures are checked in.
 Version 1 captures remain supported. Their pair counts are reconstructed from
 the marginal and total-transition counts; when the unrecorded endpoints leave
 two possibilities, the analyzer retains the one producing the lower Markov
-estimate. Migrate an existing checked-in report in place with:
+estimate. Migrate an existing published report in place with:
 
 ```sh
 python3 tests/profiling/tls_rng_stats/tools/analyze_rng_stats.py \
-  statistics/rng/<name>_rngstats.json --in-place
+  statistics/rngstats/<name>_rngstats.json --in-place
 ```
 
 This stores the selected `n00`, `n01`, `n10`, and `n11` values and every

@@ -19,7 +19,7 @@ COMPRESSED = NO
 # result. Omit this define for interactive/manual runs on real hardware.
 CFLAGS = -Wall -Wextra -Oz -DTLS_TIMING_AUTORUN -DTLS_HYBRID_GROUP_API
 # CYC_ONLY=1 builds only the CPU-cycle rows (quick local check; not for
-# captures that go to statistics/timing).
+# captures published to the statistics branch).
 ifeq ($(CYC_ONLY),1)
 CFLAGS += -DTLS_TIMING_CYC_ONLY
 endif
