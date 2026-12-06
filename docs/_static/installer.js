@@ -91,8 +91,67 @@ async function isolate() {
   return false;
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A link call that gets no answer and makes no transfer progress for this long
+// is aborted. The cable's own 5 s timeout cannot do it in the browser: the
+// WebUSB backend of libusb cannot cancel a transfer, so a read or write the
+// calculator never answers (for example while it garbage collects) would wait
+// forever. Closing the USBDevice from here aborts its pending transfers, the
+// call returns with an error, and the step's own retry takes over.
+const LINK_TIMEOUT_MS = 5000;
+// After that abort, how long the call gets to unwind before the link is
+// declared unrecoverable for this page load.
+const LINK_ABORT_GRACE_MS = 5000;
+// Error number reported for an aborted call: the cable timeout, so retryable().
+const LINK_TIMEOUT_ERROR = 4;
+
+let linkWedged = false;
+
+async function abortUsbTransfers() {
+  const devices = await navigator.usb.getDevices().catch(() => []);
+  await Promise.all(devices
+    .filter((d) => d.vendorId === TI_VENDOR && d.productId === TI_CE_PRODUCT && d.opened)
+    .map((d) => d.close().catch(() => {})));
+}
+
+const progressCount = () => (module._lw_progress_cnt ? module._lw_progress_cnt() : 0);
+
 async function call(name, returnType = "number", argTypes = [], args = []) {
-  return module.ccall(name, returnType, argTypes, args, { async: true });
+  if (linkWedged) {
+    throw new Error("The USB link stopped responding. Unplug the calculator, plug it back in, " +
+      "and reload this page to try again.");
+  }
+  const pending = module.ccall(name, returnType, argTypes, args, { async: true })
+    .then((value) => ({ value }), (error) => ({ error }));
+  let seen = progressCount();
+  let quietSince = Date.now();
+  for (;;) {
+    const done = await Promise.race([pending, sleep(250).then(() => null)]);
+    if (done) {
+      if (done.error) throw done.error;
+      return done.value;
+    }
+    const now = progressCount();
+    if (now !== seen) {
+      seen = now;
+      quietSince = Date.now();
+    } else if (Date.now() - quietSince >= LINK_TIMEOUT_MS) {
+      break;
+    }
+  }
+
+  note(`${name}: no answer from the calculator in ${LINK_TIMEOUT_MS / 1000} s; aborting the USB transfer.`);
+  linkOpen = false;
+  await abortUsbTransfers();
+  const unwound = await Promise.race([pending, sleep(LINK_ABORT_GRACE_MS).then(() => null)]);
+  if (!unwound) {
+    linkWedged = true;
+    throw new Error("The USB link stopped responding. Unplug the calculator, plug it back in, " +
+      "and reload this page to try again.");
+  }
+  throw new LinkError(`No answer from the calculator within ${LINK_TIMEOUT_MS / 1000} s ` +
+    `(error ${LINK_TIMEOUT_ERROR}).`, LINK_TIMEOUT_ERROR);
 }
 
 // An error from the transfer library; code is its error number.
@@ -120,7 +179,6 @@ function retryable(e) {
   return err === 257 || err === 269 || (err >= 3 && err <= 6);
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let linkOpen = false;
 
@@ -131,7 +189,7 @@ async function openLink() {
 
 async function closeLink() {
   linkOpen = false;
-  await call("lw_close").catch(() => {});
+  if (!linkWedged) await call("lw_close").catch(() => {});
 }
 
 // Runs step (which must be safe to repeat), retrying a transient link error
