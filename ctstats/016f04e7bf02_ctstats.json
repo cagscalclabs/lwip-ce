@@ -1,0 +1,2947 @@
+{
+    "capture_format": "cagscalclabs-ctstats-v5",
+    "model": "TI-84 Plus CE / AA",
+    "profiler": "lwIP-CE tests/profiling/tls_timing",
+    "configuration": {
+        "c": 6,
+        "c_rig": 4,
+        "sigma_scale": 14826
+    },
+    "summary": {
+        "primitives": 23,
+        "samples_per_class": 32,
+        "standard_passes": 21,
+        "standard_failures": 2,
+        "rigorous_passes": 21,
+        "rigorous_failures": 2
+    },
+    "sections": [
+        "P256",
+        "P384",
+        "PQ",
+        "TAG"
+    ],
+    "skipped": [],
+    "unrecognized_primitives": [],
+    "comparison": {
+        "location_test": "permutation, difference of means",
+        "distribution_test": "permutation-calibrated two-sample Kolmogorov-Smirnov",
+        "p_value": "Besag-Clifford sequential Monte Carlo",
+        "unit": "cycles",
+        "perm_max": 19999,
+        "perm_h": 20
+    },
+    "primitives": [
+        {
+            "name": "BYTES-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 3644,
+                "mad": 12,
+                "sigma": 17.7912,
+                "c": 6,
+                "accept": 107,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 3644,
+                "mad": 12,
+                "sigma": 17.7912,
+                "c": 4,
+                "accept": 71,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 3647,
+                    "median": 3644,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 3614,
+                    "median": 3630,
+                    "trend": "-",
+                    "over_percent": 9.37
+                },
+                "random": {
+                    "mean": 3632,
+                    "median": 3625,
+                    "trend": "-",
+                    "over_percent": 3.12
+                },
+                "edge": {
+                    "mean": 3635,
+                    "median": 3641,
+                    "trend": "-",
+                    "over_percent": 6.25
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 3647,
+                    "median": 3644,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 3614,
+                    "median": 3630,
+                    "trend": "-",
+                    "over_percent": 9.37
+                },
+                "random": {
+                    "mean": 3632,
+                    "median": 3625,
+                    "trend": "-",
+                    "over_percent": 3.12
+                },
+                "edge": {
+                    "mean": 3635,
+                    "median": 3641,
+                    "trend": "-",
+                    "over_percent": 6.25
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 3647,
+                    "mean_b": 3614,
+                    "median_a": 3644,
+                    "median_b": 3630,
+                    "mad_a": 12,
+                    "mad_b": 12,
+                    "ks_dn": 19,
+                    "mean_ge": 12,
+                    "mean_n": 19999,
+                    "ks_ge": 0,
+                    "ks_n": 19999,
+                    "p": 0.00065,
+                    "ks_p": 5.0e-5
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 3647,
+                    "mean_b": 3632,
+                    "median_a": 3644,
+                    "median_b": 3625,
+                    "mad_a": 12,
+                    "mad_b": 14,
+                    "ks_dn": 16,
+                    "mean_ge": 20,
+                    "mean_n": 405,
+                    "ks_ge": 9,
+                    "ks_n": 19999,
+                    "p": 0.049383,
+                    "ks_p": 0.0005
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 3647,
+                    "mean_b": 3635,
+                    "median_a": 3644,
+                    "median_b": 3641,
+                    "mad_a": 12,
+                    "mad_b": 12,
+                    "ks_dn": 10,
+                    "mean_ge": 20,
+                    "mean_n": 42,
+                    "ks_ge": 20,
+                    "ks_n": 530,
+                    "p": 0.47619,
+                    "ks_p": 0.037736
+                }
+            ]
+        },
+        {
+            "name": "AESGCM-E-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 571378,
+                "mad": 272,
+                "sigma": 403.2672,
+                "c": 6,
+                "accept": 2420,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 571378,
+                "mad": 272,
+                "sigma": 403.2672,
+                "c": 4,
+                "accept": 1613,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 571375,
+                    "median": 571378,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 571160,
+                    "median": 571271,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 571297,
+                    "median": 571487,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 571146,
+                    "median": 571203,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 571375,
+                    "median": 571378,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 571160,
+                    "median": 571271,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 571297,
+                    "median": 571487,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 571146,
+                    "median": 571203,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 571375,
+                    "mean_b": 571160,
+                    "median_a": 571378,
+                    "median_b": 571271,
+                    "mad_a": 272,
+                    "mad_b": 176,
+                    "ks_dn": 8,
+                    "mean_ge": 20,
+                    "mean_n": 410,
+                    "ks_ge": 20,
+                    "ks_n": 86,
+                    "p": 0.04878,
+                    "ks_p": 0.232558
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 571375,
+                    "mean_b": 571297,
+                    "median_a": 571378,
+                    "median_b": 571487,
+                    "mad_a": 272,
+                    "mad_b": 266,
+                    "ks_dn": 7,
+                    "mean_ge": 20,
+                    "mean_n": 41,
+                    "ks_ge": 20,
+                    "ks_n": 45,
+                    "p": 0.487805,
+                    "ks_p": 0.444444
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 571375,
+                    "mean_b": 571146,
+                    "median_a": 571378,
+                    "median_b": 571203,
+                    "mad_a": 272,
+                    "mad_b": 221,
+                    "ks_dn": 10,
+                    "mean_ge": 20,
+                    "mean_n": 441,
+                    "ks_ge": 20,
+                    "ks_n": 196,
+                    "p": 0.045351,
+                    "ks_p": 0.102041
+                }
+            ]
+        },
+        {
+            "name": "AESGCM-DV-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 558765,
+                "mad": 267,
+                "sigma": 395.8542,
+                "c": 6,
+                "accept": 2375,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 558765,
+                "mad": 267,
+                "sigma": 395.8542,
+                "c": 4,
+                "accept": 1583,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 558756,
+                    "median": 558765,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 558759,
+                    "median": 558865,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 558718,
+                    "median": 558799,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 558739,
+                    "median": 558837,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 558756,
+                    "median": 558765,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 558759,
+                    "median": 558865,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 558718,
+                    "median": 558799,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 558739,
+                    "median": 558837,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 558756,
+                    "mean_b": 558759,
+                    "median_a": 558765,
+                    "median_b": 558865,
+                    "mad_a": 267,
+                    "mad_b": 189,
+                    "ks_dn": 3,
+                    "mean_ge": 20,
+                    "mean_n": 21,
+                    "ks_ge": 20,
+                    "ks_n": 20,
+                    "p": 0.952381,
+                    "ks_p": 1
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 558756,
+                    "mean_b": 558718,
+                    "median_a": 558765,
+                    "median_b": 558799,
+                    "mad_a": 267,
+                    "mad_b": 335,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 30,
+                    "ks_ge": 20,
+                    "ks_n": 20,
+                    "p": 0.666667,
+                    "ks_p": 1
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 558756,
+                    "mean_b": 558739,
+                    "median_a": 558765,
+                    "median_b": 558837,
+                    "mad_a": 267,
+                    "mad_b": 269,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 27,
+                    "ks_ge": 20,
+                    "ks_n": 22,
+                    "p": 0.740741,
+                    "ks_p": 0.909091
+                }
+            ]
+        },
+        {
+            "name": "AESCBC-E-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 157717,
+                "mad": 75,
+                "sigma": 111.195,
+                "c": 6,
+                "accept": 667,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 157717,
+                "mad": 75,
+                "sigma": 111.195,
+                "c": 4,
+                "accept": 445,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 157462,
+                    "median": 157717,
+                    "trend": "=",
+                    "over_percent": 25
+                },
+                "worst": {
+                    "mean": 157482,
+                    "median": 157774,
+                    "trend": "+",
+                    "over_percent": 18.75
+                },
+                "random": {
+                    "mean": 157508,
+                    "median": 157742,
+                    "trend": "+",
+                    "over_percent": 15.62
+                },
+                "edge": {
+                    "mean": 157476,
+                    "median": 157701,
+                    "trend": "-",
+                    "over_percent": 18.75
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 157462,
+                    "median": 157717,
+                    "trend": "=",
+                    "over_percent": 25
+                },
+                "worst": {
+                    "mean": 157482,
+                    "median": 157774,
+                    "trend": "+",
+                    "over_percent": 25
+                },
+                "random": {
+                    "mean": 157508,
+                    "median": 157742,
+                    "trend": "+",
+                    "over_percent": 28.12
+                },
+                "edge": {
+                    "mean": 157476,
+                    "median": 157701,
+                    "trend": "-",
+                    "over_percent": 25
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 157462,
+                    "mean_b": 157482,
+                    "median_a": 157717,
+                    "median_b": 157774,
+                    "mad_a": 75,
+                    "mad_b": 69,
+                    "ks_dn": 12,
+                    "mean_ge": 20,
+                    "mean_n": 25,
+                    "ks_ge": 20,
+                    "ks_n": 959,
+                    "p": 0.8,
+                    "ks_p": 0.020855
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 157462,
+                    "mean_b": 157508,
+                    "median_a": 157717,
+                    "median_b": 157742,
+                    "mad_a": 75,
+                    "mad_b": 75,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 30,
+                    "ks_ge": 20,
+                    "ks_n": 23,
+                    "p": 0.666667,
+                    "ks_p": 0.869565
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 157462,
+                    "mean_b": 157476,
+                    "median_a": 157717,
+                    "median_b": 157701,
+                    "mad_a": 75,
+                    "mad_b": 86,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 21,
+                    "ks_ge": 20,
+                    "ks_n": 20,
+                    "p": 0.952381,
+                    "ks_p": 1
+                }
+            ]
+        },
+        {
+            "name": "AESCBC-D-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 147907,
+                "mad": 50,
+                "sigma": 74.13,
+                "c": 6,
+                "accept": 445,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 147907,
+                "mad": 50,
+                "sigma": 74.13,
+                "c": 4,
+                "accept": 297,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 147677,
+                    "median": 147907,
+                    "trend": "=",
+                    "over_percent": 25
+                },
+                "worst": {
+                    "mean": 147750,
+                    "median": 147919,
+                    "trend": "+",
+                    "over_percent": 12.5
+                },
+                "random": {
+                    "mean": 147749,
+                    "median": 147920,
+                    "trend": "+",
+                    "over_percent": 18.75
+                },
+                "edge": {
+                    "mean": 147578,
+                    "median": 147891,
+                    "trend": "-",
+                    "over_percent": 31.25
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 147677,
+                    "median": 147907,
+                    "trend": "=",
+                    "over_percent": 25
+                },
+                "worst": {
+                    "mean": 147750,
+                    "median": 147919,
+                    "trend": "+",
+                    "over_percent": 18.75
+                },
+                "random": {
+                    "mean": 147749,
+                    "median": 147920,
+                    "trend": "+",
+                    "over_percent": 18.75
+                },
+                "edge": {
+                    "mean": 147578,
+                    "median": 147891,
+                    "trend": "-",
+                    "over_percent": 31.25
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 147677,
+                    "mean_b": 147750,
+                    "median_a": 147907,
+                    "median_b": 147919,
+                    "mad_a": 50,
+                    "mad_b": 28,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 39,
+                    "ks_ge": 20,
+                    "ks_n": 23,
+                    "p": 0.512821,
+                    "ks_p": 0.869565
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 147677,
+                    "mean_b": 147749,
+                    "median_a": 147907,
+                    "median_b": 147920,
+                    "mad_a": 50,
+                    "mad_b": 25,
+                    "ks_dn": 7,
+                    "mean_ge": 20,
+                    "mean_n": 51,
+                    "ks_ge": 20,
+                    "ks_n": 67,
+                    "p": 0.392157,
+                    "ks_p": 0.298507
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 147677,
+                    "mean_b": 147578,
+                    "median_a": 147907,
+                    "median_b": 147891,
+                    "mad_a": 50,
+                    "mad_b": 57,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 48,
+                    "ks_ge": 20,
+                    "ks_n": 21,
+                    "p": 0.416667,
+                    "ks_p": 0.952381
+                }
+            ]
+        },
+        {
+            "name": "AESCCM-E-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 475726,
+                "mad": 288,
+                "sigma": 426.9888,
+                "c": 6,
+                "accept": 2562,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 475726,
+                "mad": 288,
+                "sigma": 426.9888,
+                "c": 4,
+                "accept": 1708,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 475822,
+                    "median": 475726,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 475907,
+                    "median": 475778,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 475873,
+                    "median": 475756,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 475790,
+                    "median": 475733,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 475822,
+                    "median": 475726,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 475907,
+                    "median": 475778,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 475873,
+                    "median": 475756,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 475790,
+                    "median": 475733,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 475822,
+                    "mean_b": 475907,
+                    "median_a": 475726,
+                    "median_b": 475778,
+                    "mad_a": 288,
+                    "mad_b": 535,
+                    "ks_dn": 6,
+                    "mean_ge": 20,
+                    "mean_n": 37,
+                    "ks_ge": 20,
+                    "ks_n": 38,
+                    "p": 0.540541,
+                    "ks_p": 0.526316
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 475822,
+                    "mean_b": 475873,
+                    "median_a": 475726,
+                    "median_b": 475756,
+                    "mad_a": 288,
+                    "mad_b": 432,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 28,
+                    "ks_ge": 20,
+                    "ks_n": 22,
+                    "p": 0.714286,
+                    "ks_p": 0.909091
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 475822,
+                    "mean_b": 475790,
+                    "median_a": 475726,
+                    "median_b": 475733,
+                    "mad_a": 288,
+                    "mad_b": 519,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 23,
+                    "ks_ge": 20,
+                    "ks_n": 21,
+                    "p": 0.869565,
+                    "ks_p": 0.952381
+                }
+            ]
+        },
+        {
+            "name": "AESCCM-D-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 585537,
+                "mad": 192,
+                "sigma": 284.6592,
+                "c": 6,
+                "accept": 1708,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 585537,
+                "mad": 192,
+                "sigma": 284.6592,
+                "c": 4,
+                "accept": 1139,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 585502,
+                    "median": 585537,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 585644,
+                    "median": 585577,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 585420,
+                    "median": 585455,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 585491,
+                    "median": 585538,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 585502,
+                    "median": 585537,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 585644,
+                    "median": 585577,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 585420,
+                    "median": 585455,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 585491,
+                    "median": 585538,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 585502,
+                    "mean_b": 585644,
+                    "median_a": 585537,
+                    "median_b": 585577,
+                    "mad_a": 192,
+                    "mad_b": 365,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 71,
+                    "ks_ge": 20,
+                    "ks_n": 21,
+                    "p": 0.28169,
+                    "ks_p": 0.952381
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 585502,
+                    "mean_b": 585420,
+                    "median_a": 585537,
+                    "median_b": 585455,
+                    "mad_a": 192,
+                    "mad_b": 188,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 42,
+                    "ks_ge": 20,
+                    "ks_n": 21,
+                    "p": 0.47619,
+                    "ks_p": 0.952381
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 585502,
+                    "mean_b": 585491,
+                    "median_a": 585537,
+                    "median_b": 585538,
+                    "mad_a": 192,
+                    "mad_b": 135,
+                    "ks_dn": 3,
+                    "mean_ge": 20,
+                    "mean_n": 22,
+                    "ks_ge": 20,
+                    "ks_n": 20,
+                    "p": 0.909091,
+                    "ks_p": 1
+                }
+            ]
+        },
+        {
+            "name": "X25519-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 197718919,
+                "mad": 1036,
+                "sigma": 1535.9736,
+                "c": 6,
+                "accept": 9216,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 197718919,
+                "mad": 1036,
+                "sigma": 1535.9736,
+                "c": 4,
+                "accept": 6144,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 197719022,
+                    "median": 197718919,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 197719035,
+                    "median": 197718827,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 197719241,
+                    "median": 197719302,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 197719158,
+                    "median": 197719055,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 197719022,
+                    "median": 197718919,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 197719035,
+                    "median": 197718827,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 197719241,
+                    "median": 197719302,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 197719158,
+                    "median": 197719055,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 197719022,
+                    "mean_b": 197719035,
+                    "median_a": 197718919,
+                    "median_b": 197718827,
+                    "mad_a": 1036,
+                    "mad_b": 770,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 20,
+                    "ks_ge": 20,
+                    "ks_n": 22,
+                    "p": 1,
+                    "ks_p": 0.909091
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 197719022,
+                    "mean_b": 197719241,
+                    "median_a": 197718919,
+                    "median_b": 197719302,
+                    "mad_a": 1036,
+                    "mad_b": 1093,
+                    "ks_dn": 6,
+                    "mean_ge": 20,
+                    "mean_n": 39,
+                    "ks_ge": 20,
+                    "ks_n": 32,
+                    "p": 0.512821,
+                    "ks_p": 0.625
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 197719022,
+                    "mean_b": 197719158,
+                    "median_a": 197718919,
+                    "median_b": 197719055,
+                    "mad_a": 1036,
+                    "mad_b": 730,
+                    "ks_dn": 6,
+                    "mean_ge": 20,
+                    "mean_n": 32,
+                    "ks_ge": 20,
+                    "ks_n": 28,
+                    "p": 0.625,
+                    "ks_p": 0.714286
+                }
+            ]
+        },
+        {
+            "name": "P256-KG-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 66673213,
+                "mad": 1564,
+                "sigma": 2318.7864,
+                "c": 6,
+                "accept": 13913,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 66673213,
+                "mad": 1564,
+                "sigma": 2318.7864,
+                "c": 4,
+                "accept": 9275,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 66673214,
+                    "median": 66673213,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 66673548,
+                    "median": 66673337,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 66673248,
+                    "median": 66673185,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 66673229,
+                    "median": 66673547,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 66673214,
+                    "median": 66673213,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 66673548,
+                    "median": 66673337,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 66673248,
+                    "median": 66673185,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 66673229,
+                    "median": 66673547,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 66673214,
+                    "mean_b": 66673548,
+                    "median_a": 66673213,
+                    "median_b": 66673337,
+                    "mad_a": 1564,
+                    "mad_b": 1174,
+                    "ks_dn": 6,
+                    "mean_ge": 20,
+                    "mean_n": 42,
+                    "ks_ge": 20,
+                    "ks_n": 27,
+                    "p": 0.47619,
+                    "ks_p": 0.740741
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 66673214,
+                    "mean_b": 66673248,
+                    "median_a": 66673213,
+                    "median_b": 66673185,
+                    "mad_a": 1564,
+                    "mad_b": 912,
+                    "ks_dn": 6,
+                    "mean_ge": 20,
+                    "mean_n": 23,
+                    "ks_ge": 20,
+                    "ks_n": 27,
+                    "p": 0.869565,
+                    "ks_p": 0.740741
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 66673214,
+                    "mean_b": 66673229,
+                    "median_a": 66673213,
+                    "median_b": 66673547,
+                    "mad_a": 1564,
+                    "mad_b": 857,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 21,
+                    "ks_ge": 20,
+                    "ks_n": 23,
+                    "p": 0.952381,
+                    "ks_p": 0.869565
+                }
+            ]
+        },
+        {
+            "name": "P256-DH-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 147207231,
+                "mad": 6434,
+                "sigma": 9539.0484,
+                "c": 6,
+                "accept": 57234,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 147207231,
+                "mad": 6434,
+                "sigma": 9539.0484,
+                "c": 4,
+                "accept": 38156,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 147204783,
+                    "median": 147207231,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 147204424,
+                    "median": 147207643,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 147201497,
+                    "median": 147200941,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 147208392,
+                    "median": 147209958,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 147204783,
+                    "median": 147207231,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 147204424,
+                    "median": 147207643,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 147201497,
+                    "median": 147200941,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 147208392,
+                    "median": 147209958,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 147204783,
+                    "mean_b": 147204424,
+                    "median_a": 147207231,
+                    "median_b": 147207643,
+                    "mad_a": 6434,
+                    "mad_b": 5977,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 23,
+                    "ks_ge": 20,
+                    "ks_n": 20,
+                    "p": 0.869565,
+                    "ks_p": 1
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 147204783,
+                    "mean_b": 147201497,
+                    "median_a": 147207231,
+                    "median_b": 147200941,
+                    "mad_a": 6434,
+                    "mad_b": 6625,
+                    "ks_dn": 9,
+                    "mean_ge": 20,
+                    "mean_n": 179,
+                    "ks_ge": 20,
+                    "ks_n": 123,
+                    "p": 0.111732,
+                    "ks_p": 0.162602
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 147204783,
+                    "mean_b": 147208392,
+                    "median_a": 147207231,
+                    "median_b": 147209958,
+                    "mad_a": 6434,
+                    "mad_b": 5612,
+                    "ks_dn": 7,
+                    "mean_ge": 20,
+                    "mean_n": 277,
+                    "ks_ge": 20,
+                    "ks_n": 47,
+                    "p": 0.072202,
+                    "ks_p": 0.425532
+                }
+            ]
+        },
+        {
+            "name": "P256-SG-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 98345216,
+                "mad": 1103,
+                "sigma": 1635.3078,
+                "c": 6,
+                "accept": 9812,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 98345216,
+                "mad": 1103,
+                "sigma": 1635.3078,
+                "c": 4,
+                "accept": 6541,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 98345544,
+                    "median": 98345216,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 98345797,
+                    "median": 98346119,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 98346010,
+                    "median": 98346346,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 98346160,
+                    "median": 98346323,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 98345544,
+                    "median": 98345216,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 98345797,
+                    "median": 98346119,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 98346010,
+                    "median": 98346346,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 98346160,
+                    "median": 98346323,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 98345544,
+                    "mean_b": 98345797,
+                    "median_a": 98345216,
+                    "median_b": 98346119,
+                    "mad_a": 1103,
+                    "mad_b": 1409,
+                    "ks_dn": 7,
+                    "mean_ge": 20,
+                    "mean_n": 37,
+                    "ks_ge": 20,
+                    "ks_n": 59,
+                    "p": 0.540541,
+                    "ks_p": 0.338983
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 98345544,
+                    "mean_b": 98346010,
+                    "median_a": 98345216,
+                    "median_b": 98346346,
+                    "mad_a": 1103,
+                    "mad_b": 958,
+                    "ks_dn": 9,
+                    "mean_ge": 20,
+                    "mean_n": 76,
+                    "ks_ge": 20,
+                    "ks_n": 113,
+                    "p": 0.263158,
+                    "ks_p": 0.176991
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 98345544,
+                    "mean_b": 98346160,
+                    "median_a": 98345216,
+                    "median_b": 98346323,
+                    "mad_a": 1103,
+                    "mad_b": 1213,
+                    "ks_dn": 11,
+                    "mean_ge": 20,
+                    "mean_n": 142,
+                    "ks_ge": 20,
+                    "ks_n": 580,
+                    "p": 0.140845,
+                    "ks_p": 0.034483
+                }
+            ]
+        },
+        {
+            "name": "P384-KG-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 191526193,
+                "mad": 857,
+                "sigma": 1270.5882,
+                "c": 6,
+                "accept": 7624,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 191526193,
+                "mad": 857,
+                "sigma": 1270.5882,
+                "c": 4,
+                "accept": 5082,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 191526300,
+                    "median": 191526193,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 191526121,
+                    "median": 191526031,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 191525637,
+                    "median": 191525612,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 191526017,
+                    "median": 191526017,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 191526300,
+                    "median": 191526193,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 191526121,
+                    "median": 191526031,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 191525637,
+                    "median": 191525612,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 191526017,
+                    "median": 191526017,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 191526300,
+                    "mean_b": 191526121,
+                    "median_a": 191526193,
+                    "median_b": 191526031,
+                    "mad_a": 857,
+                    "mad_b": 724,
+                    "ks_dn": 7,
+                    "mean_ge": 20,
+                    "mean_n": 31,
+                    "ks_ge": 20,
+                    "ks_n": 42,
+                    "p": 0.645161,
+                    "ks_p": 0.47619
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 191526300,
+                    "mean_b": 191525637,
+                    "median_a": 191526193,
+                    "median_b": 191525612,
+                    "mad_a": 857,
+                    "mad_b": 844,
+                    "ks_dn": 9,
+                    "mean_ge": 20,
+                    "mean_n": 398,
+                    "ks_ge": 20,
+                    "ks_n": 119,
+                    "p": 0.050251,
+                    "ks_p": 0.168067
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 191526300,
+                    "mean_b": 191526017,
+                    "median_a": 191526193,
+                    "median_b": 191526017,
+                    "mad_a": 857,
+                    "mad_b": 572,
+                    "ks_dn": 9,
+                    "mean_ge": 20,
+                    "mean_n": 46,
+                    "ks_ge": 20,
+                    "ks_n": 87,
+                    "p": 0.434783,
+                    "ks_p": 0.229885
+                }
+            ]
+        },
+        {
+            "name": "P384-DH-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 421815031,
+                "mad": 2916,
+                "sigma": 4323.2616,
+                "c": 6,
+                "accept": 25940,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 421815031,
+                "mad": 2916,
+                "sigma": 4323.2616,
+                "c": 4,
+                "accept": 17293,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 421814955,
+                    "median": 421815031,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 421815364,
+                    "median": 421815884,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 421815784,
+                    "median": 421816154,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 421814953,
+                    "median": 421815882,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 421814955,
+                    "median": 421815031,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 421815364,
+                    "median": 421815884,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 421815784,
+                    "median": 421816154,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 421814953,
+                    "median": 421815882,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 421814955,
+                    "mean_b": 421815364,
+                    "median_a": 421815031,
+                    "median_b": 421815884,
+                    "mad_a": 2916,
+                    "mad_b": 2933,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 25,
+                    "ks_ge": 20,
+                    "ks_n": 21,
+                    "p": 0.8,
+                    "ks_p": 0.952381
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 421814955,
+                    "mean_b": 421815784,
+                    "median_a": 421815031,
+                    "median_b": 421816154,
+                    "mad_a": 2916,
+                    "mad_b": 2946,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 43,
+                    "ks_ge": 20,
+                    "ks_n": 25,
+                    "p": 0.465116,
+                    "ks_p": 0.8
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 421814955,
+                    "mean_b": 421814953,
+                    "median_a": 421815031,
+                    "median_b": 421815882,
+                    "mad_a": 2916,
+                    "mad_b": 3383,
+                    "ks_dn": 3,
+                    "mean_ge": 20,
+                    "mean_n": 20,
+                    "ks_ge": 20,
+                    "ks_n": 20,
+                    "p": 1,
+                    "ks_p": 1
+                }
+            ]
+        },
+        {
+            "name": "P384-SG-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 320960541,
+                "mad": 1248,
+                "sigma": 1850.2848,
+                "c": 6,
+                "accept": 11102,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 320960541,
+                "mad": 1248,
+                "sigma": 1850.2848,
+                "c": 4,
+                "accept": 7401,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 320960115,
+                    "median": 320960541,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 320959496,
+                    "median": 320959533,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 320960112,
+                    "median": 320960041,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 320959699,
+                    "median": 320959934,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 320960115,
+                    "median": 320960541,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 320959496,
+                    "median": 320959533,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 320960112,
+                    "median": 320960041,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 320959699,
+                    "median": 320959934,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 320960115,
+                    "mean_b": 320959496,
+                    "median_a": 320960541,
+                    "median_b": 320959533,
+                    "mad_a": 1248,
+                    "mad_b": 1812,
+                    "ks_dn": 8,
+                    "mean_ge": 20,
+                    "mean_n": 54,
+                    "ks_ge": 20,
+                    "ks_n": 76,
+                    "p": 0.37037,
+                    "ks_p": 0.263158
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 320960115,
+                    "mean_b": 320960112,
+                    "median_a": 320960541,
+                    "median_b": 320960041,
+                    "mad_a": 1248,
+                    "mad_b": 1990,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 20,
+                    "ks_ge": 20,
+                    "ks_n": 20,
+                    "p": 1,
+                    "ks_p": 1
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 320960115,
+                    "mean_b": 320959699,
+                    "median_a": 320960541,
+                    "median_b": 320959934,
+                    "mad_a": 1248,
+                    "mad_b": 1484,
+                    "ks_dn": 7,
+                    "mean_ge": 20,
+                    "mean_n": 60,
+                    "ks_ge": 20,
+                    "ks_n": 43,
+                    "p": 0.333333,
+                    "ks_p": 0.465116
+                }
+            ]
+        },
+        {
+            "name": "MLKEM768-D-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 74569269,
+                "mad": 1129,
+                "sigma": 1673.8554,
+                "c": 6,
+                "accept": 10043,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 74569269,
+                "mad": 1129,
+                "sigma": 1673.8554,
+                "c": 4,
+                "accept": 6695,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 74569204,
+                    "median": 74569269,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 74569501,
+                    "median": 74569816,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 74569127,
+                    "median": 74569301,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 74569200,
+                    "median": 74568955,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 74569204,
+                    "median": 74569269,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 74569501,
+                    "median": 74569816,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 74569127,
+                    "median": 74569301,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 74569200,
+                    "median": 74568955,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 74569204,
+                    "mean_b": 74569501,
+                    "median_a": 74569269,
+                    "median_b": 74569816,
+                    "mad_a": 1129,
+                    "mad_b": 689,
+                    "ks_dn": 6,
+                    "mean_ge": 20,
+                    "mean_n": 39,
+                    "ks_ge": 20,
+                    "ks_n": 38,
+                    "p": 0.512821,
+                    "ks_p": 0.526316
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 74569204,
+                    "mean_b": 74569127,
+                    "median_a": 74569269,
+                    "median_b": 74569301,
+                    "mad_a": 1129,
+                    "mad_b": 702,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 25,
+                    "ks_ge": 20,
+                    "ks_n": 27,
+                    "p": 0.8,
+                    "ks_p": 0.740741
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 74569204,
+                    "mean_b": 74569200,
+                    "median_a": 74569269,
+                    "median_b": 74568955,
+                    "mad_a": 1129,
+                    "mad_b": 730,
+                    "ks_dn": 6,
+                    "mean_ge": 20,
+                    "mean_n": 20,
+                    "ks_ge": 20,
+                    "ks_n": 29,
+                    "p": 1,
+                    "ks_p": 0.689655
+                }
+            ]
+        },
+        {
+            "name": "HYB-FIN-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 272306436,
+                "mad": 1423,
+                "sigma": 2109.7398,
+                "c": 6,
+                "accept": 12658,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 272306436,
+                "mad": 1423,
+                "sigma": 2109.7398,
+                "c": 4,
+                "accept": 8439,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 272306281,
+                    "median": 272306436,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 272306039,
+                    "median": 272306000,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 272305323,
+                    "median": 272305110,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 272305473,
+                    "median": 272305574,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 272306281,
+                    "median": 272306436,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 272306039,
+                    "median": 272306000,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 272305323,
+                    "median": 272305110,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 272305473,
+                    "median": 272305574,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 272306281,
+                    "mean_b": 272306039,
+                    "median_a": 272306436,
+                    "median_b": 272306000,
+                    "mad_a": 1423,
+                    "mad_b": 1262,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 35,
+                    "ks_ge": 20,
+                    "ks_n": 25,
+                    "p": 0.571429,
+                    "ks_p": 0.8
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 272306281,
+                    "mean_b": 272305323,
+                    "median_a": 272306436,
+                    "median_b": 272305110,
+                    "mad_a": 1423,
+                    "mad_b": 1483,
+                    "ks_dn": 9,
+                    "mean_ge": 20,
+                    "mean_n": 203,
+                    "ks_ge": 20,
+                    "ks_n": 121,
+                    "p": 0.098522,
+                    "ks_p": 0.165289
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 272306281,
+                    "mean_b": 272305473,
+                    "median_a": 272306436,
+                    "median_b": 272305574,
+                    "mad_a": 1423,
+                    "mad_b": 1396,
+                    "ks_dn": 8,
+                    "mean_ge": 20,
+                    "mean_n": 243,
+                    "ks_ge": 20,
+                    "ks_n": 72,
+                    "p": 0.082305,
+                    "ks_p": 0.277778
+                }
+            ]
+        },
+        {
+            "name": "SHA3-256-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 1956313,
+                "mad": 250,
+                "sigma": 370.65,
+                "c": 6,
+                "accept": 2224,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 1956313,
+                "mad": 250,
+                "sigma": 370.65,
+                "c": 4,
+                "accept": 1483,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 1956373,
+                    "median": 1956313,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1956398,
+                    "median": 1956305,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1956406,
+                    "median": 1956320,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1956280,
+                    "median": 1956238,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 1956373,
+                    "median": 1956313,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1956398,
+                    "median": 1956305,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1956406,
+                    "median": 1956320,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1956280,
+                    "median": 1956238,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 1956373,
+                    "mean_b": 1956398,
+                    "median_a": 1956313,
+                    "median_b": 1956305,
+                    "mad_a": 250,
+                    "mad_b": 288,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 29,
+                    "ks_ge": 20,
+                    "ks_n": 26,
+                    "p": 0.689655,
+                    "ks_p": 0.769231
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 1956373,
+                    "mean_b": 1956406,
+                    "median_a": 1956313,
+                    "median_b": 1956320,
+                    "mad_a": 250,
+                    "mad_b": 226,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 31,
+                    "ks_ge": 20,
+                    "ks_n": 20,
+                    "p": 0.645161,
+                    "ks_p": 1
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 1956373,
+                    "mean_b": 1956280,
+                    "median_a": 1956313,
+                    "median_b": 1956238,
+                    "mad_a": 250,
+                    "mad_b": 295,
+                    "ks_dn": 6,
+                    "mean_ge": 20,
+                    "mean_n": 62,
+                    "ks_ge": 20,
+                    "ks_n": 41,
+                    "p": 0.322581,
+                    "ks_p": 0.487805
+                }
+            ]
+        },
+        {
+            "name": "MLKEM512-D-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 47314779,
+                "mad": 788,
+                "sigma": 1168.2888,
+                "c": 6,
+                "accept": 7010,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 47314779,
+                "mad": 788,
+                "sigma": 1168.2888,
+                "c": 4,
+                "accept": 4673,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 47314658,
+                    "median": 47314779,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 47314827,
+                    "median": 47314756,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 47314174,
+                    "median": 47314226,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 47314803,
+                    "median": 47314709,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 47314658,
+                    "median": 47314779,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 47314827,
+                    "median": 47314756,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 47314174,
+                    "median": 47314226,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 47314803,
+                    "median": 47314709,
+                    "trend": "-",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 47314658,
+                    "mean_b": 47314827,
+                    "median_a": 47314779,
+                    "median_b": 47314756,
+                    "mad_a": 788,
+                    "mad_b": 903,
+                    "ks_dn": 6,
+                    "mean_ge": 20,
+                    "mean_n": 32,
+                    "ks_ge": 20,
+                    "ks_n": 30,
+                    "p": 0.625,
+                    "ks_p": 0.666667
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 47314658,
+                    "mean_b": 47314174,
+                    "median_a": 47314779,
+                    "median_b": 47314226,
+                    "mad_a": 788,
+                    "mad_b": 651,
+                    "ks_dn": 10,
+                    "mean_ge": 20,
+                    "mean_n": 182,
+                    "ks_ge": 20,
+                    "ks_n": 146,
+                    "p": 0.10989,
+                    "ks_p": 0.136986
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 47314658,
+                    "mean_b": 47314803,
+                    "median_a": 47314779,
+                    "median_b": 47314709,
+                    "mad_a": 788,
+                    "mad_b": 773,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 34,
+                    "ks_ge": 20,
+                    "ks_n": 21,
+                    "p": 0.588235,
+                    "ks_p": 0.952381
+                }
+            ]
+        },
+        {
+            "name": "MLDSA44-KG-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 87728472,
+                "mad": 1056,
+                "sigma": 1565.6256,
+                "c": 6,
+                "accept": 9394,
+                "differential_pass": false
+            },
+            "rigorous": {
+                "median": 87728472,
+                "mad": 1056,
+                "sigma": 1565.6256,
+                "c": 4,
+                "accept": 6263,
+                "differential_pass": false
+            },
+            "classes": {
+                "best": {
+                    "mean": 87728009,
+                    "median": 87728472,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 87728124,
+                    "median": 87728356,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 89659072,
+                    "median": 89658994,
+                    "trend": "+",
+                    "over_percent": 100
+                },
+                "edge": {
+                    "mean": 87084853,
+                    "median": 87085000,
+                    "trend": "-",
+                    "over_percent": 100
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 87728009,
+                    "median": 87728472,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 87728124,
+                    "median": 87728356,
+                    "trend": "-",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 89659072,
+                    "median": 89658994,
+                    "trend": "+",
+                    "over_percent": 100
+                },
+                "edge": {
+                    "mean": 87084853,
+                    "median": 87085000,
+                    "trend": "-",
+                    "over_percent": 100
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 87728009,
+                    "mean_b": 87728124,
+                    "median_a": 87728472,
+                    "median_b": 87728356,
+                    "mad_a": 1056,
+                    "mad_b": 1409,
+                    "ks_dn": 4,
+                    "mean_ge": 20,
+                    "mean_n": 27,
+                    "ks_ge": 20,
+                    "ks_n": 21,
+                    "p": 0.740741,
+                    "ks_p": 0.952381
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 87728009,
+                    "mean_b": 89659072,
+                    "median_a": 87728472,
+                    "median_b": 89658994,
+                    "mad_a": 1056,
+                    "mad_b": 922,
+                    "ks_dn": 32,
+                    "mean_ge": 0,
+                    "mean_n": 19999,
+                    "ks_ge": 0,
+                    "ks_n": 19999,
+                    "p": 5.0e-5,
+                    "ks_p": 5.0e-5
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 87728009,
+                    "mean_b": 87084853,
+                    "median_a": 87728472,
+                    "median_b": 87085000,
+                    "mad_a": 1056,
+                    "mad_b": 663,
+                    "ks_dn": 32,
+                    "mean_ge": 0,
+                    "mean_n": 19999,
+                    "ks_ge": 0,
+                    "ks_n": 19999,
+                    "p": 5.0e-5,
+                    "ks_p": 5.0e-5
+                }
+            ]
+        },
+        {
+            "name": "BYTES16-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 1404,
+                "mad": 14,
+                "sigma": 20.7564,
+                "c": 6,
+                "accept": 125,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 1404,
+                "mad": 14,
+                "sigma": 20.7564,
+                "c": 4,
+                "accept": 83,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 1407,
+                    "median": 1404,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1419,
+                    "median": 1423,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1410,
+                    "median": 1409,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "edge": {
+                    "mean": 1412,
+                    "median": 1415,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 1407,
+                    "median": 1404,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 1419,
+                    "median": 1423,
+                    "trend": "+",
+                    "over_percent": 0
+                },
+                "random": {
+                    "mean": 1410,
+                    "median": 1409,
+                    "trend": "+",
+                    "over_percent": 3.12
+                },
+                "edge": {
+                    "mean": 1412,
+                    "median": 1415,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 1407,
+                    "mean_b": 1419,
+                    "median_a": 1404,
+                    "median_b": 1423,
+                    "mad_a": 14,
+                    "mad_b": 14,
+                    "ks_dn": 12,
+                    "mean_ge": 20,
+                    "mean_n": 2231,
+                    "ks_ge": 20,
+                    "ks_n": 1485,
+                    "p": 0.008965,
+                    "ks_p": 0.013468
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 1407,
+                    "mean_b": 1410,
+                    "median_a": 1404,
+                    "median_b": 1409,
+                    "mad_a": 14,
+                    "mad_b": 15,
+                    "ks_dn": 9,
+                    "mean_ge": 20,
+                    "mean_n": 34,
+                    "ks_ge": 20,
+                    "ks_n": 115,
+                    "p": 0.588235,
+                    "ks_p": 0.173913
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 1407,
+                    "mean_b": 1412,
+                    "median_a": 1404,
+                    "median_b": 1415,
+                    "mad_a": 14,
+                    "mad_b": 15,
+                    "ks_dn": 9,
+                    "mean_ge": 20,
+                    "mean_n": 72,
+                    "ks_ge": 20,
+                    "ks_n": 153,
+                    "p": 0.277778,
+                    "ks_p": 0.130719
+                }
+            ]
+        },
+        {
+            "name": "LEAKCTL-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 967,
+                "mad": 19,
+                "sigma": 28.1694,
+                "c": 6,
+                "accept": 169,
+                "differential_pass": false
+            },
+            "rigorous": {
+                "median": 967,
+                "mad": 19,
+                "sigma": 28.1694,
+                "c": 4,
+                "accept": 113,
+                "differential_pass": false
+            },
+            "classes": {
+                "best": {
+                    "mean": 958,
+                    "median": 967,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 4482,
+                    "median": 4502,
+                    "trend": "+",
+                    "over_percent": 100
+                },
+                "random": {
+                    "mean": 2635,
+                    "median": 2626,
+                    "trend": "+",
+                    "over_percent": 90.62
+                },
+                "edge": {
+                    "mean": 967,
+                    "median": 984,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 958,
+                    "median": 967,
+                    "trend": "=",
+                    "over_percent": 0
+                },
+                "worst": {
+                    "mean": 4482,
+                    "median": 4502,
+                    "trend": "+",
+                    "over_percent": 100
+                },
+                "random": {
+                    "mean": 2635,
+                    "median": 2626,
+                    "trend": "+",
+                    "over_percent": 90.62
+                },
+                "edge": {
+                    "mean": 967,
+                    "median": 984,
+                    "trend": "+",
+                    "over_percent": 0
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 958,
+                    "mean_b": 4482,
+                    "median_a": 967,
+                    "median_b": 4502,
+                    "mad_a": 19,
+                    "mad_b": 3,
+                    "ks_dn": 32,
+                    "mean_ge": 0,
+                    "mean_n": 19999,
+                    "ks_ge": 0,
+                    "ks_n": 19999,
+                    "p": 5.0e-5,
+                    "ks_p": 5.0e-5
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 958,
+                    "mean_b": 2635,
+                    "median_a": 967,
+                    "median_b": 2626,
+                    "mad_a": 19,
+                    "mad_b": 701,
+                    "ks_dn": 29,
+                    "mean_ge": 0,
+                    "mean_n": 19999,
+                    "ks_ge": 0,
+                    "ks_n": 19999,
+                    "p": 5.0e-5,
+                    "ks_p": 5.0e-5
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 958,
+                    "mean_b": 967,
+                    "median_a": 967,
+                    "median_b": 984,
+                    "mad_a": 19,
+                    "mad_b": 3,
+                    "ks_dn": 12,
+                    "mean_ge": 20,
+                    "mean_n": 142,
+                    "ks_ge": 20,
+                    "ks_n": 1539,
+                    "p": 0.140845,
+                    "ks_p": 0.012995
+                }
+            ]
+        },
+        {
+            "name": "GCMTAG-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 1809835,
+                "mad": 624,
+                "sigma": 925.1424,
+                "c": 6,
+                "accept": 5551,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 1809835,
+                "mad": 624,
+                "sigma": 925.1424,
+                "c": 4,
+                "accept": 3701,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 1793176,
+                    "median": 1809835,
+                    "trend": "=",
+                    "over_percent": 15.62
+                },
+                "worst": {
+                    "mean": 2031594,
+                    "median": 1809987,
+                    "trend": "+",
+                    "over_percent": 18.75
+                },
+                "random": {
+                    "mean": 1786984,
+                    "median": 1809758,
+                    "trend": "-",
+                    "over_percent": 18.75
+                },
+                "edge": {
+                    "mean": 2039539,
+                    "median": 1810117,
+                    "trend": "+",
+                    "over_percent": 15.62
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 1793176,
+                    "median": 1809835,
+                    "trend": "=",
+                    "over_percent": 31.25
+                },
+                "worst": {
+                    "mean": 2031594,
+                    "median": 1809987,
+                    "trend": "+",
+                    "over_percent": 31.25
+                },
+                "random": {
+                    "mean": 1786984,
+                    "median": 1809758,
+                    "trend": "-",
+                    "over_percent": 28.12
+                },
+                "edge": {
+                    "mean": 2039539,
+                    "median": 1810117,
+                    "trend": "+",
+                    "over_percent": 21.87
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 1793176,
+                    "mean_b": 2031594,
+                    "median_a": 1809835,
+                    "median_b": 1809987,
+                    "mad_a": 624,
+                    "mad_b": 724,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 63,
+                    "ks_ge": 20,
+                    "ks_n": 21,
+                    "p": 0.31746,
+                    "ks_p": 0.952381
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 1793176,
+                    "mean_b": 1786984,
+                    "median_a": 1809835,
+                    "median_b": 1809758,
+                    "mad_a": 624,
+                    "mad_b": 680,
+                    "ks_dn": 5,
+                    "mean_ge": 20,
+                    "mean_n": 26,
+                    "ks_ge": 20,
+                    "ks_n": 23,
+                    "p": 0.769231,
+                    "ks_p": 0.869565
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 1793176,
+                    "mean_b": 2039539,
+                    "median_a": 1809835,
+                    "median_b": 1810117,
+                    "mad_a": 624,
+                    "mad_b": 487,
+                    "ks_dn": 7,
+                    "mean_ge": 20,
+                    "mean_n": 112,
+                    "ks_ge": 20,
+                    "ks_n": 48,
+                    "p": 0.178571,
+                    "ks_p": 0.416667
+                }
+            ]
+        },
+        {
+            "name": "CCMTAG-CYC",
+            "reps": 1,
+            "samples": 32,
+            "robust": {
+                "median": 1710394,
+                "mad": 510,
+                "sigma": 756.126,
+                "c": 6,
+                "accept": 4537,
+                "differential_pass": true
+            },
+            "rigorous": {
+                "median": 1710394,
+                "mad": 510,
+                "sigma": 756.126,
+                "c": 4,
+                "accept": 3025,
+                "differential_pass": true
+            },
+            "classes": {
+                "best": {
+                    "mean": 1816068,
+                    "median": 1710394,
+                    "trend": "=",
+                    "over_percent": 18.75
+                },
+                "worst": {
+                    "mean": 1694832,
+                    "median": 1710358,
+                    "trend": "-",
+                    "over_percent": 15.62
+                },
+                "random": {
+                    "mean": 1811128,
+                    "median": 1709972,
+                    "trend": "-",
+                    "over_percent": 21.87
+                },
+                "edge": {
+                    "mean": 1931720,
+                    "median": 1710289,
+                    "trend": "-",
+                    "over_percent": 18.75
+                }
+            },
+            "rigorous_classes": {
+                "best": {
+                    "mean": 1816068,
+                    "median": 1710394,
+                    "trend": "=",
+                    "over_percent": 25
+                },
+                "worst": {
+                    "mean": 1694832,
+                    "median": 1710358,
+                    "trend": "-",
+                    "over_percent": 28.12
+                },
+                "random": {
+                    "mean": 1811128,
+                    "median": 1709972,
+                    "trend": "-",
+                    "over_percent": 31.25
+                },
+                "edge": {
+                    "mean": 1931720,
+                    "median": 1710289,
+                    "trend": "-",
+                    "over_percent": 25
+                }
+            },
+            "comparisons": [
+                {
+                    "a": "best",
+                    "b": "worst",
+                    "mean_a": 1816068,
+                    "mean_b": 1694832,
+                    "median_a": 1710394,
+                    "median_b": 1710358,
+                    "mad_a": 510,
+                    "mad_b": 583,
+                    "ks_dn": 6,
+                    "mean_ge": 20,
+                    "mean_n": 32,
+                    "ks_ge": 20,
+                    "ks_n": 23,
+                    "p": 0.625,
+                    "ks_p": 0.869565
+                },
+                {
+                    "a": "best",
+                    "b": "random",
+                    "mean_a": 1816068,
+                    "mean_b": 1811128,
+                    "median_a": 1710394,
+                    "median_b": 1709972,
+                    "mad_a": 510,
+                    "mad_b": 832,
+                    "ks_dn": 8,
+                    "mean_ge": 20,
+                    "mean_n": 23,
+                    "ks_ge": 20,
+                    "ks_n": 104,
+                    "p": 0.869565,
+                    "ks_p": 0.192308
+                },
+                {
+                    "a": "best",
+                    "b": "edge",
+                    "mean_a": 1816068,
+                    "mean_b": 1931720,
+                    "median_a": 1710394,
+                    "median_b": 1710289,
+                    "mad_a": 510,
+                    "mad_b": 357,
+                    "ks_dn": 7,
+                    "mean_ge": 20,
+                    "mean_n": 22,
+                    "ks_ge": 20,
+                    "ks_n": 41,
+                    "p": 0.909091,
+                    "ks_p": 0.487805
+                }
+            ]
+        }
+    ],
+    "capture_id": "016f04e7bf02",
+    "captured_at": "2026-12-07T05:15:43+00:00",
+    "collector": {
+        "name": "CagsCalcLabs browser capture",
+        "version": "2",
+        "webtilp_commit": "4617f02dde021bb63a766a86fbbc696114b67070",
+        "lwip_commit": "d355e5921e6a57d9e2f05e0748d617253d12ff0c",
+        "ctstats_commit": "34f2c20d12a650f17567d7f4afe24f2da50253ed",
+        "runtime_version": "4.0.0",
+        "library_version_byte": 6,
+        "xtiming_asset_sha256": "969f4f4dc55db4bd3727d4829c46a72a1b095fe8283aecab9ab73e637ada6e65",
+        "capture_bundle": "capture-builds"
+    }
+}
