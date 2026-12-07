@@ -4,15 +4,16 @@
   "scope_warning": "The Markov result is a coarse first-order dependence bound, not a complete SP 800-90B non-IID entropy assessment; longer-range dependence can reduce actual min-entropy. Lag-2 through lag-4 results are diagnostics only and do not increase entropy credit.",
   "source_files": [
     "102dfc9cf54b_rngstats.json",
-    "9f273be7377d_rngstats.json"
+    "9f273be7377d_rngstats.json",
+    "bcfc57488732_rngstats.json"
   ],
   "scopes": [
     {
       "scope": "All models",
-      "profiles": 2,
-      "windows": 16,
-      "samples": 524288,
-      "marginal_h_lower_99_bits_per_raw_bit": 0.8882413762602083,
+      "profiles": 3,
+      "windows": 24,
+      "samples": 786432,
+      "marginal_h_lower_99_bits_per_raw_bit": 0.31637804725573226,
       "worst_window_lag1_phi": 0.03018632081765385,
       "max_abs_lag1_phi": 0.03018632081765385,
       "worst_lag_correlations": {
@@ -25,7 +26,7 @@
       "worst_lag2_correlation_heuristic": 0.024931929121388086,
       "worst_lag3_correlation_heuristic": 0.02274274829254097,
       "worst_lag4_correlation_heuristic": 0.03150960442227124,
-      "projected_lag_screen_windows": 16,
+      "projected_lag_screen_windows": 24,
       "projected_lag_screen_failures": 0,
       "health_profile_windows": 0,
       "health_tests_evaluated_mask": null,
@@ -40,9 +41,9 @@
       "window_lag4_failures": 0,
       "distribution_windows": 0,
       "distribution_failures": 0,
-      "markov_h_lower_99_bits_per_raw_bit": 0.8421064771706274,
-      "first_order_dependency_factor": 0.9480604030361385,
-      "conservative_h_bits_per_raw_bit": 0.8421064771706274,
+      "markov_h_lower_99_bits_per_raw_bit": 0.31561356165217946,
+      "first_order_dependency_factor": 0.9975836325870775,
+      "conservative_h_bits_per_raw_bit": 0.31561356165217946,
       "distributions": {
         "marginal_h": [
           0.9356747395723723,
@@ -60,7 +61,15 @@
           0.9328155772522396,
           0.9481030228553681,
           0.9533776360686114,
-          0.9602982772643132
+          0.9602982772643132,
+          0.31931044173971806,
+          0.3396821695791696,
+          0.335660772013901,
+          0.3320898774977164,
+          0.3370366488476833,
+          0.354156219441616,
+          0.32891130025048143,
+          0.31637804725573226
         ],
         "lag1_phi": [
           0.019025961029535896,
@@ -78,7 +87,15 @@
           0.012412781943726166,
           0.011313201007099878,
           0.01696218918869141,
-          0.02041606033658057
+          0.02041606033658057,
+          -0.0011864054224285867,
+          -0.0009966411448814414,
+          0.003923648953524021,
+          -0.001755673154455229,
+          -0.005277984438875856,
+          -0.007274882767535943,
+          -0.0004381594783814663,
+          -0.00384315104438591
         ],
         "max_abs_lag_correlation": [
           0.019024140599545936,
@@ -96,7 +113,15 @@
           0.012414868876945762,
           0.01653742968287364,
           0.016963328301687675,
-          0.020416890058761794
+          0.020416890058761794,
+          0.016152887378931502,
+          0.007061268479507055,
+          0.00899215046166102,
+          0.008251655207283437,
+          0.01446523555855872,
+          0.016784818055729955,
+          0.015134513999597976,
+          0.006518211866735069
         ],
         "conservative_h": [
           0.9006217643454772,
@@ -114,7 +139,94 @@
           0.9064402257210382,
           0.9225574682950571,
           0.9200436842227111,
-          0.9219545176839096
+          0.9219545176839096,
+          0.3175720478276368,
+          0.33778138256785906,
+          0.33190527736693964,
+          0.33047735415472784,
+          0.3368041947472921,
+          0.354156219441616,
+          0.32687996254670787,
+          0.31561356165217946
+        ]
+      }
+    },
+    {
+      "scope": "TI-84 Plus CE / AA",
+      "profiles": 1,
+      "windows": 8,
+      "samples": 262144,
+      "marginal_h_lower_99_bits_per_raw_bit": 0.31637804725573226,
+      "worst_window_lag1_phi": -0.007274882767535943,
+      "max_abs_lag1_phi": 0.007274882767535943,
+      "worst_lag_correlations": {
+        "1": -0.007296769762988875,
+        "2": 0.011113627330081477,
+        "3": 0.016152887378931502,
+        "4": 0.016784818055729955
+      },
+      "worst_lag1_correlation_heuristic": -0.007296769762988875,
+      "worst_lag2_correlation_heuristic": 0.011113627330081477,
+      "worst_lag3_correlation_heuristic": 0.016152887378931502,
+      "worst_lag4_correlation_heuristic": 0.016784818055729955,
+      "projected_lag_screen_windows": 8,
+      "projected_lag_screen_failures": 0,
+      "health_profile_windows": 0,
+      "health_tests_evaluated_mask": null,
+      "health_tests_passed_mask": null,
+      "rct_failures": 0,
+      "apt_windows": 0,
+      "apt_failures": 0,
+      "startup_marginal_failures": 0,
+      "window_lag1_failures": 0,
+      "window_lag2_failures": 0,
+      "window_lag3_failures": 0,
+      "window_lag4_failures": 0,
+      "distribution_windows": 0,
+      "distribution_failures": 0,
+      "markov_h_lower_99_bits_per_raw_bit": 0.31561356165217946,
+      "first_order_dependency_factor": 0.9975836325870775,
+      "conservative_h_bits_per_raw_bit": 0.31561356165217946,
+      "distributions": {
+        "marginal_h": [
+          0.31931044173971806,
+          0.3396821695791696,
+          0.335660772013901,
+          0.3320898774977164,
+          0.3370366488476833,
+          0.354156219441616,
+          0.32891130025048143,
+          0.31637804725573226
+        ],
+        "lag1_phi": [
+          -0.0011864054224285867,
+          -0.0009966411448814414,
+          0.003923648953524021,
+          -0.001755673154455229,
+          -0.005277984438875856,
+          -0.007274882767535943,
+          -0.0004381594783814663,
+          -0.00384315104438591
+        ],
+        "max_abs_lag_correlation": [
+          0.016152887378931502,
+          0.007061268479507055,
+          0.00899215046166102,
+          0.008251655207283437,
+          0.01446523555855872,
+          0.016784818055729955,
+          0.015134513999597976,
+          0.006518211866735069
+        ],
+        "conservative_h": [
+          0.3175720478276368,
+          0.33778138256785906,
+          0.33190527736693964,
+          0.33047735415472784,
+          0.3368041947472921,
+          0.354156219441616,
+          0.32687996254670787,
+          0.31561356165217946
         ]
       }
     },
