@@ -447,7 +447,7 @@ static void cmp_record(const char *name, const struct primitive_result *result)
         return;
     cmp_rows[cmp_row_count].name = name;
     cmp_rows[cmp_row_count].role = !strcmp(name, "LEAKCTL-CYC") ? CMP_CONTROL :
-                                   !strcmp(name, "MLDSA44-KG") ? CMP_INFORMATIONAL : CMP_GRADED;
+                                   !strcmp(name, "MLDSA44-KG-CYC") ? CMP_INFORMATIONAL : CMP_GRADED;
     for (c = 0; c < TIMING_CLASS_COUNT; c++)
     {
         if (c == TIMING_CALIB_CLASS)
@@ -576,7 +576,10 @@ static void timing_log_end(void)
 
 static void timing_logf(const char *fmt, ...)
 {
-    char line[192];
+    /* Longest line is a cmp line with every field at its maximum width
+     * (about 260 bytes); a truncated line loses its newline and corrupts
+     * the log, so leave headroom. */
+    char line[320];
     int written;
     va_list args;
 

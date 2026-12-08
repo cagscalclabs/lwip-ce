@@ -1095,6 +1095,70 @@ def build_timing_appendix(timing_stats_dir: Path) -> str:
     def p_text(value: float) -> str:
         return TIMING.format_p(value).replace("<", "$<$")
 
+    # Verdict summary: the CI gate's own grade (summarize_primitive/grade)
+    # over every capture, so the appendix and the gate cannot disagree.
+    verdict_labels = {
+        "no-difference": "No difference detected",
+        "investigate": "Investigation required (not reproduced)",
+        "reproducible": "Reproducible timing distinction",
+        "pass": "Pass (legacy threshold)",
+        "warn": "Warn (legacy threshold)",
+        "fail": "Fail (legacy threshold)",
+        "control-detected": "Control detected",
+        "control-missed": "Control not detected",
+        "informational": "Informational (not graded)",
+    }
+    bad_verdicts = {"reproducible", "fail", "control-missed"}
+    warn_verdicts = {"investigate", "warn"}
+    summary_header = (
+        "\\textbf{Primitive} & \\textbf{Captures} & \\textbf{Captures flagged} & "
+        "\\textbf{Strongest pair} & \\textbf{Holm p} & \\textbf{Holm KS p} & "
+        "\\textbf{Verdict} \\\\"
+    )
+    summary_spec = (
+        "@{}>{ \\raggedright\\arraybackslash}p{0.17\\textwidth}"
+        "*{5}{>{\\centering\\arraybackslash}X}"
+        ">{ \\raggedright\\arraybackslash}p{0.26\\textwidth}@{}"
+    )
+    out.extend([
+        "",
+        "\\paragraph{Verdict summary}",
+        "One row per primitive over every capture on the statistics branch, graded"
+        " exactly as the CI timing gate grades it. \\emph{Captures flagged} counts the"
+        " captures in which any of the primitive's Holm-adjusted tests was rejected"
+        " (for rows captured before comparisons existed, the legacy threshold check)."
+        " The strongest pair is the class pair with the smallest Holm-adjusted p in"
+        " any capture (a dash when every adjusted p is 1). Red rows fail the gate; orange rows warn.",
+        "{\\scriptsize",
+        "\\rowcolors{2}{ltgray}{white}",
+        f"\\begin{{xltabular}}{{\\textwidth}}{{{summary_spec}}}",
+        "\\toprule", "\\rowcolor{gray!18}", summary_header, "\\midrule", "\\endfirsthead",
+        "\\toprule", "\\rowcolor{gray!18}", summary_header, "\\midrule", "\\endhead",
+    ])
+    for name in TIMING.measured(profiles):
+        primitive = TIMING.summarize_primitive(name, profiles)
+        result = primitive["result"]
+        if primitive["comparison_profiles"]:
+            captures = primitive["comparison_profiles"]
+            flagged_in = primitive["comparison_detected_in"]
+            strongest = min(primitive["comparisons"],
+                            key=lambda c: (min(c["holm_p"], c["holm_ks_p"]), c["p"]),
+                            default=None)
+            if strongest and min(strongest["holm_p"], strongest["holm_ks_p"]) >= 1.0:
+                strongest = None  # every adjusted p is 1: no pair stands out
+        else:
+            captures, flagged_in, strongest = primitive["profiles"], primitive["detected_in"], None
+        colour = ("\\rowcolor{red!20}" if result in bad_verdicts
+                  else "\\rowcolor{orange!25}" if result in warn_verdicts else "")
+        pair = f"{strongest['a']} vs {strongest['b']}" if strongest else "--"
+        holm = p_text(strongest["holm_p"]) if strongest else "--"
+        holm_ks = p_text(strongest["holm_ks_p"]) if strongest else "--"
+        out.append(
+            f"{colour}{tex_escape(name)} & {captures} & {flagged_in} & {pair} & "
+            f"{holm} & {holm_ks} & {tex_escape(verdict_labels.get(result, result))} \\\\"
+        )
+    out.extend(["\\bottomrule", "\\end{xltabular}", "}", ""])
+
     for name in TIMING.measured(profiles):
         spec = TIMING.spec_for(name)
         entries = sorted(

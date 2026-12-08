@@ -49,8 +49,12 @@ Setting Up
 
 Flash the bridge once, then install lwIP-CE on the calculator as usual (see
 :doc:`getting-started`). Fetch the firmware first if the checkout lacks it
-(``git submodule update --init wifi_bridge``). It builds for the bridge board
-by default.
+(``git submodule update --init wifi_bridge``). The submodule is pinned to a
+bridge release known to work with this lwIP-CE commit, and the pin is moved by
+hand when the bridge protocol changes. To build the bridge's newest code
+instead, run ``git submodule update --remote wifi_bridge``; it may need a newer
+``src/wireless/wifi_proto.h`` than your checkout has, so update lwIP-CE too if
+it fails to build. It builds for the bridge board by default.
 For the ESP32-P4 kit, switch the target once (this resets
 ``wifi_bridge/sdkconfig``; ``set-target esp32s3`` switches back):
 

@@ -1351,36 +1351,58 @@ A truststore age check (warning only, not a rejection condition, comparing \text
 	Profiling tests are intentionally separated from strict correctness gating. Their role is to quantify behavior, not merely assert it. In particular, timing-oriented tests evaluate differential behavior across input classes and report whether observed variance remains within calibrated bounds. Because timing consistency evidence is environment-sensitive, profiling outcomes are interpreted as indicators and trend signals rather than formal proofs.
 	
 	\subsubsection{Timing Analysis Profiler}
-	The primary profiling module, \texttt{tls\_timing}, uses robust per-primitive calibration instead of a fixed global cycle limit. For each primitive, repeated samples are collected on a calibration class (``same input'', currently the best-case class), yielding cycle samples $\{T_1,\dots,T_n\}$. The following robust statistics are then computed:
-	
-	\begin{align*}
-		m &= \operatorname{median}(T_1,\dots,T_n),\\
-		\operatorname{MAD} &= \operatorname{median}\left(\left|T_i - m\right|\right),\\
-		\sigma_{\text{robust}} &= 1.4826 \cdot \operatorname{MAD}.
-	\end{align*}
-	
-	For each tuning constant $c$, the accepted cycle deviation is:
-	\begin{align*}
-		\Delta_c = \max\!\left(c,\; c\cdot \sigma_{\text{robust}}\right).
-	\end{align*}
-	
-	Two $c$ modes are reported for every primitive:
+	The primary profiling module, \texttt{tls\_timing} (distributed as \texttt{XTIMING}), looks for input-dependent run time in individual primitives. For each primitive it times the same operation on four classes of input and asks, with a statistical test, whether any class runs measurably faster or slower than a baseline class. The profiler does not prove that a primitive is constant-time: a test that finds no difference only bounds how large a difference could have gone unnoticed at the sample size used. A difference that the test does find, and that recurs across captures, is strong evidence of input-dependent timing.
+
+	\paragraph{Measurement.} Every sample is a count of CPU cycles. The profiler programs general-purpose hardware timer~3 to count the CPU clock, disables interrupts around the timed call so that TI-OS interrupt handlers cannot add time, and reads the counter only after stopping it. (Timer~1 drives the C library's \texttt{clock()} and lwIP's \texttt{sys\_now}; timer~2 belongs to the USB driver once the network is up.) Each sample is a single call, with no batching or averaging, so every sample reflects one execution. The 32-bit counter wraps after about 89\,s at 48\,MHz, far longer than the slowest timed call (P-384 operations, a few seconds each). The profiler checks at startup that the counter is running and stops with an error rather than record unusable data.
+
+	Each primitive is timed $n = 32$ times on each of four input classes, after two untimed warm-up calls per class. The classes are sampled in rotation (one sample of each class, then the next round), so any slow drift during the run affects every class equally instead of looking like a difference between classes. The classes are:
 	\begin{itemize}
-		\item \textbf{Standard mode}: $c=6$ (used for pass/fail gating in CI).
-		\item \textbf{Rigorous mode}: $c=4$ (reported for additional strictness, not current gate criterion).
+		\item \textbf{Best-Case} (\texttt{best}): input filled with \texttt{0x00}. This is the baseline class every other class is compared with.
+		\item \textbf{Worst-Case} (\texttt{worst}): input filled with \texttt{0xFF}.
+		\item \textbf{Random} (\texttt{random}): input filled from a pseudorandom generator.
+		\item \textbf{Edge-Case} (\texttt{edge}): the first half of the input \texttt{0x00} and the second half \texttt{0xFF}.
 	\end{itemize}
-	
-	Each primitive is then evaluated across input classes (best, worst, random, edge), defined:
+	Some primitives define the classes by what matters for them instead. ML-KEM decapsulation and the hybrid client finish compare a valid ciphertext (\texttt{best}) with three ciphertexts that take the implicit-rejection path (first byte flipped, random bytes, last byte flipped), which FIPS~203 requires to be indistinguishable. The tag-comparison rows use an invalid tag in every class and move only the position of the first mismatching byte (byte~0, byte~15, a random byte, all bytes), which is exactly what an early-exit comparison would leak.
+
+	\paragraph{Summary statistics.} For each class the profiler records the mean, the median $m$, and the median absolute deviation
+	\begin{align*}
+		\operatorname{MAD} &= \operatorname{median}\left(\left|T_i - m\right|\right),
+	\end{align*}
+	a measure of spread that a few outlying samples cannot inflate. For each class compared with \texttt{best} it also reports the median difference $\Delta m = m_{\text{class}} - m_{\text{best}}$ in cycles, which is the size of any timing difference and its direction.
+
+	\paragraph{Tests.} Each non-baseline class $B$ is compared with the baseline $A$ by two two-sample permutation tests. The two classes' $2n = 64$ samples are pooled and sorted, and two statistics are computed from the class labels:
+	\begin{align*}
+		S_{\text{mean}} &= \left|\,\sum_{i \in A} T_i - \sum_{i \in B} T_i\,\right| = n\,\left|\bar T_A - \bar T_B\right|,\\
+		D &= \max_t \left|\hat F_A(t) - \hat F_B(t)\right|,
+	\end{align*}
+	where $\hat F_A$ and $\hat F_B$ are the two classes' empirical distribution functions. $S_{\text{mean}}$ detects a shift in typical run time. $D$, the two-sample Kolmogorov--Smirnov statistic, detects any difference between the two distributions, including one that leaves the mean unchanged (for example, a class whose run time is bimodal). $D$ is evaluated only between distinct sample values, so tied cycle counts are handled correctly.
+
+	Under the null hypothesis that the class makes no difference to run time, the labels are exchangeable: any assignment of 32 of the 64 samples to $A$ is as likely as the observed one. The profiler therefore estimates each statistic's null distribution by relabeling the pooled samples at random (a Fisher--Yates shuffle of the labels) and recomputing both statistics on each relabeling. The p-value is the fraction of relabelings whose statistic is at least as large as the observed one. Both tests share the same relabelings. A permutation test makes no assumption about the shape of the timing distribution, which on this platform is far from normal: run times are integers, often identical across many samples, and sometimes clustered. For the same reason the KS test is calibrated by permutation rather than by the asymptotic Kolmogorov distribution, which assumes continuous, untied data.
+
+	A difference-of-medians test was considered and rejected. With many tied cycle counts, most relabelings split both medians across the same clusters, so even the deliberately leaky positive control (below) went undetected. The median difference is still reported, as the effect size.
+
+	\paragraph{Sequential p-values.} Running a fixed, large number of relabelings for every comparison would be slow on a 48\,MHz CPU, and almost all comparisons show no difference. The profiler uses the sequential Monte Carlo procedure of Besag and Clifford\footnote{J.~Besag and P.~Clifford, ``Sequential Monte Carlo p-values,'' \emph{Biometrika} 78(2), 1991, pp.~301--304.}: it stops a test as soon as $h = 20$ relabelings reach the observed statistic, and otherwise runs at most $N = 19{,}999$. If the test stops after $n_h$ relabelings, $p = h / n_h$; if it runs to the limit with $k < h$ exceedances, $p = (k + 1)/(N + 1)$. The smallest reportable p-value is therefore $1/20{,}000 = 0.00005$. A comparison with no difference stops after a few dozen relabelings, and only comparisons that show a difference run the full count. The resulting p-values are valid: under the null hypothesis, $\Pr(p \le \alpha) \le \alpha$.
+
+	The relabeling generator is a xorshift generator seeded per class pair, separate from the generator that produces the random input class, so the same samples always give the same p-values. To keep the arithmetic in 32 bits, the profiler subtracts the smallest pooled value from every sample before summing, and scales all samples down by a power of two only when their range is wide enough to overflow (which happens only when the classes already differ by millions of cycles).
+
+	\paragraph{Multiple comparisons.} One capture performs many tests: two for each of three class pairs, on each of about twenty primitives. At $\alpha = 0.05$, some tests would reject by chance alone. The p-values are therefore adjusted by the Holm--Bonferroni procedure\footnote{S.~Holm, ``A simple sequentially rejective multiple test procedure,'' \emph{Scandinavian Journal of Statistics} 6(2), 1979, pp.~65--70.}, which keeps the probability of even one false rejection in a capture at or below $\alpha$, without assuming that the tests are independent. For $M$ tests with ordered p-values $p_{(1)} \le \dots \le p_{(M)}$, the adjusted p-values are
+	\begin{align*}
+		\tilde p_{(i)} = \max_{j \le i}\, \min\!\left(1,\; (M - j + 1)\, p_{(j)}\right),
+	\end{align*}
+	and a test is rejected when $\tilde p \le 0.05$. The family is every test of the capture's graded primitives. The positive control and the informational primitive are each adjusted in a family of their own, so that neither changes the adjustment applied to the graded primitives. The calculator applies this adjustment for its on-screen summary, and the host-side reports apply it again from the recorded p-values.
+
+	\paragraph{Verdicts.} Each primitive receives one of three verdicts:
 	\begin{itemize}
-		\item \textbf{Best-Case}: Input is filled with $0x00$.
-		\item \textbf{Worst-Case}: Input is filled with $0xFF$.
-		\item \textbf{Random}: Input is filled with pseudo-randomness.
-		\item \textbf{Edge-Case}: First half of the input is filled with $0x00$ and the second half is filled with $0xFF$.
+		\item \textbf{No difference detected}: no Holm-adjusted test rejected in any capture.
+		\item \textbf{Investigation required}: a test rejected in a single capture. A single rejection can be a chance event or a disturbance on that one calculator, so the CI timing gate warns but does not fail.
+		\item \textbf{Reproducible timing distinction}: the same class pair was rejected, with the same direction of $\Delta m$, in two or more captures. The CI timing gate fails.
 	\end{itemize}
-	
-	For each class, the reported statistics include class median deviation from the calibration median and exceedance rate (percentage of samples where $|T_i-m|>\Delta_c$). A differential failure is flagged when separation from calibration exceeds the accepted deviation with directionally consistent behavior across at least a three-quarters majority of samples.	
-	
-	Each unit is sampled $32$ times, where each sample is a composite of repeated executions selected by algorithm runtime class: fast units use $8$ repetitions, medium units use $4$, slow units use $2$, and the slowest (P-256 and P-384 operations) use $1$. This batching further suppresses class-independent timing jitter.
+
+	Two primitives are handled differently. \texttt{LEAKCTL} is a \emph{positive control}: a deliberately leaky comparison that returns at the first mismatching byte, built into the profiler only, never into the library. It must be detected in every capture; if it is not, the measurement cannot be trusted, and the gate fails. ML-DSA-44 key generation is \emph{informational}: its rejection sampling (ExpandA and ExpandS) draws a seed-dependent number of SHAKE blocks, which FIPS~204 permits because the rejected bytes are discarded, and each input class is a different seed. Its classes differ by design, so it is reported but never graded.
+
+	\paragraph{Legacy threshold check.} Earlier versions of the profiler gated on a fixed-threshold rule, which every capture still records so that new captures can be compared with old ones. With $\sigma_{\text{robust}} = 1.4826 \cdot \operatorname{MAD}$ of the baseline class, a class fails at tuning constant $c$ when at least $75\%$ of its samples (24 of 32) deviate from the baseline median by more than $\Delta_c = \max(c,\; c \cdot \sigma_{\text{robust}})$ in the same direction. It is computed for $c = 6$ and $c = 4$. Captures made before the comparison tests existed are graded by this rule, and those made with \texttt{clock()} rather than cycle counts (rows without the \texttt{-CYC} suffix) are kept separate from cycle-count captures.
+
+	\paragraph{Output format.} The profiler writes a text log to the \texttt{TLSTMLOG} AppVar. Each comparison is one line of the form \texttt{cmp,\textit{row},\textit{A},\textit{B},\textit{key}=\textit{value},\dots}, recording both classes' means, medians and MADs, the KS statistic, the relabeling counts behind each p-value, and the p-values themselves. Readers ignore keys they do not recognize, so a new primitive, input class or statistic can be added without changing the report format.
 
 	Hardware timing captures are collected through the same online capture resource (\url{https://cagscalclabs.net/contribute/captures/lwip/}), which provides the profiler (distributed as \texttt{XTIMING}) for the contributor to run on their own calculator, then collects the resulting metrics file. Accepted datasets are published to the repository's \href{https://github.com/cagscalclabs/lwip-ce/tree/statistics/ctstats}{\texttt{statistics} branch (\texttt{ctstats/})}, again with no personally identifying information: only the calculator model, a random capture identifier, the capture time, and the producing tool commits.
 
@@ -1546,11 +1568,15 @@ When evaluated in unison, these mechanisms provide best-effort memory sanitizati
 	\newpage
 	\subsection{Differential Timing Analysis Dumps}
 
-	The differential timing profiler is a robust timing-assessment tool designed to verify that no input class for a unit exhibits detectable runtime drift beyond a class-independent jitter model. As described in the main text, it estimates $\sigma$ and derives both standard and strict cycle-deviation thresholds from variance measured in the best-case class.
+	This appendix lists every published timing capture, one table per primitive, sorted by hardware model and then capture identifier, preceded by a verdict summary. The method is described in Section~\ref{ssec:profiling}.
 
-	The tables below show every individual capture, one \texttt{xltabular} per primitive, sorted by hardware model then capture identifier. Rows highlighted in orange indicate a primitive whose Over\% c6 for any input class (W, R, or E) reaches or exceeds 75\%.
+	The verdict summary has one row per primitive, graded across all captures by the same code as the CI timing gate, so the two cannot disagree. It shows how many captures measured the primitive, in how many of them a Holm-adjusted test was rejected, the class pair with the smallest adjusted p-value, and the verdict. Rows highlighted in red fail the gate (a reproducible distinction, or a missed positive control); rows in orange warn (investigation required).
 
-	\paragraph{What ``good'' looks like}: a passing capture shows a small \textbf{$\sigma$} (low intrinsic jitter in the calibration class), \textbf{MedDev (W/R/E)} values close to zero for all three input classes --- worst-case (W), random (R), and edge (E) --- meaning no class runs systematically faster or slower than the others, and \textbf{Over\%} entries at or near $0\%$, indicating that few or no samples exceeded the cycle-deviation threshold. The \textbf{$\Delta$ c6/$\Delta$ c4} columns report the calibrated standard/strict thresholds themselves and are contextual rather than pass/fail. A failing capture is the inverse: a non-trivial MedDev that points the same direction across most samples, paired with a high Over\%, which is the signature of input-dependent timing the profiler is built to surface.
+	For captures that include the comparison tests, each row is one class pair from one capture: the baseline (\texttt{best}) against \texttt{worst}, \texttt{random} or \texttt{edge}. \textbf{Med A}/\textbf{Med B} are the two classes' median cycle counts, \textbf{$\Delta$med} their difference, and \textbf{MAD A/B} their spreads. \textbf{p} and \textbf{KS p} are the permutation p-values of the difference-of-means and Kolmogorov--Smirnov tests, and \textbf{Holm p} and \textbf{Holm KS p} the same p-values after the Holm adjustment over the capture's graded primitives. A row is highlighted in orange when either adjusted p-value is at or below $0.05$. For the positive control \texttt{LEAKCTL} the rule is reversed: a highlighted row is a capture in which the deliberate leak was \emph{not} detected. The informational primitive is never highlighted.
+
+	\paragraph{What ``good'' looks like}: a capture with no input-dependent timing shows \textbf{$\Delta$med} small relative to \textbf{MAD}, and p-values spread across the range rather than clustered near zero. Many are exactly $1$, because a primitive whose cycle count is identical for every input produces identical classes. An isolated small p-value that does not survive the Holm adjustment is the expected rate of chance results. Input-dependent timing looks like a Holm-rejected comparison whose \textbf{$\Delta$med} points the same way in capture after capture, as \texttt{LEAKCTL} does in every capture.
+
+	Captures made before the comparison tests existed are shown in the older table format: \textbf{$\sigma$}, the per-class median deviation (\textbf{MedDev W/R/E}), the share of samples beyond the threshold (\textbf{Over\%}), and the thresholds \textbf{$\Delta$ c6/$\Delta$ c4}. In those tables a row is highlighted when any class's Over\% at $c=6$ reaches $75\%$.
 
 	\paragraph{A note on sample size}: the project's own bench coverage is uneven across hardware revisions. A model represented by only one or two captures gives a single run's jitter outsized weight in \textbf{$\sigma$} and \textbf{$\Delta$}, so an isolated high reading on a thinly-sampled model --- as opposed to a reading that recurs across multiple captures or models --- is more plausibly a small-sample artifact than a confirmed platform-specific timing characteristic.
 
