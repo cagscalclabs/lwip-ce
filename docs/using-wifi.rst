@@ -114,8 +114,10 @@ lwIP-CE app's **Security** section control it, and both are on by default:
 **Crypto offload**
     The bridge computes the X25519 and P-256 key exchanges and checks the RSA,
     ECDSA P-256 and ECDSA P-384 signatures on the server's certificate chain and
-    CertificateVerify, using its hardware accelerators. The calculator still runs the rest of TLS (key schedule,
-    record encryption, certificate parsing and policy) itself.
+    CertificateVerify, using its hardware accelerators. Firmware 2.3.0 and later
+    also decapsulate ML-KEM-512 and ML-KEM-768 and verify ML-DSA-44 signatures.
+    The calculator still runs the rest of TLS (key schedule, record encryption,
+    certificate parsing and policy) itself.
 
 **Bridge TRNG**
     The bridge's hardware random number generator becomes the main entropy
@@ -133,10 +135,6 @@ its Finished message or hands any data to the program. If the bridge does not
 answer within two seconds, or cannot decide (for example, an unusual key), the
 calculator runs that operation itself. With an older bridge firmware, or with
 another USB Ethernet adapter, nothing is offloaded.
-
-The current ESP32 firmware advertises only its implemented classical
-operations. ML-KEM and ML-DSA operations remain local on the calculator until
-the firmware has a provider for those exact parameter sets.
 
 The key exchange's ephemeral private key and the random bytes cross the USB
 cable to and from the bridge, so the bridge is part of the trusted hardware.
