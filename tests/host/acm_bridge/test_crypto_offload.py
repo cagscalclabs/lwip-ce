@@ -75,6 +75,14 @@ class CryptoOffloadTest(unittest.TestCase):
         self.assertEqual(self.crypto._compute(21, bytes(bad)),
                          (bridge.CTL_ST_REJECTED, b""))
 
+    def test_mlkem512_requests_are_answered(self):
+        for op, body in ((22, bytes(800)), (23, bytes(64 + 768))):
+            reply = self.crypto.handle(request(op, body), b"\x02" * 6)
+            self.assertIsNotNone(reply)
+            self.assertEqual(reply[15], op | bridge.CTL_REPLY)
+            if self.crypto.mlkem512 is None:
+                self.assertEqual(reply[17], bridge.CTL_ST_BAD_REQUEST)
+
     def test_reassembler_accepts_bounded_crypto_frames_over_mtu(self):
         frame = b"\xaa" * 4000
         asm = bridge.LengthPrefixReassembler()

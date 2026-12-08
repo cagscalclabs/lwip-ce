@@ -446,7 +446,7 @@ bool lwip_crypto_reply(const uint8_t *header, struct pbuf *p)
     uint8_t op = header[15] & (uint8_t)~CTL_REPLY;
 
     if (header[14] != CTL_VERSION || !(header[15] & CTL_REPLY) || op < CTL_OP_INFO ||
-        op > CTL_OP_MLDSA44_VERIFY)
+        op > CTL_OP_MLKEM512_DECAPS || op == CTL_OP_SERVICE)
         return false;
 
     /* Other Info requests are a program's, waiting in wifi.c. */

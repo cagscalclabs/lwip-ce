@@ -607,7 +607,6 @@ class CryptoResponder:
                     hasattr(private, "decapsulate") and hasattr(public, "from_public_bytes") and
                     hasattr(public, "encapsulate")):
                 self.mlkem768 = mlkem
-                self.mlkem768 = mlkem
             if self.mlkem512 is not None or self.mlkem768 is not None:
                 caps |= CTL_CAP_MLKEM
         except (ImportError, AttributeError):
@@ -751,7 +750,7 @@ class CryptoResponder:
         if (len(frame) < CTL_HEADER or len(frame) > CTL_FRAME_MAX or
                 frame[12:14] != b"\x88\xb5" or
                 frame[14] != CTL_VERSION or frame[15] & CTL_REPLY or
-                frame[15] not in (10, 11, 12, 13, 14, 15, 19, 20, 21)):
+                frame[15] not in (10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23)):
             return None
         status, body = self._compute(frame[15], frame[CTL_HEADER:])
         header = bytes((CTL_VERSION, frame[15] | CTL_REPLY, frame[16], status))
