@@ -4939,6 +4939,7 @@ bool tls_recv_server_hello(
                                    server_share + TLS_MLKEM768_CT_LEN, 32);
                         ctx->hybrid_negotiated = tls_hybrid_group_supported(group);
                         ctx->mlkem_negotiated = !ctx->hybrid_negotiated;
+                        ctx->ecdhe_negotiated = true;
                         break;
                     }
                 }
