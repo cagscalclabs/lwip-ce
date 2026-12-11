@@ -779,18 +779,24 @@ struct eth_tx_ctx
 {
     eth_device_t *dev;
     struct pbuf *p;
+    bool wipe;
 };
 
-/* Wi-Fi control frames can carry a password, so wipe the copy before freeing it. */
+static bool eth_is_control_frame(const struct pbuf *p)
+{
+    return p->tot_len >= CTL_HEADER &&
+           ((pbuf_get_at(p, 12) << 8) | pbuf_get_at(p, 13)) == CTL_ETHERTYPE;
+}
+
+/* Wi-Fi control frames can carry a password or key material, so wipe the
+ * buffer before freeing it. ctx->p is always a single PBUF_RAM pbuf. */
 static void eth_tx_release(struct eth_tx_ctx *ctx)
 {
     struct pbuf *p = ctx->p;
 
     if (p)
     {
-        const uint8_t *frame = p->payload;
-
-        if (p->len >= CTL_HEADER && ((frame[12] << 8) | frame[13]) == CTL_ETHERTYPE)
+        if (ctx->wipe)
             tls_secure_memzero(p->payload, p->len);
         pbuf_free(p);
     }
@@ -1100,34 +1106,54 @@ static err_t ecm_bulk_transmit(struct netif *netif, struct pbuf *p)
         LWIP_TRACE_RETURN(LWIP_E00FE, ERR_MEM);
     /* Device mode: prepend a 2-byte big-endian length prefix so the host's
      * ACM/tty driver can reassemble frames from the byte stream. */
-    u16_t prefix = dev->device_mode ? 2 : 0;
-    struct pbuf *tbuf = pbuf_alloc(PBUF_RAW, (u16_t)(prefix + p->tot_len), PBUF_RAM);
-    if (tbuf == NULL)
-        LWIP_TRACE_RETURN(LWIP_E00FF, ERR_MEM);
+    u16_t prefix = dev->device_mode ? ETH_ACM_PREFIX_LEN : 0;
+    u16_t frame_len = p->tot_len;
+    bool control = eth_is_control_frame(p);
     struct eth_tx_ctx *ctx = mem_malloc(sizeof(*ctx));
     if (ctx == NULL)
-    {
-        pbuf_free(tbuf);
         LWIP_TRACE_RETURN(LWIP_E0100, ERR_MEM);
+    struct pbuf *tbuf;
+    uint8_t *out;
+    /* A control frame from lwip_wifi_frame is one pbuf with headroom for the
+     * prefix, so send it in place: mid-handshake the heap often has no block
+     * for a second copy of a ~5 KiB ML-DSA request. The extra reference keeps
+     * it alive until TX completion, which wipes it; the sender sees the
+     * reference and leaves the wipe to us. Other frames are copied because
+     * lwIP may still own and reuse their pbufs (TCP retransmit queue). */
+    if (control && p->next == NULL && pbuf_add_header(p, prefix) == 0)
+    {
+        pbuf_ref(p);
+        tbuf = p;
+        out = (uint8_t *)tbuf->payload;
+    }
+    else
+    {
+        tbuf = pbuf_alloc(PBUF_RAW, (u16_t)(prefix + frame_len), PBUF_RAM);
+        if (tbuf == NULL)
+        {
+            mem_free(ctx);
+            LWIP_TRACE_RETURN(LWIP_E00FF, ERR_MEM);
+        }
+        out = (uint8_t *)tbuf->payload;
+        if (pbuf_copy_partial(p, out + prefix, p->tot_len, 0) != p->tot_len)
+        {
+            pbuf_free(tbuf);
+            mem_free(ctx);
+            LWIP_TRACE_RETURN(LWIP_E0101, ERR_MEM);
+        }
     }
     LINK_STATS_INC(link.xmit);
-    MIB2_STATS_NETIF_ADD(netif, ifoutoctets, p->tot_len);
-    uint8_t *out = (uint8_t *)tbuf->payload;
+    MIB2_STATS_NETIF_ADD(netif, ifoutoctets, frame_len);
     if (prefix)
     {
-        out[0] = (uint8_t)(p->tot_len >> 8);
-        out[1] = (uint8_t)(p->tot_len & 0xFF);
-    }
-    if (pbuf_copy_partial(p, out + prefix, p->tot_len, 0) != p->tot_len)
-    {
-        pbuf_free(tbuf);
-        mem_free(ctx);
-        LWIP_TRACE_RETURN(LWIP_E0101, ERR_MEM);
+        out[0] = (uint8_t)(frame_len >> 8);
+        out[1] = (uint8_t)(frame_len & 0xFF);
     }
     ctx->dev = dev;
     ctx->p = tbuf;
+    ctx->wipe = control;
     if (dev->pcap.buf)
-        pcap_write(netif, PCAP_DIR_TX, out + prefix, p->tot_len);
+        pcap_write(netif, PCAP_DIR_TX, out + prefix, frame_len);
     if (usb_fn.schedule_transfer(dev->tx.endpoint, tbuf->payload, tbuf->tot_len,
                                  bulk_transmit_callback, ctx) != USB_SUCCESS)
     {
@@ -1436,6 +1462,7 @@ static err_t ncm_bulk_transmit(struct netif *netif, struct pbuf *p)
     // printf("sent packet %u at time %lu\n", sequence, sys_now());
     ctx->dev = dev;
     ctx->p = obuf;
+    ctx->wipe = eth_is_control_frame(p);
     if (dev->pcap.buf)
     {
         /* obuf->payload + NCM_HBUF_SIZE is the flat frame copy already built
@@ -1448,8 +1475,7 @@ static err_t ncm_bulk_transmit(struct netif *netif, struct pbuf *p)
     if (usb_fn.schedule_transfer(dev->tx.endpoint, obuf->payload, obuf->tot_len,
                                  bulk_transmit_callback, ctx) != USB_SUCCESS)
     {
-        pbuf_free(obuf);
-        mem_free(ctx);
+        eth_tx_release(ctx);
         (void)eth_xmit_fatal_error(dev, ETH_USB_MAX_RETRIES);
         LWIP_TRACE_RETURN(LWIP_E0107, ERR_IF);
     }
