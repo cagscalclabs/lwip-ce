@@ -219,7 +219,6 @@ Users can now disable TLS completely through the app config wizard, for any unco
 - The TLS 1.3 key schedule's handshake-secret step is exported as `tls_key_schedule_handshake_secret()` (`lwip/cryptography/hkdf.h`).
 
 ## v4.0.0
-
 - **Breaking, Fatal** Removes 7 hybrid key-share functions exported in v3.4.0 that users shouldn't need to use and one header (`lwip/cryptography/hybrid.h`) is no longer shipped; ML-KEM itself remains available through `lwip/cryptography/mlkem.h`. **Update the dylib and the LWIP.8xv stub together.**
 - (**Breaking, Non-Fatal, Wasted Heap**) lwIP-CE's reserved BSS window shrinks from 8 KiB to 6 KiB, so programs should now link with `BSSHEAP_LOW = 0xD06AC6` and get 2 KiB of heap back. The old value `0xD072C6` still works, but 2 KiB of heap space go missing.
 - ML-KEM, P-256, P-384 and RSA/HKDF working memory is no longer in BSS. A TLS handshake reserves one shared block (about 2.8 KB, counted under TLS memory, with 3x retry 2s apart) before its first crypto operation and holds it until the handshake finishes, so a handshake cannot fail for lack of scratch memory halfway through. This is what shrank the app BSS window under 6 KiB.
@@ -238,7 +237,7 @@ Bugfix: lwip_stop() now unconditionally runs ei.
 Correct lagging in-app version string.
 
 ## v4.0.4--unreleased
-Memory-safety fixes from a Claude Mythos audit of the TLS stack:
+Fixes from a Claude Mythos/Opus audit of the TLS stack:
 - Handshake receive buffering is capped at one record; a malicious server can no longer exhaust the heap.
 - Fixed 24-bit length wraparound in ServerHello framing.
 - Server certificates are capped at 8 KiB each (may go to 12 KiB if larger ML* algorithms are added).

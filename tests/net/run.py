@@ -1127,7 +1127,11 @@ class Control:
         return str(last)
 
     def cmd_keyupdate(self, kind: str) -> str:
+        # s_server discards the rest of the stdin read that carried K/k (and its
+        # confirmation line is block-buffered), so give it time to consume the
+        # command alone before the next psk-send is written.
         self.peer.send("K\n" if kind == "requested" else "k\n")
+        time.sleep(0.5)
         return "OK"
 
     def cmd_pq_peer(self) -> str:
