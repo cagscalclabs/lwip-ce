@@ -224,7 +224,12 @@ uint8_t *tls_cipher_encrypt_aad(struct tls_key *key, tls_alg_t alg,
  * @p blob must be a buffer previously returned by tls_cipher_encrypt() or
  * tls_cipher_encrypt_aad() (or any externally constructed blob in the same
  * format).  For GCM/CCM the auth tag is verified before decrypting; returns
- * NULL on mismatch.
+ * NULL on mismatch.  The IV and tag lengths must be exactly those @p alg
+ * uses, and CBC ciphertext must be a non-zero multiple of 16 bytes.
+ *
+ * The blob has no total-length field, so its embedded ciphertext length is
+ * trusted.  Never pass bytes received from an untrusted source directly;
+ * repack them with tls_cipher_blob_assemble() first.
  *
  * @param key   Key to decrypt with.
  * @param alg   Cipher used to encrypt.

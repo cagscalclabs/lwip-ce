@@ -174,10 +174,10 @@ uint16_t tls_kem_rng_strength(uint16_t group)
 bool tls_kem_client_keygen(uint16_t group, uint8_t state[TLS_HYBRID_CLIENT_STATE_LEN])
 {
     const struct hybrid_group *g = lookup(group);
-    uint8_t ek[TLS_MLKEM768_EK_LEN];   /* not kept: it is also inside dk */
     bool ok = false;
     if (g && state) {
         const struct mlkem_set *k = set_of(g);
+        uint8_t *ek = state + ek_offset(k);   /* keygen writes ek to its slot in dk */
 #ifndef TLS_HYBRID_GROUP_API
         if (k->name == 768)
             ok = tls_mlkem768_keygen_seeded(ek, state, state + k->dk_len);
@@ -197,7 +197,6 @@ bool tls_kem_client_keygen(uint16_t group, uint8_t state[TLS_HYBRID_CLIENT_STATE
         tls_secure_memzero(state + k->dk_len, 64);
 #endif
     }
-    tls_secure_memzero(ek, sizeof ek);
     return ok;
 }
 

@@ -548,7 +548,7 @@ static void keygen_internal(const struct mlkem_params *p, uint8_t *ek, uint8_t *
     ws.g_in[32] = p->k;                               /* domain separation */
     hash_g(ws.g_out, ws.g_in, 33);
     kpke_keygen(p, ek, dk);
-    memcpy(dk + dk_pke, ek, p->ek_len);
+    memmove(dk + dk_pke, ek, p->ek_len);              /* ek may already be dk + dk_pke */
     hash_h(dk + dk_pke + p->ek_len, ek, p->ek_len);
     memcpy(dk + dk_pke + p->ek_len + 32, z, 32);
     wipe_ws();

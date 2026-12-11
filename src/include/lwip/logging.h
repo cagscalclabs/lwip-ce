@@ -1092,6 +1092,7 @@ typedef enum lwip_error_id
     LWIP_E0326 = 0x0326, // tls_certverify_mldsa44(): could not allocate the ML-DSA-44 streaming verify context. Trigger: `!cv` @memory:85 @cert:20
     LWIP_E0327 = 0x0327, // tls_x509_parse_certificate(): id-ml-dsa-44 SubjectPublicKeyInfo carries AlgorithmIdentifier parameters (RFC 9881: MUST be absent). Trigger: `scratch_param.data || scratch_param.len || scratch_param.tag` @cert:70 @peer:60
     LWIP_E0328 = 0x0328, // tls_x509_parse_certificate(): ML-DSA-44 subjectPublicKey is not a zero unused-bits byte plus 1312 key bytes (RFC 9881). Trigger: `spki_bits.len != 1u + TLS_MLDSA44_PK_LEN || spki_bits.value[0] != 0` @cert:70 @peer:60
+    LWIP_E0329 = 0x0329, // altcp_tls_ce_lower_recv(): queued encrypted RX would exceed the 64 KiB pbuf length limit; sends record_overflow and aborts. Trigger: `!altcp_tls_ce_queue_rx(state, p)` @peer:60 @tls:55
     /* error-ids:end */
 } lwip_error_id_t;
 

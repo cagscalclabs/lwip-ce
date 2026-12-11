@@ -252,6 +252,7 @@ key_parse_sec1(const uint8_t *der, size_t len, struct tls_key *out,
     struct tls_asn1_tlv seq, version, secret, field, value;
     const uint8_t *point = NULL;
     size_t point_len = 0;
+    int curve = inherited_curve;
     bool have_params = false;
     if (!tls_asn1_cursor_init(&c, der, len) || !tls_asn1_next(&c, &seq) ||
         c.cur != c.end || seq.tag != 0x30 || !tls_asn1_child_cursor(&seq, &body) ||
@@ -269,7 +270,9 @@ key_parse_sec1(const uint8_t *der, size_t len, struct tls_key *out,
             return TLS_KEY_IMPORT_PARSE_FAIL;
         if (field.tag == 0xa0 && !have_params && !point)
         {
-            if (!key_p256(&value) && !key_p384(&value)) return TLS_KEY_IMPORT_BAD_ALG;
+            int param_curve = key_p256(&value) ? 1 : key_p384(&value) ? 2 : 0;
+            if (!param_curve || (curve && curve != param_curve)) return TLS_KEY_IMPORT_BAD_ALG;
+            curve = param_curve;
             have_params = true;
         }
         else if (field.tag == 0xa1 && !point && value.tag == ASN1_BITSTRING)
@@ -282,8 +285,12 @@ key_parse_sec1(const uint8_t *der, size_t len, struct tls_key *out,
     if (!inherited_curve && !have_params) return TLS_KEY_IMPORT_BAD_ALG;
     if (!point) return TLS_KEY_IMPORT_PARSE_FAIL;
     tls_key_import_result_t rc = key_parse_ec_pub_point(point, point_len, out);
-    if (rc == TLS_KEY_IMPORT_OK)
-        out->ec.priv = secret.value;  /* private scalar inside der_buf */
+    if (rc != TLS_KEY_IMPORT_OK) return rc;
+    /* Scalar length and declared curve must match the point's curve. */
+    if (out->type == TLS_KEY_TYPE_EC_P256 ? (secret.len != 32 || curve != 1)
+                                          : (secret.len != 48 || curve != 2))
+        return TLS_KEY_IMPORT_BAD_ALG;
+    out->ec.priv = secret.value;  /* private scalar inside der_buf */
     return rc;
 }
 
@@ -860,7 +867,9 @@ tls_key_op_result_t tls_key_sign(const uint8_t *content, size_t content_len,
             }
             tls_hash_update(&t->hctx, content, content_len);
             tls_hash_digest(&t->hctx, t->digest);
+            tls_crypto_guard_enable();
             bool ok = tls_p256_sign(sig_out, t->digest, key->ec.priv);
+            tls_crypto_guard_disable();
             tls_scratch_free(t, sizeof(*t));
             if (!ok)
                 return TLS_KEY_OP_INVALID;
@@ -885,7 +894,9 @@ tls_key_op_result_t tls_key_sign(const uint8_t *content, size_t content_len,
             }
             tls_hash_update(&t->hctx, content, content_len);
             tls_hash_digest(&t->hctx, t->digest);
+            tls_crypto_guard_enable();
             bool ok = tls_p384_sign(sig_out, t->digest, key->ec.priv);
+            tls_crypto_guard_disable();
             tls_scratch_free(t, sizeof(*t));
             if (!ok)
                 return TLS_KEY_OP_INVALID;
@@ -894,15 +905,20 @@ tls_key_op_result_t tls_key_sign(const uint8_t *content, size_t content_len,
         }
 
         case TLS_ALG_MLDSA44:
+        {
             if (!tls_key_supports_operation(key, alg) || !key->mldsa.priv)
                 return TLS_KEY_OP_INVALID;
             /* Hedged (rnd from the RNG at 128-bit strength); zeroes sig_out
              * on failure. */
-            if (!tls_mldsa44_sign(sig_out, key->mldsa.priv, TLS_MLDSA44_SK_LEN,
-                                  content, content_len, NULL, 0))
+            tls_crypto_guard_enable();
+            bool ok = tls_mldsa44_sign(sig_out, key->mldsa.priv, TLS_MLDSA44_SK_LEN,
+                                       content, content_len, NULL, 0);
+            tls_crypto_guard_disable();
+            if (!ok)
                 return TLS_KEY_OP_INVALID;
             *sig_len_out = TLS_MLDSA44_SIG_LEN;
             return TLS_KEY_OP_OK;
+        }
 
         case TLS_ALG_RSA_PSS_RSAE_SHA256:
         case TLS_ALG_RSA_PKCS1_SHA256:
@@ -987,12 +1003,15 @@ static uint16_t blob_read_u16(const uint8_t *p)
 }
 
 /* Allocate an encrypt blob and return pointers to its field regions.
- * Returns the blob base, or NULL on allocation failure. */
+ * Returns the blob base, or NULL if a field exceeds the u16 header or on
+ * allocation failure. */
 static uint8_t *encrypt_blob_alloc(size_t iv_len, size_t ct_len, size_t tag_len,
                                     uint8_t **iv_out,
                                     uint8_t **ct_out,
                                     uint8_t **tag_out)
 {
+    if (iv_len > UINT16_MAX || ct_len > UINT16_MAX || tag_len > UINT16_MAX)
+        return NULL;
     size_t total = BLOB_HDR + iv_len + BLOB_HDR + ct_len + BLOB_HDR + tag_len;
     uint8_t *blob = (uint8_t *)tls_fileio_alloc(total);
     if (!blob)
@@ -1011,17 +1030,24 @@ static uint8_t *encrypt_blob_alloc(size_t iv_len, size_t ct_len, size_t tag_len,
 
 /* Parse the encrypt blob into its field pointers and lengths.
  * Returns false if the blob pointer is NULL. */
+/* The blob carries no total length, so each field is checked against the
+ * algorithm before the next header is read; ct_len itself stays trusted. */
 static bool encrypt_blob_parse(const uint8_t *blob,
-                                 size_t *iv_len_out,  const uint8_t **iv_out,
+                                 size_t want_iv_len, size_t want_tag_len,
+                                 const uint8_t **iv_out,
                                  size_t *ct_len_out,  const uint8_t **ct_out,
-                                 size_t *tag_len_out, const uint8_t **tag_out)
+                                 const uint8_t **tag_out)
 {
     if (!blob)
         return false;
     const uint8_t *p = blob;
-    *iv_len_out  = blob_read_u16(p); p += BLOB_HDR; *iv_out  = p; p += *iv_len_out;
-    *ct_len_out  = blob_read_u16(p); p += BLOB_HDR; *ct_out  = p; p += *ct_len_out;
-    *tag_len_out = blob_read_u16(p); p += BLOB_HDR; *tag_out = p;
+    if (blob_read_u16(p) != want_iv_len)
+        return false;
+    p += BLOB_HDR; *iv_out = p; p += want_iv_len;
+    *ct_len_out = blob_read_u16(p); p += BLOB_HDR; *ct_out = p; p += *ct_len_out;
+    if (blob_read_u16(p) != want_tag_len)
+        return false;
+    p += BLOB_HDR; *tag_out = p;
     return true;
 }
 
@@ -1255,9 +1281,12 @@ uint8_t *tls_cipher_decrypt_aad(const struct tls_key *key, tls_alg_t alg,
     if (!key || !tls_key_supports_operation(key, alg) || !blob)
         return NULL;
 
-    size_t iv_len, ct_len, tag_len;
+    size_t iv_len = key_iv_len(alg);
+    size_t tag_len = key_is_aead(alg) ? TLS_KEY_AES_TAG_LEN : 0;
+    size_t ct_len;
     const uint8_t *iv, *ct, *tag;
-    if (!encrypt_blob_parse(blob, &iv_len, &iv, &ct_len, &ct, &tag_len, &tag))
+    if (alg == TLS_ALG_RSA_OAEP_SHA256 ||
+        !encrypt_blob_parse(blob, iv_len, tag_len, &iv, &ct_len, &ct, &tag))
         return NULL;
 
     switch (alg)
@@ -1282,7 +1311,8 @@ uint8_t *tls_cipher_decrypt_aad(const struct tls_key *key, tls_alg_t alg,
         {
             bool aead = key_is_aead(alg);
             uint8_t mode = key_aes_mode(alg);
-            if (iv_len == 0 || (aead && tag_len != TLS_KEY_AES_TAG_LEN))
+            if (iv_len == 0 ||
+                (!aead && (ct_len == 0 || ct_len % TLS_AES_BLOCK_SIZE)))
                 return NULL;
             uint8_t *plain;
             uint8_t *out = decrypt_blob_alloc(ct_len, &plain);

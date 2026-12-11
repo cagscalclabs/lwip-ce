@@ -40,6 +40,7 @@ c_test = r'''
 
 #define ALTCP_TLS_CE_MAX_RECORD_PLAINTEXT 16384u
 #define ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE 1u
+#define ALTCP_TLS_CE_HS_RX_ACK_CAP (5u + ALTCP_TLS_CE_MAX_RECORD_PLAINTEXT + 256u)
 
 struct pbuf { uint16_t tot_len; const uint8_t *data; };
 struct altcp_pcb { struct altcp_pcb *inner_conn; };

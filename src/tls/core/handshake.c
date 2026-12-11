@@ -341,7 +341,7 @@ static size_t tls_parse_handshake_header(const uint8_t *data, size_t data_len,
     size_t msg_len = ((size_t)data[1] << 16) |
                      ((size_t)data[2] << 8) |
                      (size_t)data[3];
-    if (4 + msg_len > data_len)
+    if (msg_len > data_len - 4)
     {
         return 0;
     }
@@ -1536,6 +1536,8 @@ static bool tls_cert_anchor_root(struct tls_handshake_context *ctx,
 /* Each certificate costs a slow signature check, so bound the chain length.
  * This also bounds the verification job queue. */
 #define TLS_CERT_CHAIN_MAX 8u
+/* Per-entry cap: covers RSA-4096 and ML-DSA-44 certificates with headroom. */
+#define TLS_CERT_ENTRY_MAX 8192u
 /* Bound retained subject/SAN material independently of certificate sizes. */
 #define TLS_CERT_CONSTRAINT_NAMES_MAX 4096u
 #define TLS_HS_DEFERRED_MAX 3072u
@@ -2355,7 +2357,8 @@ static bool tls_cert_walker_feed(struct tls_cert_walker *w,
                     w->state = CW_ERROR;
                     return false;
                 }
-                if (value == 0 || value > SIZE_MAX - 3u ||
+                if (value == 0 || value > TLS_CERT_ENTRY_MAX ||
+                    value > SIZE_MAX - 3u ||
                     w->chain_remaining < 3u + value)
                 {
                     ERROR_CODE(LWIP_E0153, 0x10);

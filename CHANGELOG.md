@@ -227,3 +227,21 @@ Users can now disable TLS completely through the app config wizard, for any unco
 - (Bug / TLS alert on abort fails to send): Fixed a bug where an aborted connection due to bad decryption or bad mac would abort and drop the RFC-required TLS alert (the alert would be emitted by the altcp layer, but dropped at the TCP layer which had already closed).
 - (Bug / TLS record overflow dropped after recv): Fixed a reject-ordering bug where a TLS record overflow would parse the record and then reject. Rejection is now upfront.
 - Local adversarial wire-traffic penetration test, AI-assisted (with a rule-based variant added to CI), checking TLS state manipulation and applying common CVEs to the connection. Chosen plaintext and chosen ciphertest analysis hedging ran against 50,000 records for on-wire timing analysis. Summary in `/tests/profiling/tls_adversary/<date>.md`.
+
+## v4.0.1
+Fixes a bug specific to app initialization where code that never ran was copied into memory that couldn't fit it.
+
+## v4.0.2
+Bugfix: lwip_stop() now unconditionally runs ei.
+
+## v4.0.3
+Correct lagging in-app version string.
+
+## v4.0.4--unreleased
+Memory-safety fixes from a Claude Mythos audit of the TLS stack:
+- Handshake receive buffering is capped at one record; a malicious server can no longer exhaust the heap.
+- Fixed 24-bit length wraparound in ServerHello framing.
+- Server certificates are capped at 8 KiB each (may go to 12 KiB if larger ML* algorithms are added).
+- EC private-key import checks scalar length and curve against the public key.
+- `tls_cipher_decrypt` validates blob IV/tag lengths for the algorithm.
+- Signing runs inside the crypto guard; ML-KEM keygen no longer uses 1.2 KB of stack.

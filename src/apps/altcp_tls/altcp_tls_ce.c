@@ -84,6 +84,9 @@ static err_t altcp_tls_ce_lower_connected_entry(void *arg, struct altcp_pcb *inn
     altcp_tls_ce_fatal_abort(pcb); \
 } while (0)
 
+/* Most handshake bytes pre-acked to TCP: one maximal encrypted record. */
+#define ALTCP_TLS_CE_HS_RX_ACK_CAP (5u + ALTCP_TLS_CE_MAX_RECORD_PLAINTEXT + 256u)
+
 /* Debug flag for TLS CE layer */
 #ifndef ALTCP_TLS_CE_DEBUG
 #define ALTCP_TLS_CE_DEBUG LWIP_DBG_OFF
@@ -116,6 +119,7 @@ static bool g_tls_rx_release_attached = false;
 static void altcp_tls_ce_lower_recved(struct altcp_pcb *inner_conn, int recvd_cnt);
 static void altcp_tls_ce_consume_recved(altcp_tls_ce_state_t *state, size_t n);
 static void altcp_tls_ce_ack_recved(altcp_tls_ce_state_t *state, size_t n);
+static void altcp_tls_ce_open_window_for_record(altcp_tls_ce_state_t *state);
 
 #define ALTCP_TLS_CE_RX_RELEASE_MILD_MS 50u
 #define ALTCP_TLS_CE_RX_RELEASE_HIGH_MS 100u
@@ -652,6 +656,10 @@ static err_t altcp_tls_ce_decrypt_record_stream(altcp_tls_ce_state_t *state,
      * every failure path above can free it without leaving state->rx dangling;
      * after this point there is no failure path. */
     state->rx = rest;
+    if (!(state->flags & ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE))
+    {
+        altcp_tls_ce_open_window_for_record(state);
+    }
     *plaintext = out_head;
     tls_aes_destroy_ctx(aes_ctx);
     return ERR_OK;
@@ -865,14 +873,24 @@ static void altcp_tls_ce_open_window_for_record(altcp_tls_ce_state_t *state)
     uint8_t header[5];
     size_t want;
 
-    if (!(state->flags & ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE) || state->rx == NULL ||
-        state->rx_app != NULL || state->conn == NULL || state->conn->inner_conn == NULL)
+    if (state->rx == NULL || state->conn == NULL || state->conn->inner_conn == NULL)
     {
         return;
     }
     want = state->rx->tot_len;
-    if (want >= sizeof(header) &&
-        pbuf_copy_partial(state->rx, header, sizeof(header), 0) == sizeof(header))
+    if (!(state->flags & ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE))
+    {
+        if (want > ALTCP_TLS_CE_HS_RX_ACK_CAP)
+        {
+            want = ALTCP_TLS_CE_HS_RX_ACK_CAP;
+        }
+    }
+    else if (state->rx_app != NULL)
+    {
+        return;
+    }
+    else if (want >= sizeof(header) &&
+             pbuf_copy_partial(state->rx, header, sizeof(header), 0) == sizeof(header))
     {
         size_t payload = ((size_t)header[3] << 8) | (size_t)header[4];
         /* An illegal length is rejected by the receive path from the header
@@ -891,7 +909,7 @@ static void altcp_tls_ce_open_window_for_record(altcp_tls_ce_state_t *state)
     }
 }
 
-static void altcp_tls_ce_queue_rx(altcp_tls_ce_state_t *state, struct pbuf *p)
+static bool altcp_tls_ce_queue_rx(altcp_tls_ce_state_t *state, struct pbuf *p)
 {
     u16_t added = (p != NULL) ? p->tot_len : 0;
     struct pbuf *queued = altcp_tls_ce_copy_rx_to_ram(p);
@@ -902,32 +920,34 @@ static void altcp_tls_ce_queue_rx(altcp_tls_ce_state_t *state, struct pbuf *p)
     }
     else
     {
-        LWIP_ASSERT("rx pbuf overflow", (int)state->rx->tot_len + (int)queued->tot_len <= 0xFFFF);
+        if ((int)state->rx->tot_len + (int)queued->tot_len > 0xFFFF)
+        {
+            pbuf_free(queued);
+            return false;
+        }
         pbuf_cat(state->rx, queued);
     }
 
-    /* During the handshake there is no application backpressure: the bytes
-     * are now safely held in our own state->rx buffer, so ack them to the
-     * lower TCP immediately to keep the receive window open. Without this a
-     * handshake record larger than the window (e.g. the server Certificate,
-     * which spans several segments) can never fully arrive — the window fills
-     * with un-acked partial-record bytes and the server stalls (observed as
-     * tls:rec_partial looping forever).
+    /* During the handshake the bytes are held in our own state->rx buffer,
+     * so ack the front of it to the lower TCP right away to keep the receive
+     * window open. Without this a handshake record larger than the window
+     * (e.g. the server Certificate, which spans several segments) can never
+     * fully arrive — the window fills with un-acked partial-record bytes and
+     * the server stalls (observed as tls:rec_partial looping forever).
+     * The pre-ack is capped at one maximal record (ALTCP_TLS_CE_HS_RX_ACK_CAP)
+     * so a stalled handshake (cert/OCSP jobs, offload, deferred ClientHello)
+     * holds the peer back through TCP flow control instead of queueing
+     * without bound; consume_recved tops it up as records are released.
      *
-     * We track how many front-of-rx bytes have been acked here in
-     * rx_acked_len; the consume path (altcp_tls_ce_consume_recved) then only
-     * acks the bytes it releases that this counter did NOT already cover, so
-     * no byte is ever acked twice — even for a pbuf that straddles the
-     * handshake -> app-data transition. After the handshake only the bytes of
-     * the record at the head of state->rx are pre-acked, so a record larger
-     * than the TCP window can still complete. */
+     * We track how many front-of-rx bytes have been acked in rx_acked_len;
+     * the consume path (altcp_tls_ce_consume_recved) then only acks the
+     * bytes it releases that this counter did NOT already cover, so no byte
+     * is ever acked twice — even for a pbuf that straddles the handshake ->
+     * app-data transition. After the handshake only the bytes of the record
+     * at the head of state->rx are pre-acked, so a record larger than the
+     * TCP window can still complete. */
     if (added != 0 && !(state->flags & ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE) &&
-        state->conn != NULL && state->conn->inner_conn != NULL)
-    {
-        altcp_tls_ce_lower_recved(state->conn->inner_conn, (int)added);
-        state->rx_acked_len += added;
-    }
-    else if (added != 0 && !(state->flags & ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE))
+        (state->conn == NULL || state->conn->inner_conn == NULL))
     {
         /* Handshake still in progress but conn/inner_conn is gone: the
          * pre-ack that keeps the window open for a multi-segment handshake
@@ -935,6 +955,7 @@ static void altcp_tls_ce_queue_rx(altcp_tls_ce_state_t *state, struct pbuf *p)
         DEBUG();
     }
     altcp_tls_ce_open_window_for_record(state);
+    return true;
 }
 
 /* Release `n` bytes from the front of state->rx and ack to the lower TCP only
@@ -965,6 +986,10 @@ static void altcp_tls_ce_consume_recved(altcp_tls_ce_state_t *state, size_t n)
 {
     state->rx = pbuf_free_header(state->rx, (u16_t)n);
     altcp_tls_ce_ack_recved(state, n);
+    if (!(state->flags & ALTCP_TLS_CE_FLAGS_HANDSHAKE_DONE))
+    {
+        altcp_tls_ce_open_window_for_record(state);
+    }
 }
 
 /* Transport write hook used by handshake.c for alerts and close_notify.
@@ -1523,7 +1548,12 @@ altcp_tls_ce_lower_recv(void *arg, struct altcp_pcb *inner_conn, struct pbuf *p,
      * release the ingress pbuf immediately. The record processor downstream
      * still walks state->rx as a pbuf chain, but the network pbuf pool is
      * available again for future RX bursts. */
-    altcp_tls_ce_queue_rx(state, p);
+    if (!altcp_tls_ce_queue_rx(state, p))
+    {
+        (void)tls_send_fatal_alert(&state->tls_ctx, TLS_ALERT_RECORD_OVERFLOW);
+        ALTCP_TLS_CE_ERROR_ABORT(LWIP_E0329, conn);
+        return ERR_ABRT;
+    }
 
     /* p is ours now (copied into state->rx and freed). Anything but ERR_ABRT
      * would tell TCP the segment was refused, so it would keep the freed pbuf
@@ -2748,7 +2778,7 @@ altcp_tls_ce_lower_recv_process(struct altcp_pcb *conn, altcp_tls_ce_state_t *st
                                              ((size_t)payload[off + 2] << 8) |
                                              (size_t)payload[off + 3];
                             size_t msg_end = off + 4 + msg_len;
-                            if (msg_end > rec_len)
+                            if (msg_len > rec_len - off - 4)
                             {
                                 /* ServerHello split across TLS records: not done
                                  * in practice (fits in ~150 bytes), and TLS
