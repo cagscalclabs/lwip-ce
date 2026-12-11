@@ -119,9 +119,9 @@ static bool tls_server_check_psk(struct tls_handshake_context *ctx,
     *selected = 0; return true;
 }
 static bool tls_x25519_secret(uint8_t *out, const uint8_t *priv,
-                              const uint8_t *peer, void *a, void *b)
+                              const uint8_t *peer)
 {
-    (void)priv; (void)peer; (void)a; (void)b; memset(out, 0x5a, 32); return true;
+    (void)priv; (void)peer; memset(out, 0x5a, 32); return true;
 }
 static void *tls_random_bytes_ex(void *out, size_t n, int strength)
 {

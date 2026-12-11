@@ -3392,7 +3392,7 @@ int tls_handshake_keyshares_step(struct tls_handshake_context *ctx)
             }
             tls_crypto_guard_enable();
             ok = tls_x25519_publickey(ctx->ecdhe_public,
-                                     ctx->ecdhe_private, NULL, NULL);
+                                     ctx->ecdhe_private);
             tls_crypto_guard_disable();
         }
         else
@@ -3407,7 +3407,7 @@ int tls_handshake_keyshares_step(struct tls_handshake_context *ctx)
             {
                 tls_crypto_guard_enable();
                 ok = tls_x25519_publickey(ctx->ecdhe_public,
-                                         ctx->ecdhe_private, NULL, NULL);
+                                         ctx->ecdhe_private);
                 tls_crypto_guard_disable();
             }
             else
@@ -3548,7 +3548,7 @@ bool tls_handshake_init(
     {
         tls_crypto_guard_enable();
         x25519_ok = tls_x25519_publickey(ctx->ecdhe_public,
-                                        ctx->ecdhe_private, NULL, NULL);
+                                        ctx->ecdhe_private);
         tls_crypto_guard_disable();
     }
     tls_phase_trace(x25519_ok ? "keygen" : "keygen_fail");
@@ -4829,8 +4829,7 @@ bool tls_recv_server_hello(
                 tls_crypto_guard_enable();
                 bool x25519_ok = tls_x25519_secret(ctx->ecdhe_shared,
                                                    ctx->ecdhe_private,
-                                                   data + offset + 4,
-                                                   NULL, NULL);
+                                                   data + offset + 4);
                 tls_crypto_guard_disable();
                 if (!x25519_ok)
                 {
@@ -7518,7 +7517,7 @@ bool tls_server_recv_client_hello(struct tls_handshake_context *ctx,
     }
     else
 #endif
-    if (!tls_x25519_secret(ctx->ecdhe_shared, ctx->ecdhe_private, share, NULL, NULL))
+    if (!tls_x25519_secret(ctx->ecdhe_shared, ctx->ecdhe_private, share))
     {
         alert = TLS_ALERT_INTERNAL_ERROR;
         goto fail;
@@ -8658,8 +8657,8 @@ static int tls_settle_ecdhe(struct tls_handshake_context *ctx, uint16_t *job, bo
     }
     else if (status == LWIP_CRYPTO_FAILED)
     {
-        ok = secret ? tls_x25519_secret(ctx->ecdhe_shared, priv, ctx->ecdhe_peer, NULL, NULL)
-                    : tls_x25519_publickey(ctx->ecdhe_public, priv, NULL, NULL);
+        ok = secret ? tls_x25519_secret(ctx->ecdhe_shared, priv, ctx->ecdhe_peer)
+                    : tls_x25519_publickey(ctx->ecdhe_public, priv);
     }
     else
     {

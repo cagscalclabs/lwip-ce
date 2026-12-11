@@ -15,7 +15,7 @@
 #include "../../../src/tls/includes/random.h"
 
 void ref_x25519_public(uint8_t pub[32], const uint8_t priv[32]);
-bool tls_x25519_secret(uint8_t *, const uint8_t *, const uint8_t *, void (*)(void *), void *);
+bool tls_x25519_secret(uint8_t *, const uint8_t *, const uint8_t *);
 bool tls_p256_publickey(uint8_t pub[65], const uint8_t priv[32]);
 bool tls_p256_secret(uint8_t ss[32], const uint8_t priv[32], const uint8_t peer[65]);
 
@@ -45,7 +45,7 @@ int main(int argc, char **argv)
         tls_x25519mlkem768_client_share(cshare, state, cpub);
         uint8_t a = tls_x25519mlkem768_server_respond(sshare, ssec, cshare, TLS_X25519MLKEM768_CLIENT_SHARE_LEN, spriv, spub);
         uint8_t b = tls_x25519mlkem768_client_finish(csec, sshare, TLS_X25519MLKEM768_SERVER_SHARE_LEN, state, cpriv);
-        tls_x25519_secret(xs, cpriv, spub, NULL, NULL);
+        tls_x25519_secret(xs, cpriv, spub);
         /* layout: client = ek || X25519; server = ct || X25519; secret = ML-KEM ss || X25519 ss */
         bool layout = !memcmp(cshare, state + 1152, 1184) && !memcmp(cshare + 1184, cpub, 32) &&
                       !memcmp(sshare + 1088, spub, 32) && !memcmp(csec + 32, xs, 32);

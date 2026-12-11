@@ -23,13 +23,14 @@ Private keys are automatically clamped per RFC 7748 — no pre-clamping needed.
 
 .. note::
 
-   X25519 is notably slow on the eZ80. Use the ``yield_fn`` callback to keep
-   your UI responsive during the computation.
+   Each X25519 call blocks for roughly 2.5 seconds on the eZ80 (48 MHz).
+   Earlier releases took ``yield_fn``/``yield_data`` callback arguments; these
+   were removed once the computation became short enough not to need them.
 
 Key Operations
 --------------
 
-.. c:function:: bool tls_x25519_secret(uint8_t shared_secret[32], const uint8_t my_private[32], const uint8_t their_public[32], void (*yield_fn)(void *), void *yield_data)
+.. c:function:: bool tls_x25519_secret(uint8_t shared_secret[32], const uint8_t my_private[32], const uint8_t their_public[32])
 
    Compute an X25519 shared secret from a private scalar and a peer's public
    key (scalar multiplication).
@@ -37,22 +38,16 @@ Key Operations
    :param shared_secret: Output shared secret (32 bytes, little-endian).
    :param my_private: Our private scalar (32 bytes; clamped internally).
    :param their_public: Peer's public key u-coordinate (32 bytes).
-   :param yield_fn: Optional callback invoked periodically during computation.
-      Pass ``NULL`` if not needed.
-   :param yield_data: Context pointer passed to ``yield_fn``. Pass ``NULL``
-      if not needed.
    :returns: ``true`` on success, ``false`` on low-order point input
       (RFC 7748 §6 check).
 
-.. c:function:: bool tls_x25519_publickey(uint8_t public_key[32], const uint8_t private_key[32], void (*yield_fn)(void *), void *yield_data)
+.. c:function:: bool tls_x25519_publickey(uint8_t public_key[32], const uint8_t private_key[32])
 
    Derive an X25519 public key from a private scalar (multiply by the
    Curve25519 base point).
 
    :param public_key: Output public key u-coordinate (32 bytes).
    :param private_key: Input private scalar (32 bytes; clamped internally).
-   :param yield_fn: Optional yield callback. Pass ``NULL`` if not needed.
-   :param yield_data: Context pointer for ``yield_fn``. Pass ``NULL`` if not needed.
    :returns: ``true`` on success, ``false`` on error.
 
 Examples
@@ -65,5 +60,5 @@ Examples
    uint8_t shared_secret[32];
    uint8_t my_public[32];
 
-   tls_x25519_publickey(my_public, my_private, NULL, NULL);
-   tls_x25519_secret(shared_secret, my_private, their_public, NULL, NULL);
+   tls_x25519_publickey(my_public, my_private);
+   tls_x25519_secret(shared_secret, my_private, their_public);

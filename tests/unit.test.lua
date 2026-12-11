@@ -23,7 +23,7 @@ local UNITS = {
   {name = "tls_rsa_pss_sig", program = "XPSSSIG", checks = 2},
   {name = "tls_sha3", program = "XSHA3", checks = 1},
   {name = "tls_truststore", program = "XTRUST", checks = 2, files = {"common/lwIPCERT.8xv"}},
-  {name = "tls_x25519", program = "X25519", checks = 6},
+  {name = "tls_x25519", program = "X25519", checks = 7},
   {name = "tls_x509", program = "X509T", checks = 22},
 }
 

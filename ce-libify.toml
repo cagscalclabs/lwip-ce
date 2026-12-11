@@ -1,5 +1,5 @@
 name = "LWIP"
-lib-version = 6
+lib-version = 7
 exports = "exports.txt"
 depend = ["usbdrvce", "fileioc"]
 exclude = [
@@ -12,7 +12,7 @@ header = ["build/lwip.h", "build/cryptography.h", "build/parsers.h", "build/wire
 
 [app]
 name = "lwIP"
-version = "4.0.3"
+version = "4.0.4"
 init = "lwip_init_runtime_internal"
 linker_script = "tools/build/meta/linker_script_lwip.ld"
 retain_removed = true

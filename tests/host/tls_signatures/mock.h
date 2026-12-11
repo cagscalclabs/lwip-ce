@@ -74,11 +74,11 @@ static void tls_secure_memzero(void *p, size_t n) { memset(p, 0, n); }
 static uint64_t tls_random(void) { return 1; }
 static unsigned x25519_public_calls;
 static unsigned p256_public_calls;
-static bool tls_x25519_publickey(uint8_t *pub, const uint8_t *priv, void *a, void *b)
-{ (void)pub; (void)priv; (void)a; (void)b; x25519_public_calls++; return true; }
+static bool tls_x25519_publickey(uint8_t *pub, const uint8_t *priv)
+{ (void)pub; (void)priv; x25519_public_calls++; return true; }
 static bool tls_x25519_secret(uint8_t *out, const uint8_t *priv,
-                             const uint8_t *peer, void *a, void *b)
-{ (void)priv; (void)peer; (void)a; (void)b; memset(out, 0x33, 32); return true; }
+                             const uint8_t *peer)
+{ (void)priv; (void)peer; memset(out, 0x33, 32); return true; }
 static bool tls_p256_publickey(uint8_t *pub, const uint8_t *priv)
 { p256_public_calls++; (void)priv; memset(pub, 0x5a, 65); pub[0] = 0x04; return true; }
 static bool tls_p256_secret(uint8_t *out, const uint8_t *priv, const uint8_t *peer)

@@ -111,7 +111,7 @@ static bool ecdh(const struct hybrid_group *g, uint8_t ss[32], const uint8_t *pr
         return true;
     if (g->ecdh_len == 65)
         return tls_p256_secret(ss, priv, peer);
-    return tls_x25519_secret(ss, priv, peer, NULL, NULL);
+    return tls_x25519_secret(ss, priv, peer);
 }
 
 /* Section 4.3: ML-KEM ss || X25519 ss, or ECDH ss || ML-KEM ss for P-256;

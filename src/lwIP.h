@@ -53,60 +53,57 @@ extern "C" {
 /** lwIP-CE release version (distinct from the vendored upstream lwIP version). */
 #define LWIP_CE_VERSION_MAJOR 4
 #define LWIP_CE_VERSION_MINOR 0
-#define LWIP_CE_VERSION_PATCH 3
-#define LWIP_CE_VERSION_STRING "4.0.3"
+#define LWIP_CE_VERSION_PATCH 4
+#define LWIP_CE_VERSION_STRING "4.0.4"
 
-    struct netif;
-    struct tcp_pcb;
-    struct udp_pcb;
-    struct altcp_pcb;
-    struct altcp_tls_ce_config;
-    struct altcp_ws_config;
-    struct mem_buffer;
-    struct lwip_socket; /* forward decl for callback typedefs */
+struct netif;
+struct tcp_pcb;
+struct udp_pcb;
+struct altcp_pcb;
+struct altcp_tls_ce_config;
+struct altcp_ws_config;
+struct mem_buffer;
+struct lwip_socket; /* forward decl for callback typedefs */
 
-    /** API result codes. */
-    typedef enum
-    {
-        LWIP_OK = 0,
-        LWIP_ERR_ARG,      /**< NULL / out-of-range argument */
-        LWIP_ERR_STATE,    /**< called in wrong lifecycle state */
-        LWIP_ERR_MEM,      /**< allocation failed */
-        LWIP_ERR_NETIF,    /**< no netif available / not up */
-        LWIP_ERR_DNS,      /**< DNS resolution failed / unavailable */
-        LWIP_ERR_CONNECT,  /**< connect() failed at transport layer */
-        LWIP_ERR_PROTO,    /**< unsupported protocol for this op */
-        LWIP_ERR_CLOSED,   /**< peer has closed (or local close pending) */
-        LWIP_ERR_INTERNAL, /**< lwIP returned an unexpected err_t */
-        LWIP_ERR_SERVICES, /**< required network services (DHCP/DNS/SNTP) not yet ready */
-    } lwip_error_t;
+/** API result codes. */
+typedef enum {
+  LWIP_OK = 0,
+  LWIP_ERR_ARG,      /**< NULL / out-of-range argument */
+  LWIP_ERR_STATE,    /**< called in wrong lifecycle state */
+  LWIP_ERR_MEM,      /**< allocation failed */
+  LWIP_ERR_NETIF,    /**< no netif available / not up */
+  LWIP_ERR_DNS,      /**< DNS resolution failed / unavailable */
+  LWIP_ERR_CONNECT,  /**< connect() failed at transport layer */
+  LWIP_ERR_PROTO,    /**< unsupported protocol for this op */
+  LWIP_ERR_CLOSED,   /**< peer has closed (or local close pending) */
+  LWIP_ERR_INTERNAL, /**< lwIP returned an unexpected err_t */
+  LWIP_ERR_SERVICES, /**< required network services (DHCP/DNS/SNTP) not yet
+                        ready */
+} lwip_error_t;
 
-    /** Transport selector for lwip_socket_create. */
-    typedef enum
-    {
-        LWIP_SOCKET_TCP = 0,   /**< raw TCP via tcp_*  */
-        LWIP_SOCKET_UDP,       /**< UDP via udp_*      */
-        LWIP_SOCKET_ALTCP,     /**< altcp (default TCP allocator) */
-        LWIP_SOCKET_ALTCP_TLS, /**< altcp wrapped in TLS 1.3 (altcp_tls_ce) */
-        LWIP_SOCKET_ALTCP_WS,  /**< WebSocket over plain TCP (RFC 6455)     */
-        LWIP_SOCKET_ALTCP_WSS, /**< WebSocket over TLS (WSS)                */
-    } lwip_socket_type_t;
+/** Transport selector for lwip_socket_create. */
+typedef enum {
+  LWIP_SOCKET_TCP = 0,   /**< raw TCP via tcp_*  */
+  LWIP_SOCKET_UDP,       /**< UDP via udp_*      */
+  LWIP_SOCKET_ALTCP,     /**< altcp (default TCP allocator) */
+  LWIP_SOCKET_ALTCP_TLS, /**< altcp wrapped in TLS 1.3 (altcp_tls_ce) */
+  LWIP_SOCKET_ALTCP_WS,  /**< WebSocket over plain TCP (RFC 6455)     */
+  LWIP_SOCKET_ALTCP_WSS, /**< WebSocket over TLS (WSS)                */
+} lwip_socket_type_t;
 
-    /** Which netif a socket attaches to at create(). */
-    typedef enum
-    {
-        LWIP_NETIF_ANY = 0, /**< first usable netif (loopback or external) */
-        LWIP_NETIF_LOOP,    /**< loopback only */
-        LWIP_NETIF_EXT,     /**< external Ethernet only */
-    } lwip_socket_bind_descriptor_t;
+/** Which netif a socket attaches to at create(). */
+typedef enum {
+  LWIP_NETIF_ANY = 0, /**< first usable netif (loopback or external) */
+  LWIP_NETIF_LOOP,    /**< loopback only */
+  LWIP_NETIF_EXT,     /**< external Ethernet only */
+} lwip_socket_bind_descriptor_t;
 
-    /** Optional static IPv4 configuration. Pass NULL for DHCP. */
-    typedef struct
-    {
-        ip4_addr_t ip;
-        ip4_addr_t netmask;
-        ip4_addr_t gateway;
-    } lwip_socket_addrinfo_t;
+/** Optional static IPv4 configuration. Pass NULL for DHCP. */
+typedef struct {
+  ip4_addr_t ip;
+  ip4_addr_t netmask;
+  ip4_addr_t gateway;
+} lwip_socket_addrinfo_t;
 
     /** Socket lifecycle status. Poll via socket->status or STATE_CHANGE events. */
     typedef enum

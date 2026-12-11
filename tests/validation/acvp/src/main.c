@@ -773,11 +773,11 @@ static uint8_t dispatch(uint8_t operation, const uint8_t *payload,
 
     case ACVP_OP_X25519_PUBLIC:
         if (payload_len != 32) return ACVP_STATUS_MALFORMED;
-        if (!tls_x25519_publickey(result, payload, NULL, NULL)) return ACVP_STATUS_INTERNAL;
+        if (!tls_x25519_publickey(result, payload)) return ACVP_STATUS_INTERNAL;
         *result_len = 32; return ACVP_STATUS_OK;
     case ACVP_OP_X25519_SECRET:
         if (payload_len != 64) return ACVP_STATUS_MALFORMED;
-        if (!tls_x25519_secret(result, payload, payload + 32, NULL, NULL))
+        if (!tls_x25519_secret(result, payload, payload + 32))
             return ACVP_STATUS_INTERNAL;
         *result_len = 32; return ACVP_STATUS_OK;
     case ACVP_OP_P256_PUBLIC:
@@ -800,8 +800,8 @@ static uint8_t dispatch(uint8_t operation, const uint8_t *payload,
         uint8_t private_key[32];
         if (payload_len != 32) return ACVP_STATUS_MALFORMED;
         if (!tls_random_bytes_ex(private_key, sizeof(private_key), TLS_RNG_STRENGTH_128) ||
-            !tls_x25519_publickey(result, private_key, NULL, NULL) ||
-            !tls_x25519_secret(result + 32, private_key, payload, NULL, NULL)) {
+            !tls_x25519_publickey(result, private_key) ||
+            !tls_x25519_secret(result + 32, private_key, payload)) {
             tls_secure_memzero(private_key, sizeof(private_key));
             return ACVP_STATUS_INTERNAL;
         }

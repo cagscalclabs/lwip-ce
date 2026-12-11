@@ -366,10 +366,10 @@ static void bench_x25519(void)
     memset(peer, 0, sizeof(peer));
     peer[0] = 9;
     t0 = clock();
-    ok = tls_x25519_publickey(pub, bench_key, NULL, NULL);
+    ok = tls_x25519_publickey(pub, bench_key);
     bench_emit("x25519_keygen", (uint32_t)(clock() - t0), ok ? 1u : 0u);
     t0 = clock();
-    ok = ok && tls_x25519_secret(shared, bench_key, peer, NULL, NULL);
+    ok = ok && tls_x25519_secret(shared, bench_key, peer);
     bench_emit("x25519_secret", (uint32_t)(clock() - t0), ok ? 1u : 0u);
     bench_sink += pub[0] + shared[0];
 }
@@ -569,8 +569,8 @@ static void bench_hybrid(void)
         spriv[i] = (uint8_t)(0x90u + i);
     }
     /* X25519MLKEM768 */
-    ok = tls_x25519_publickey(cpub, cpriv, NULL, NULL) &&
-         tls_x25519_publickey(spub, spriv, NULL, NULL);
+    ok = tls_x25519_publickey(cpub, cpriv) &&
+         tls_x25519_publickey(spub, spriv);
     t0 = clock();
     ok = ok && tls_x25519mlkem768_client_keygen(kem_dk);
     bench_emit("x25519mlkem768_client_keygen", (uint32_t)(clock() - t0), ok ? 1u : 0u);

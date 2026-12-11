@@ -86,8 +86,8 @@ static void keypairs(bool p256)
     } else {
         tls_random_bytes(cpriv, 32);
         tls_random_bytes(spriv, 32);
-        tls_x25519_publickey(cpub, cpriv, NULL, NULL);
-        tls_x25519_publickey(spub, spriv, NULL, NULL);
+        tls_x25519_publickey(cpub, cpriv);
+        tls_x25519_publickey(spub, spriv);
     }
 }
 
@@ -127,7 +127,7 @@ static void run_group(const struct group *g)
         uint8_t b = g->finish(csec, sshare, g->s_len, state, cpriv);
         c_fin = meter_stop(); track();
         bool e = g->p256 ? tls_p256_secret(ecdh, cpriv, spub)
-                         : tls_x25519_secret(ecdh, cpriv, spub, NULL, NULL);
+                         : tls_x25519_secret(ecdh, cpriv, spub);
         bool layout = !memcmp(cshare + g->ek_at, state + 1152, 1184) &&
                       !memcmp(cshare + g->ecdh_c_at, cpub, g->ecdh_len) &&
                       !memcmp(sshare + g->ecdh_s_at, spub, g->ecdh_len) &&

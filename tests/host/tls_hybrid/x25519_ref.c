@@ -85,11 +85,9 @@ static void scalarmult(uint8_t *q, const uint8_t *n, const uint8_t *p)
     pack25519(q, a);
 }
 
-bool tls_x25519_secret(uint8_t shared[32], const uint8_t priv[32], const uint8_t pub[32],
-                       void (*yield)(void *), void *arg)
+bool tls_x25519_secret(uint8_t shared[32], const uint8_t priv[32], const uint8_t pub[32])
 {
     uint8_t acc = 0;
-    (void)yield; (void)arg;
     scalarmult(shared, priv, pub);
     for (int i = 0; i < 32; i++) acc |= shared[i];
     return acc != 0;

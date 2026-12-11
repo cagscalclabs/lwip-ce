@@ -33,7 +33,7 @@ static bool test_vector_1(void)
         0x76, 0xf0, 0x9b, 0x3c, 0x1e, 0x16, 0x17, 0x42};
 
     uint8_t shared_secret[32];
-    if (!tls_x25519_secret(shared_secret, alice_private, bob_public, NULL, NULL))
+    if (!tls_x25519_secret(shared_secret, alice_private, bob_public))
         return false;
     return memcmp(shared_secret, expected, 32) == 0;
 }
@@ -58,7 +58,7 @@ static bool test_vector_2(void)
         0x76, 0xf0, 0x9b, 0x3c, 0x1e, 0x16, 0x17, 0x42};
 
     uint8_t shared_secret[32];
-    if (!tls_x25519_secret(shared_secret, bob_private, alice_public, NULL, NULL))
+    if (!tls_x25519_secret(shared_secret, bob_private, alice_public))
         return false;
     return memcmp(shared_secret, expected, 32) == 0;
 }
@@ -78,7 +78,7 @@ static bool test_vector_3(void)
         0xeb, 0xa4, 0xa9, 0x8e, 0xaa, 0x9b, 0x4e, 0x6a};
 
     uint8_t public_key[32];
-    if (!tls_x25519_publickey(public_key, alice_private, NULL, NULL))
+    if (!tls_x25519_publickey(public_key, alice_private))
         return false;
     return memcmp(public_key, expected, 32) == 0;
 }
@@ -95,7 +95,7 @@ static bool test_vector_4(void)
         0x3c, 0x60, 0xe8, 0x03, 0x11, 0xae, 0x30, 0x79};
 
     uint8_t result[32];
-    if (!tls_x25519_secret(result, k, u, NULL, NULL))
+    if (!tls_x25519_secret(result, k, u))
         return false;
     return memcmp(result, expected, 32) == 0;
 }
@@ -120,7 +120,7 @@ static bool test_vector_5(void)
         0x76, 0xf0, 0x9b, 0x3c, 0x1e, 0x16, 0x17, 0x42};
 
     uint8_t shared_secret[32];
-    if (!tls_x25519_secret(shared_secret, unclamped_private, bob_public, NULL, NULL))
+    if (!tls_x25519_secret(shared_secret, unclamped_private, bob_public))
         return false;
     return memcmp(shared_secret, expected, 32) == 0;
 }
@@ -145,7 +145,7 @@ static bool test_vector_6(void)
         0xe6, 0xf8, 0xf7, 0x64, 0x7a, 0xac, 0x79, 0x57};
 
     uint8_t out[32];
-    if (!tls_x25519_secret(out, scalar, u, NULL, NULL))
+    if (!tls_x25519_secret(out, scalar, u))
         return false;
     return memcmp(out, expected, 32) == 0;
 }
@@ -157,7 +157,69 @@ static bool test_reject_all_zero(void)
     const uint8_t low_order_public[32] = {0};
     uint8_t out[32];
 
-    return !tls_x25519_secret(out, scalar, low_order_public, NULL, NULL);
+    return !tls_x25519_secret(out, scalar, low_order_public);
+}
+
+/* Peer u near p or a tiny u drive ladder operands within 38 of 2^256, where a
+ * dropped final carry in the field multiply used to give a wrong secret.
+ * Expected values from Python 'cryptography' X25519. */
+static const uint8_t edge_rfc5_scalar[32] = {
+    0xa5, 0x46, 0xe3, 0x6b, 0xf0, 0x52, 0x7c, 0x9d,
+    0x3b, 0x16, 0x15, 0x4b, 0x82, 0x46, 0x5e, 0xdd,
+    0x62, 0x14, 0x4c, 0x0a, 0xc1, 0xfc, 0x5a, 0x18,
+    0x50, 0x6a, 0x22, 0x44, 0xba, 0x44, 0x9a, 0xc4};
+static const uint8_t edge_alice_scalar[32] = {
+    0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d,
+    0x3c, 0x16, 0xc1, 0x72, 0x51, 0xb2, 0x66, 0x45,
+    0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a,
+    0xb1, 0x77, 0xfb, 0xa5, 0x1d, 0xb9, 0x2c, 0x2a};
+static const uint8_t edge_bob_scalar[32] = {
+    0x5d, 0xab, 0x08, 0x7e, 0x62, 0x4a, 0x8a, 0x4b,
+    0x79, 0xe1, 0x7f, 0x8b, 0x83, 0x80, 0x0e, 0xe6,
+    0x6f, 0x3b, 0xb1, 0x29, 0x26, 0x18, 0xb6, 0xfd,
+    0x1c, 0x2f, 0x8b, 0x27, 0xff, 0x88, 0xe0, 0xeb};
+
+static bool edge_case(const uint8_t *scalar, uint8_t u0, uint8_t fill,
+                      const uint8_t expected[32])
+{
+    uint8_t u[32];
+    uint8_t out[32];
+
+    memset(u, fill, sizeof u);
+    u[0] = u0;
+    u[31] = fill ? 0x7f : 0x00;
+    if (!tls_x25519_secret(out, scalar, u))
+        return false;
+    return memcmp(out, expected, 32) == 0;
+}
+
+static bool test_edge_vectors(void)
+{
+    static const uint8_t u2[32] = {
+        0x71, 0xca, 0xcb, 0xa0, 0xb6, 0x5d, 0xaf, 0x53,
+        0xdd, 0xf9, 0xc2, 0x1f, 0xb4, 0x34, 0xbc, 0x58,
+        0xee, 0x5c, 0xfa, 0x39, 0x54, 0xd1, 0xb6, 0x42,
+        0xfc, 0x51, 0x55, 0x04, 0x8f, 0x03, 0x46, 0x6f};
+    static const uint8_t p_minus_3[32] = {
+        0x6c, 0x0e, 0x39, 0x4f, 0x6d, 0x5d, 0x5f, 0xc9,
+        0x49, 0xcc, 0xf0, 0xde, 0xe2, 0x29, 0x40, 0xfd,
+        0x25, 0xed, 0x52, 0xc2, 0x3f, 0xdb, 0xa6, 0x34,
+        0x7d, 0x3f, 0xdb, 0xa1, 0x5f, 0xac, 0x6f, 0x47};
+    static const uint8_t p_minus_4[32] = {
+        0xa9, 0xef, 0xcf, 0x6e, 0x89, 0x5a, 0x9b, 0x33,
+        0xcb, 0x71, 0xd2, 0xdb, 0x48, 0x24, 0x6e, 0xa6,
+        0x81, 0x05, 0x47, 0xae, 0x60, 0xdb, 0xbc, 0x5f,
+        0x16, 0x46, 0x0d, 0x92, 0x84, 0x36, 0xcc, 0x7e};
+    static const uint8_t p_minus_18[32] = {
+        0x7c, 0xa9, 0x26, 0x23, 0xa5, 0x67, 0x4d, 0x2c,
+        0x03, 0xec, 0x4e, 0xa1, 0x7b, 0x16, 0x80, 0x77,
+        0xec, 0x24, 0x9e, 0x42, 0xe0, 0x9c, 0x82, 0x27,
+        0x00, 0x9e, 0x67, 0x1c, 0xc4, 0x07, 0x91, 0x25};
+
+    return edge_case(edge_rfc5_scalar, 0x02, 0x00, u2) &&
+           edge_case(edge_rfc5_scalar, 0xea, 0xff, p_minus_3) &&
+           edge_case(edge_alice_scalar, 0xe9, 0xff, p_minus_4) &&
+           edge_case(edge_bob_scalar, 0xdb, 0xff, p_minus_18);
 }
 
 int main(void)
@@ -168,6 +230,7 @@ int main(void)
     bool t4;
     bool t5;
     bool t6;
+    bool t7;
 
     if (!lwip_start()) return 1;
 
@@ -196,7 +259,11 @@ int main(void)
     printf("high bit test: %s\n", t6 ? "PASS" : "FAIL");
     os_GetKey();
     os_ClrHome();
+    t7 = test_edge_vectors();
+    printf("edge u near p: %s\n", t7 ? "PASS" : "FAIL");
+    os_GetKey();
+    os_ClrHome();
     printf("\nPress any key\n");
 
-    return (t1 && t2 && t3 && t4 && t5 && t6) ? 0 : 1;
+    return (t1 && t2 && t3 && t4 && t5 && t6 && t7) ? 0 : 1;
 }

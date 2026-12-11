@@ -1174,7 +1174,7 @@ static uint32_t time_x25519_case(uint8_t input_class)
     }
 
     start = meter_now();
-    ok = tls_x25519_secret(secret, priv, peer_public, NULL, NULL);
+    ok = tls_x25519_secret(secret, priv, peer_public);
     if (!ok)
     {
         timing_sink ^= 0xAB;
@@ -1535,8 +1535,8 @@ static bool pq_setup(void)
     }
     if (!tls_random_bytes(pq_cpriv, 32) || !tls_random_bytes(pq_spriv, 32))
         return false;
-    tls_x25519_publickey(pq_cpub, pq_cpriv, NULL, NULL);
-    tls_x25519_publickey(pq_spub, pq_spriv, NULL, NULL);
+    tls_x25519_publickey(pq_cpub, pq_cpriv);
+    tls_x25519_publickey(pq_spub, pq_spriv);
     if (!tls_x25519mlkem768_client_keygen(pq_state))
         return false;
     tls_x25519mlkem768_client_share(pq_cshare, pq_state, pq_cpub);

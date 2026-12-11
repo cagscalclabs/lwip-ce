@@ -406,8 +406,29 @@ SECTIONS
            "Error: unexpected P-384 fast scratch size")
     ASSERT(SIZEOF(.p384.fast.scratch) <= 1020,
            "Error: P-384 code plus fast scratch exceeds safe-RAM overlay window")
-    ASSERT(SIZEOF(.x25519.reloc) <= 0x400,
-           "Error: .x25519.reloc exceeds safe-RAM overlay window")
+    ASSERT(SIZEOF(.x25519.reloc) <= 1020,
+           "Error: .x25519.reloc exceeds the documented 1020-byte cursorImage")
+    /* X25519 layout invariants the relocated code depends on (x25519.s):
+     *   - the member starts at the window base and nothing it places (code
+     *     block A, window data, code block B) reaches 0xE30BFC..0xE30BFF;
+     *   - _BigIntMulFold stops its loop when `inc l` wraps to 0, so the
+     *     64-byte product must end on a 256-byte boundary inside the member. */
+    ASSERT(ADDR(.x25519.reloc) == 0xE30800,
+           "Error: .x25519.reloc is not at the cursorImage base")
+    ASSERT(_x25519_reloc_run_end <= 0xE30BFC,
+           "Error: X25519 reloc code/data reaches past the 1020-byte cursorImage")
+    ASSERT((_x25519_product_end & 0xFF) == 0,
+           "Error: X25519 _product does not end on a 256-byte boundary")
+    ASSERT(_x25519_product_end - 64 >= _x25519_reloc_run_start && _x25519_product_end <= _x25519_reloc_run_end,
+           "Error: X25519 _product is not inside the .x25519.reloc member")
+    /* _a.._f are the last 0xC0 bytes of the 256-byte X25519 scratch and are
+     * addressed by their low byte only, so they must share one 256-byte page.
+     * The first check proves the scratch really is the end of its overlay
+     * member (x25519.s assembled with X25519_STANDALONE unset or 0). */
+    ASSERT(_x25519_scratch_end == _x25519_data_end,
+           "Error: X25519 scratch is not the end of .crypto_scratch.x25519 (X25519_STANDALONE set?)")
+    ASSERT((_x25519_data_end & 0xFF) == 0xC0,
+           "Error: X25519 scratch _a.._f do not share one 256-byte page")
     ASSERT(SIZEOF(.aes.encrypt.reloc) <= 0x400,
            "Error: .aes.encrypt.reloc exceeds safe-RAM overlay window")
     ASSERT(SIZEOF(.aes.decrypt.reloc) <= 0x400,
