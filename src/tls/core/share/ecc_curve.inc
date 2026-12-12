@@ -1139,8 +1139,8 @@
     ld      a, e
     and     a, (1 << \w) - 1
     ld      hl, vs_t
-    add     a, (hl)                     ; v = window + carry (w = 8: 256 wraps
-.endif                                  ; to 0, even, carry kept: still exact)
+    add     a, (hl)                     ; v = window + carry
+.endif
     bit     0, a
     jr      nz, .L\name\()_odd
     inc     bc                          ; v even: digit 0
@@ -1163,9 +1163,7 @@
     jr      c, .L\name\()_pos
     ld      (hl), 1                     ; d = v - 2^w < 0: carry = 1
     neg
-.if \w < 8
     add     a, 1 << \w                  ; A = |d|
-.endif                                  ; (w = 8: 256 - v = |d| already)
 .endif
 .if \list
     srl     a
