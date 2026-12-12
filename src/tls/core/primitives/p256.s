@@ -19,7 +19,7 @@
 ; Variable-base scalar multiplication for ECDH (p256_ws_mul) is NOT the
 ; reference's 256-step Jacobian ladder: it is a constant-time width-4 fixed
 ; window with Joye-Tunstall signed regular recoding (64 odd digits, 8-entry
-; batch-normalized affine table of odd multiples of Q, 4 doublings + 1 mixed
+; affine table of odd multiples of Q built by a co-Z chain, 4 doublings + 1 mixed
 ; addition per digit, complete addition for the last digit).  Its
 ; intermediates differ from
 ; ref/p256/p256.c; only the final point agrees.  Preconditions: 1 <= k < n
@@ -33,7 +33,8 @@
 ; in HL, so each 8x8 MAC is just `ld d,(ix+n) / ld e,(iy-n) / mlt de /
 ; add hl,de` with no per-MAC carry handling or t[] traffic.  For the field
 ; (mod p) the q*p pass is replaced by four byte adds per column using the
-; shape of p (p256_mul_p / p256_sq_p, unrolled, dedicated squaring), and
+; shape of p (p256_mul_p / p256_sq_p: looped column engines in the fast-RAM
+; window, squaring doubles a half-length MAC), and
 ; fe_add/fe_sub/final subtraction are p-specific.  The output is identical
 ; (same q digits, same final conditional subtraction); mod n still uses
 ; the generic p256_mont_core.  p256_point_add_ladder (the addition without
@@ -41,16 +42,20 @@
 ; verify engine, which handles that case explicitly.
 ;
 ; ECDSA verification (tls_p256_verify) uses a separate VARIABLE-TIME engine
-; because all of its inputs are public: s^-1 by binary extended Euclid
-; (p256_ord_inv_vt), u1 G + u2 Q by interleaved double-and-add (u2: width-4
-; NAF over Q, 3Q, 5Q, 7Q; u1: w = 5 sliding window over a ROM table of
-; affine odd multiples of G; mixed Jacobian-affine additions), and the
+; because all of its inputs are public: s^-1 R by binary extended Euclid
+; (p256_ord_inv_r_vt), u1 G + u2 Q by interleaved double-and-add (u2: width-4
+; NAF over Q, 3Q, 5Q, 7Q; u1: width-6 NAF over a ROM table of affine odd
+; multiples of G; mixed Jacobian-affine additions), and the
 ; final x(R) mod n == r test done projectively (X == r Z^2, also r + n when
 ; r + n < p) with no field inversion.  That engine must never be given
 ; secret data; keygen, ECDH and signing use only the constant-time paths.
+; Signing inverts its nonce with a constant-time binary GCD (fixed 511
+; iterations, p256_ct_bingcd from ecc_curve.inc) that returns k^-1 R, so r,
+; d and e stay plain residues and s needs no Montgomery export.
 ;
 ; Non-reentrant: one static scratch block (.crypto_scratch.p256), like the
-; X25519 engine.  The scratch is zeroed before every public entry returns.
+; X25519 engine, plus the field-multiply working set in the fast-RAM window
+; (.p256.fast.scratch).  Both are zeroed before every public entry returns.
 ;
 ; Internal calling convention (not C ABI):
 ;   - arguments in registers as documented per routine;
@@ -58,17 +63,21 @@
 ;   - AF, BC, DE, HL, IY are clobbered unless stated otherwise.
 ;
 ; Fixed-base k*G (keygen and signing) uses p256_comb_mul instead: a
-; constant-time w = 4, d = 64 comb over a 15-entry affine ROM table
-; (__p256_COMB), 63 doublings + 64 mixed additions.  ECDH (variable base)
-; uses p256_ws_mul.
+; constant-time signed-digit multi-comb (T = 2 tables of 8 affine entries,
+; w = 4, d = 32, __p256_COMB, 1 KB), 31 doublings + 63 mixed additions + 1
+; complete addition.  ECDH (variable base) uses p256_ws_mul.
 ;
 ; Constant-time notes: the comb, the windowed ECDH multiply, field
 ; arithmetic, point formulas, table lookups and selects never branch on, or
 ; index memory by, secret data.  Branches that do exist depend only on
 ; public values (loop counters / digit indices, the fixed addition chain
-; for a^(p-2), the public exponent n-2, input-validation results, and the
-; RFC 6979 retry condition, exactly as in the reference).  The verify engine is the
-; documented exception (public inputs only, see above).
+; for a^(p-2), the binary GCD's fixed iteration count, input-validation
+; results, the RFC 6979 retry condition, exactly as in the reference, and
+; the HMAC midstate-cache flag hm_ok, fixed by the RFC 6979 step sequence).
+; The verify engine is the documented exception (public inputs only, see
+; above), as is the variable-time inverse p256_inv_vt that it shares with
+; the ECDH table normalization (co-Z Z of 15Q: public peer Q only).
+; affine_export (kG, kQ) always uses the constant-time p256_fe_inv.
 ; ---------------------------------------------------------------------------
 
     .assume adl=1
@@ -94,14 +103,14 @@ globl __p256_scratch_end
 ; Heap workspace layout (offsets from (_tls_ecc_ws), see ecc_ws.c).
 .equ __p256_f               , 0    ; f[0..13] field temporaries
 .equ __p256_r0              , __p256_f + 448    ; ECDH: table 3Q; verify: wNAF codes
-.equ __p256_r1              , __p256_r0 + 96    ; ECDH: table 5Q; verify: wNAF work
+.equ __p256_r1              , __p256_r0 + 96    ; ECDH: table 5Q; verify: wNAF code tail
 .equ __p256_saved0          , __p256_r1 + 96    ; point-op input P (fixed)
 .equ __p256_saved1          , __p256_saved0 + 96    ; point-op input Q (fixed)
 .equ __p256_rt              , __p256_saved1 + 96    ; point-op result temp
 .equ __p256_add_result      , __p256_rt + 96    ; verify: 3Q   (add_result, double_result,
 .equ __p256_double_result   , __p256_add_result + 96    ; verify: 5Q    pa must stay contiguous)
 .equ __p256_pa              , __p256_double_result + 96    ; verify: 7Q
-.equ __p256_batch_z         , __p256_pa + 96    ; ECDH: original Z of 3Q..15Q
+.equ __p256_batch_z         , __p256_pa + 96    ; ECDH: table 13Q, 15Q (affine); verify: u1 list
 .equ __p256_pq              , __p256_batch_z + 7*32    ; imported peer / public point
 .equ __p256_k               , __p256_pq + 96    ; sign: nonce k (BE); verify: u1 (LE)
 .equ __p256_x               , __p256_k + 32    ; sign: x(R) (BE);   verify: u2 (LE)
@@ -113,12 +122,35 @@ globl __p256_scratch_end
 .equ WC_P_B_R                , WC_N_R2 + 32    ; copy of __p256_P_B_R
 .equ __p256_WS_LEN          , WC_P_B_R + 32
 
-    .section .crypto_scratch.p256,"aw",@nobits
-__p256_scratch_start:
-mm_u:                   .space 64        ; column low bytes: q[0..31] || t[0..31]
+; Field-multiply working set: the unused tail of P-256's fast-RAM window,
+; right after the relocated image (_p256_reloc_run_end; linker member
+; .p256.fast.scratch).  One contiguous block in this order: the column
+; engines address it with IX/IY displacements derived from the layout
+; (MW_*), and mm_zlo / mm_zhi make q[k-28..] and q[..k-12] readable (as 0)
+; for every column k.  The pads and mm_acc2[3] are never written; wiped by
+; p256_wipe and zeroed by every p256_reloc_load (other overlay users, e.g.
+; RFC 6979's SHA-256, dirty the window), which re-establishes both.
+globl __p256_fast_scratch_start
+globl __p256_fast_scratch_end
+    .section .p256.fast.scratch,"aw",@nobits
+__p256_fast_scratch_start:
+mm_zlo:                 .space 28        ; always 0: q[-28..-1]
+mm_q:                   .space 32        ; q[0..31] (also p256_mont_core's q)
+mm_zhi:                 .space 20        ; always 0: q[32..51]
 mm_acopy:               .space 32        ; copy of a
 mm_bcopy:               .space 32        ; copy of b
+mm_t:                   .space 32        ; t[0..31]; fe_add / fe_sub staging
 mm_acc2:                .space 4        ; shift cell: bytes 0-2 written, byte 3 always 0
+__p256_fast_scratch_end:
+.equ P256_FAST_SCRATCH_LEN, __p256_fast_scratch_end - __p256_fast_scratch_start
+; displacements from mm_acopy
+.equ MW_Q, mm_q - mm_acopy
+.equ MW_B, mm_bcopy - mm_acopy
+.equ MW_T, mm_t - mm_acopy
+.equ MW_C, mm_acc2 - mm_acopy
+
+    .section .crypto_scratch.p256,"aw",@nobits
+__p256_scratch_start:
 mm_mod:                 .space 3        ; modulus pointer (field context)
 mm_n0:                  .space 1        ; -m^-1 mod 256  (field context)
 mm_out:                 .space 3
@@ -134,6 +166,7 @@ mm_cnt:                 .space 1
 mm_acc:                 .space 4        ; accumulator shift cell: [acc_lo, acc_mid, acc_hi, 0x00]
 p256_di_save:           .space 1        ; IFF1 state saved at public entry (bit 0 = 1 iff ei needed)
 pd_out:                 .space 3
+pd_ns:                  .space 1        ; 1 = point_double_ns (no O select)
 pa_out:                 .space 3
 pa_pinf:                .space 1
 pa_qinf:                .space 1
@@ -162,18 +195,18 @@ hm_out:                 .space 3
 hm_key:                 .space 3
 hm_msg:                 .space 3
 hm_len:                 .space 1
+hm_ok:                  .space 1        ; 1 = DK_IST/DK_OST hold the current K's
+                                        ; ipad/opad midstates (public flag)
 dk_hash:                .space 3
 dk_priv:                .space 3        ; --- variable-time verify engine (public data only) ---
 vs_i:                   .space 3        ; bit position 256..0 / wNAF index 0..256
 vs_inf:                 .space 1        ; 1 = accumulator (saved0) is O
-vs_gpend:               .space 1        ; 1 = a u1 window is pending
-vs_gpos:                .space 1        ; pending window: position of its low bit
-vs_gval:                .space 1        ; pending window: odd value 1..31
+vs_gptr:                .space 3        ; next u1 NAF list entry
 vs_t:                   .space 1
 __p256_scratch_end:
 
 ; --- symbolic operand names ---
-.equ __p256_q, mm_u                    ; mont_core q[] (mod n) reuses mm_u
+.equ __p256_q, mm_q                    ; mont_core q[] (mod n) reuses mm_q
 .equ PF0,  __p256_f + 0*32
 .equ PF1,  __p256_f + 1*32
 .equ PF2,  __p256_f + 2*32
@@ -219,6 +252,15 @@ __p256_scratch_end:
 .equ DK_H1,    __p256_r0 + 372      ; 32
 .equ DK_K,     __p256_pq + 0        ; 32   (must survive the ladder)
 .equ DK_V,     __p256_pq + 32       ; 32   (must survive the ladder)
+; HMAC midstates for the current K: struct tls_sha256_context (105 B) after
+; absorbing K^ipad / K^opad.  Dead r0.. tail during det_k; stale after the
+; ladder (see hm_ok).
+.equ DK_CTX_LEN, 105
+.equ DK_IST,   __p256_r0 + 404
+.equ DK_OST,   DK_IST + DK_CTX_LEN
+.if DK_OST + DK_CTX_LEN > __p256_pq
+    .error "RFC 6979 HMAC midstate slots overlap live workspace"
+.endif
 
 ; --- field-op macros: o = a (op) b.  Expand to BC=o, HL=a, DE=b, call. ---
 .macro FMUL o, a, b
@@ -266,8 +308,9 @@ __p256_scratch_end:
 ; --- parameters of the shared curve layer (share/ecc_curve.inc) ---
 .equ FIELD_BYTES, 32                    ; field / scalar width in bytes
 .equ SCALAR_BITS, 256
-.equ COMB_D,      64                    ; fixed-base comb strip length (bits)
-.equ COMB_W,      4                     ; fixed-base comb width (strips)
+.equ COMB_T,      2                     ; fixed-base comb tables
+.equ COMB_W,      4                     ; fixed-base comb teeth per table
+.equ COMB_D,      32                    ; fixed-base comb columns
 .equ WS_DIGITS,   64                    ; ECDH signed fixed-window digits
 .include "ecc_curve.inc"
 
@@ -340,15 +383,7 @@ __p256_ONE:
 ; Odd multiples (2i+1)G, i = 0..15, affine, Montgomery form (x*R, y*R mod p),
 ; 32-byte LE each: entry i = x || y at __p256_GTAB + 64*i.  Generated by an
 ; affine Python reference; entry 0 equals __p256_G/__p256_G_Y.  Used only by
-; the variable-time verify engine (u1*G sliding window, w = 5).
-; p256_ord_inv schedule for the low 128 bits of n - 2 (w = 4 left-to-right
-; sliding window): pairs (squarings, slot), slot k holding a^(2k+1);
-; 0-terminated.  Generated and checked (exponent == n - 2) offline.
-__p256_N2_CHAIN:
-    .db     4, 5, 2, 1, 5, 3, 6, 6, 4, 7, 4, 2, 5, 5, 5, 6, 5, 3, 7, 5, 2, 1
-    .db     6, 7, 2, 0, 8, 4, 3, 3, 5, 3, 4, 3, 5, 3, 5, 2, 3, 1, 8, 5, 4, 7
-    .db     5, 1, 5, 1, 6, 4, 4, 2, 6, 7, 0
-
+; the variable-time verify engine (u1*G width-6 NAF, |d| <= 31).
 __p256_GTAB:
     ; 1G
     .db     0x3C, 0x14, 0xA9, 0x18, 0xD4, 0x30, 0xE7, 0x79
@@ -495,147 +530,158 @@ __p256_GTAB:
     .db     0xFC, 0x03, 0x98, 0x0C, 0xFD, 0xED, 0xEC, 0xFA
     .db     0x45, 0x47, 0x7B, 0x4D, 0x91, 0xE8, 0x8A, 0xF3
 
-; P256 fixed-base comb table, w = 4, d = 64: entry j (1..15) at
-; __p256_COMB + 64*(j-1) = sum over set bits s of j of 2^(64s) G,
+; P256 fixed-base signed multi-comb tables (ecc_curve.inc, ECC_COMB),
+; T = 2 tables of 8 entries, w = 4, d = 32: entry idx of table t at
+; __p256_COMB + 64*(8t + idx) =
+;   (2^(4td) + sum_(j=1..3) (idx bit j-1 ? +1 : -1) 2^((4t+j)d)) G,
 ; affine, Montgomery form (x R, y R mod p), 32-byte LE x || y.
-; Generated by gen_comb_table.py; each entry checked against an
-; independent Jacobian double-and-add of the integer scalar.
+; Generated offline with Python big-integer affine arithmetic; every entry
+; checked on the curve and against an independent implementation (OpenSSL).
 __p256_COMB:
-    ; j =  1: 1 G
-    .db     0x3C, 0x14, 0xA9, 0x18, 0xD4, 0x30, 0xE7, 0x79
-    .db     0x01, 0xB6, 0xED, 0x5F, 0xFC, 0x95, 0xBA, 0x75
-    .db     0x10, 0x25, 0x62, 0x77, 0x2B, 0x73, 0xFB, 0x79
-    .db     0xC6, 0x55, 0x37, 0xA5, 0x76, 0x5F, 0x90, 0x18
-    .db     0x0A, 0x56, 0x95, 0xCE, 0x57, 0x53, 0xF2, 0xDD
-    .db     0x5C, 0xE4, 0x19, 0xBA, 0xE4, 0xB8, 0x4A, 0x8B
-    .db     0x25, 0xF3, 0x21, 0xDD, 0x88, 0x86, 0xE8, 0xD2
-    .db     0x85, 0x5D, 0x88, 0x25, 0x18, 0xFF, 0x71, 0x85
-    ; j =  2: 2^64 G
-    .db     0xBB, 0xD2, 0xA0, 0x16, 0xC5, 0x2F, 0x92, 0x4F
-    .db     0x99, 0x34, 0x62, 0x1A, 0x6C, 0xC1, 0x5C, 0x0D
-    .db     0x8B, 0x2C, 0xC6, 0x57, 0x3A, 0xCF, 0x41, 0x92
-    .db     0x7F, 0x66, 0x1B, 0xFD, 0x61, 0x69, 0x5E, 0x2F
-    .db     0x97, 0x17, 0xA0, 0xF5, 0x0B, 0xC7, 0x15, 0x5C
-    .db     0x92, 0x61, 0x95, 0x60, 0x4D, 0xB4, 0x20, 0x3D
-    .db     0x52, 0xDB, 0x1F, 0x07, 0x37, 0x1B, 0x91, 0x04
-    .db     0x7B, 0x0F, 0x6F, 0x8D, 0x16, 0xF9, 0x48, 0xF6
-    ; j =  3: 1 + 2^64 G
-    .db     0xBC, 0xBB, 0x37, 0xE1, 0x47, 0x68, 0x56, 0x9E
-    .db     0xEC, 0x0B, 0x6A, 0x8A, 0x9E, 0x46, 0x34, 0xE4
-    .db     0x63, 0x34, 0xD7, 0x79, 0x61, 0x27, 0xC4, 0xB1
-    .db     0x15, 0x00, 0x3D, 0x13, 0x85, 0x02, 0xBE, 0x5A
-    .db     0xAB, 0x7D, 0x4C, 0xC0, 0x7C, 0x83, 0xAA, 0x92
-    .db     0x07, 0x0C, 0x26, 0x43, 0x4C, 0x9F, 0x3D, 0x57
-    .db     0x37, 0xCC, 0xE6, 0x78, 0x62, 0x15, 0x93, 0x0C
-    .db     0x83, 0x73, 0x6F, 0x6B, 0x5B, 0x72, 0xBB, 0x94
-    ; j =  4: 2^128 G
-    .db     0x25, 0x09, 0xE2, 0xBF, 0x44, 0xC2, 0xA8, 0x62
-    .db     0x67, 0xE8, 0xDC, 0x8F, 0xC3, 0x9A, 0xC1, 0x91
-    .db     0x63, 0x70, 0x38, 0xDD, 0xD5, 0xA5, 0x96, 0x5A
-    .db     0xF6, 0x24, 0xD3, 0x21, 0xD4, 0x87, 0xD5, 0x61
-    .db     0xEA, 0x73, 0x71, 0xA3, 0xA2, 0x73, 0x76, 0xE8
-    .db     0x65, 0x8B, 0x77, 0x53, 0x08, 0x80, 0x84, 0x23
-    .db     0x3E, 0xB4, 0xBA, 0x05, 0x1E, 0x44, 0xF8, 0x10
-    .db     0xBE, 0xEF, 0x21, 0x46, 0x12, 0xFE, 0x11, 0xFA
-    ; j =  5: 1 + 2^128 G
-    .db     0xFD, 0x9F, 0xB1, 0x2C, 0x2B, 0x1F, 0x89, 0x1C
-    .db     0x23, 0x3C, 0x92, 0xB1, 0x5B, 0x8D, 0xBA, 0x01
-    .db     0x8E, 0xCA, 0xC5, 0x8A, 0x67, 0x3D, 0xD0, 0xB6
-    .db     0xDC, 0xBE, 0x13, 0x1F, 0x4C, 0xB0, 0x6E, 0x58
-    .db     0x09, 0xED, 0xE8, 0x27, 0xE5, 0xC6, 0x35, 0x0C
-    .db     0xE2, 0xED, 0x19, 0x18, 0x3C, 0xA3, 0x81, 0x1E
-    .db     0xFA, 0x52, 0xC6, 0x56, 0xC0, 0xD6, 0x8F, 0x27
-    .db     0x11, 0x4F, 0x86, 0x70, 0x08, 0xAC, 0xD5, 0x19
-    ; j =  6: 2^64 + 2^128 G
-    .db     0xD5, 0x33, 0xB5, 0xD2, 0x34, 0x77, 0x57, 0x62
-    .db     0xC0, 0xDD, 0xBD, 0xA1, 0xF6, 0x8A, 0x3B, 0x67
-    .db     0x93, 0xC2, 0x9E, 0xA7, 0x9A, 0x7C, 0x7E, 0x57
-    .db     0xB1, 0x66, 0xB2, 0xC3, 0x51, 0xE6, 0x6D, 0xBB
-    .db     0xB3, 0x59, 0x52, 0xB6, 0x3A, 0x30, 0xE9, 0xE7
-    .db     0x80, 0x74, 0x3A, 0xD0, 0xD3, 0xAF, 0xA0, 0xD6
-    .db     0x27, 0xFC, 0x3C, 0x9B, 0xD1, 0x83, 0xAC, 0xC5
-    .db     0x9B, 0xB9, 0x18, 0x5D, 0x9A, 0x61, 0xB4, 0x60
-    ; j =  7: 1 + 2^64 + 2^128 G
-    .db     0x1C, 0xAA, 0xE5, 0x1A, 0xE1, 0x38, 0x6A, 0xBD
-    .db     0x58, 0x36, 0xE7, 0x49, 0x2B, 0x65, 0xB7, 0xB8
-    .db     0xED, 0x87, 0x5F, 0xEE, 0x14, 0x00, 0x13, 0x0B
-    .db     0xCD, 0xFF, 0xEB, 0xAE, 0xB2, 0x27, 0x0F, 0x9D
-    .db     0x55, 0x0A, 0x73, 0x7A, 0x31, 0x46, 0x92, 0xCA
-    .db     0x3A, 0xC8, 0xBB, 0xDD, 0x2F, 0x5B, 0x95, 0x9C
-    .db     0x71, 0x9A, 0x01, 0xAC, 0xE0, 0xDF, 0xC1, 0x07
-    .db     0x8D, 0xC4, 0x6E, 0x35, 0x6D, 0x56, 0x4A, 0x24
-    ; j =  8: 2^192 G
-    .db     0x6A, 0xB1, 0xF8, 0xF4, 0x0E, 0x41, 0xF8, 0x56
-    .db     0x6A, 0x26, 0x7B, 0xC4, 0xFE, 0x1A, 0x24, 0x97
-    .db     0xC1, 0x87, 0x9C, 0x6D, 0x8E, 0x6B, 0x40, 0x0A
-    .db     0x1B, 0xAB, 0x42, 0xCD, 0x02, 0x3E, 0x3F, 0x80
-    .db     0x69, 0xEC, 0xDB, 0x04, 0xA8, 0x09, 0x03, 0x7F
-    .db     0x5F, 0xD0, 0xBA, 0x3B, 0xF7, 0x85, 0x3B, 0xA8
-    .db     0x7F, 0x19, 0x8E, 0xAD, 0x73, 0x72, 0x09, 0xC6
-    .db     0xC1, 0xAD, 0x67, 0x50, 0x0E, 0x44, 0x97, 0xC0
-    ; j =  9: 1 + 2^192 G
-    .db     0x34, 0xAB, 0x79, 0xC3, 0xF2, 0x56, 0x6A, 0x84
-    .db     0xD1, 0xF8, 0x1D, 0x84, 0x8B, 0x06, 0xEE, 0xA8
-    .db     0xEF, 0x68, 0x6C, 0x17, 0x59, 0x44, 0x31, 0x20
-    .db     0x30, 0x1F, 0x5F, 0x91, 0xD5, 0x32, 0xAF, 0xF1
-    .db     0x50, 0xBD, 0x75, 0x5D, 0x31, 0x75, 0xC3, 0x99
-    .db     0xBC, 0x67, 0x2F, 0xF7, 0xBA, 0xFF, 0x7C, 0x83
-    .db     0x3F, 0x72, 0xD7, 0x48, 0x18, 0xA4, 0x13, 0x06
-    .db     0x8B, 0x1C, 0xD4, 0xE2, 0x30, 0xF1, 0xD0, 0x23
-    ; j = 10: 2^64 + 2^192 G
-    .db     0x2B, 0x5A, 0xBE, 0xD5, 0x25, 0xE2, 0x93, 0xED
-    .db     0xC6, 0xF3, 0x34, 0x59, 0x83, 0x99, 0xE7, 0x6F
-    .db     0xFC, 0x6F, 0x62, 0x22, 0x26, 0x09, 0x14, 0x43
-    .db     0x6A, 0x21, 0x90, 0x79, 0xD9, 0xB4, 0xBB, 0x50
-    .db     0x3E, 0xC6, 0x7E, 0xE5, 0xC6, 0x91, 0x81, 0x37
-    .db     0xB2, 0xCD, 0x1D, 0x18, 0x40, 0x2C, 0x42, 0x65
-    .db     0xF6, 0xE0, 0x36, 0x02, 0x9B, 0x09, 0xA8, 0x41
-    .db     0xC3, 0x49, 0xFE, 0x01, 0x18, 0x01, 0x10, 0x2B
-    ; j = 11: 1 + 2^64 + 2^192 G
-    .db     0x93, 0x15, 0x39, 0x9B, 0xC5, 0xB5, 0x68, 0xFC
-    .db     0xFC, 0x70, 0x82, 0x59, 0xA2, 0xF5, 0x85, 0xC3
-    .db     0xBB, 0xDC, 0x9A, 0xD1, 0xAA, 0xF3, 0x44, 0x71
-    .db     0x0C, 0xAE, 0xFB, 0x83, 0x99, 0x89, 0x55, 0xDD
-    .db     0xF4, 0x2F, 0xB8, 0x74, 0x8E, 0x8B, 0xB8, 0x93
-    .db     0xC9, 0x34, 0xE7, 0x71, 0x40, 0x3C, 0xE0, 0xD2
-    .db     0x2A, 0x32, 0xC0, 0x43, 0xAF, 0x9E, 0x7A, 0x9A
-    .db     0x41, 0x60, 0x9D, 0x14, 0x51, 0xC5, 0xE4, 0xE6
-    ; j = 12: 2^128 + 2^192 G
-    .db     0xFE, 0x21, 0xEC, 0x80, 0xFE, 0x4B, 0xE1, 0x5F
-    .db     0x82, 0xBE, 0x55, 0xC2, 0x6A, 0x11, 0xCE, 0xF6
-    .db     0x67, 0x5D, 0x4A, 0x2F, 0x07, 0x5A, 0xBC, 0x98
-    .db     0xAF, 0x63, 0x7E, 0xDB, 0x48, 0x71, 0xD2, 0xFA
-    .db     0xB3, 0x05, 0xAB, 0x29, 0xAC, 0xB6, 0xC0, 0x90
-    .db     0xE6, 0x1A, 0x25, 0x4E, 0x3C, 0xA8, 0xA9, 0x37
-    .db     0x7D, 0xDE, 0xAA, 0xC2, 0x75, 0xC8, 0x7D, 0x0A
-    .db     0x84, 0x1A, 0x0E, 0x9F, 0xE3, 0x7D, 0x38, 0x77
-    ; j = 13: 1 + 2^128 + 2^192 G
-    .db     0xD7, 0x0D, 0x6C, 0xA5, 0x49, 0xCC, 0x9E, 0x1E
-    .db     0x74, 0x6C, 0x08, 0x46, 0xD8, 0xFC, 0xCF, 0xA5
-    .db     0xCE, 0xAE, 0x05, 0xF5, 0x08, 0x14, 0x7A, 0x8F
-    .db     0x7E, 0xC4, 0xF0, 0xBE, 0xC0, 0x85, 0x7B, 0xB3
-    .db     0x8F, 0x6A, 0x0E, 0xCC, 0xE4, 0xB6, 0x96, 0x35
-    .db     0x23, 0x8F, 0x38, 0x6B, 0xBF, 0x4B, 0x6D, 0xFD
-    .db     0x4E, 0xEF, 0x9C, 0xC3, 0xFA, 0x53, 0xA4, 0xAB
-    .db     0xD5, 0x28, 0xF6, 0xF9, 0xC8, 0x5A, 0x13, 0x9C
-    ; j = 14: 2^64 + 2^128 + 2^192 G
-    .db     0xBE, 0xF8, 0xC8, 0x95, 0x94, 0x72, 0x1C, 0x0A
-    .db     0xBF, 0x62, 0xF3, 0x3B, 0x80, 0xC4, 0x61, 0x29
-    .db     0xAC, 0xD4, 0x63, 0xDF, 0x03, 0x84, 0x41, 0x9E
-    .db     0x00, 0xE9, 0xEC, 0x91, 0xCB, 0xF9, 0x09, 0xC1
-    .db     0x05, 0x57, 0x94, 0x58, 0xD0, 0x95, 0xD0, 0xC2
-    .db     0xC0, 0x85, 0xEB, 0xDD, 0x96, 0x3D, 0x08, 0xB9
-    .db     0x9B, 0x44, 0x40, 0x7A, 0x8D, 0x2B, 0x69, 0x84
-    .db     0xE1, 0x1E, 0xEE, 0x2E, 0x4F, 0x34, 0xC3, 0x9B
-    ; j = 15: 1 + 2^64 + 2^128 + 2^192 G
-    .db     0x74, 0x30, 0x91, 0x42, 0x56, 0xE3, 0x5A, 0x0D
-    .db     0xB1, 0x42, 0xA5, 0x48, 0x27, 0x1B, 0x49, 0x55
-    .db     0x2A, 0x73, 0x10, 0xB3, 0x65, 0xA6, 0x9C, 0x46
-    .db     0xC1, 0x4C, 0x1A, 0x5F, 0x52, 0x1D, 0x59, 0x29
-    .db     0x3F, 0x98, 0x4F, 0xB8, 0x6B, 0x5B, 0x6F, 0xE7
-    .db     0xE1, 0x84, 0x5F, 0x9F, 0x41, 0xEF, 0x7E, 0xBE
-    .db     0x89, 0xA1, 0xBA, 0x80, 0x96, 0xD4, 0x00, 0x12
-    .db     0x2C, 0x33, 0xEF, 0x18, 0x1F, 0x55, 0x76, 0x63
+    ; t = 0, idx = 0: (1 - 2^32 - 2^64 - 2^96) G
+    .db     0x4C, 0x0D, 0x26, 0x2A, 0xCA, 0x7E, 0x43, 0xF5
+    .db     0x54, 0xC4, 0x53, 0xF1, 0x96, 0xA4, 0x9E, 0xD1
+    .db     0xBE, 0xBA, 0xC8, 0xE8, 0xF9, 0xAA, 0xB3, 0x2C
+    .db     0x5E, 0x04, 0x0A, 0x32, 0x47, 0x7F, 0xE7, 0x8B
+    .db     0x31, 0x7C, 0x85, 0xAB, 0xA8, 0x81, 0xF5, 0xF8
+    .db     0x38, 0x6E, 0xAF, 0xE2, 0xBD, 0xC2, 0x6E, 0x79
+    .db     0xF1, 0x03, 0x29, 0xAA, 0x3B, 0xA9, 0xB3, 0x02
+    .db     0x5F, 0x35, 0xBA, 0xCA, 0x60, 0xED, 0xA6, 0x21
+    ; t = 0, idx = 1: (1 + 2^32 - 2^64 - 2^96) G
+    .db     0x8E, 0x48, 0x86, 0xE8, 0xBE, 0x41, 0x36, 0x0C
+    .db     0x96, 0x2E, 0x3B, 0xBA, 0x30, 0xE9, 0x43, 0x29
+    .db     0x61, 0x2D, 0x33, 0x1F, 0x27, 0xF4, 0xB9, 0x7A
+    .db     0x97, 0xEE, 0x6D, 0x75, 0x0B, 0xFE, 0x69, 0x4E
+    .db     0x1D, 0x50, 0x9B, 0x5A, 0xB4, 0x60, 0x39, 0xFE
+    .db     0xEC, 0x8A, 0x33, 0x3A, 0xCA, 0xD4, 0xC5, 0xD9
+    .db     0x84, 0xF9, 0xC7, 0x71, 0x46, 0x3F, 0xE3, 0xA8
+    .db     0xD9, 0xD1, 0x27, 0x6D, 0xAF, 0x68, 0x6A, 0xFE
+    ; t = 0, idx = 2: (1 - 2^32 + 2^64 - 2^96) G
+    .db     0x0B, 0xEA, 0x58, 0x96, 0xD3, 0x69, 0x1C, 0xEB
+    .db     0xA0, 0x05, 0x84, 0x59, 0x42, 0x9E, 0xD5, 0x73
+    .db     0x14, 0x84, 0x8B, 0xBB, 0x7D, 0x71, 0x59, 0x66
+    .db     0x3F, 0x14, 0xD2, 0xDC, 0x58, 0xEB, 0xBA, 0xEF
+    .db     0x4F, 0x50, 0x78, 0xF0, 0x38, 0xDB, 0xB6, 0xDB
+    .db     0xAF, 0x37, 0xFA, 0x55, 0x3E, 0x1F, 0x02, 0x7B
+    .db     0x40, 0x28, 0x6B, 0x8F, 0x0B, 0xC8, 0xEA, 0x34
+    .db     0x9F, 0xAF, 0xFD, 0x70, 0xDA, 0x1A, 0x46, 0x0F
+    ; t = 0, idx = 3: (1 + 2^32 + 2^64 - 2^96) G
+    .db     0xCF, 0x3D, 0xEA, 0xB0, 0xD4, 0x4F, 0xE1, 0xE1
+    .db     0x4E, 0x48, 0x88, 0x71, 0xE3, 0x49, 0x21, 0xA1
+    .db     0xC8, 0x39, 0x19, 0x99, 0x70, 0x8B, 0xF9, 0xB3
+    .db     0x77, 0x1A, 0xF3, 0x48, 0x0C, 0xC2, 0xEE, 0xBC
+    .db     0x35, 0x4C, 0x8D, 0xF7, 0xEF, 0x12, 0x35, 0x37
+    .db     0x06, 0x7D, 0x4D, 0xBD, 0xAC, 0x57, 0xD3, 0x14
+    .db     0x1B, 0xD3, 0xB5, 0x00, 0xFB, 0x83, 0x8F, 0xAF
+    .db     0x71, 0x2F, 0xA3, 0x03, 0xE7, 0x19, 0x6D, 0x49
+    ; t = 0, idx = 4: (1 - 2^32 - 2^64 + 2^96) G
+    .db     0x85, 0x9B, 0x98, 0x35, 0x8E, 0x1E, 0x1A, 0x98
+    .db     0xD3, 0x4F, 0xA9, 0xEA, 0x0E, 0xBB, 0x47, 0xE9
+    .db     0x3C, 0x3D, 0xFD, 0xA2, 0x16, 0x96, 0xD9, 0xB4
+    .db     0x9E, 0x07, 0xEA, 0x13, 0x88, 0x58, 0x74, 0xB8
+    .db     0x31, 0x9A, 0xBE, 0x84, 0x6E, 0xE4, 0x64, 0x6E
+    .db     0xB5, 0xD8, 0x55, 0xBA, 0xE4, 0xD7, 0x3F, 0xF1
+    .db     0x78, 0x83, 0x69, 0x22, 0x57, 0xA8, 0x76, 0xB3
+    .db     0x4F, 0x68, 0x94, 0x83, 0x0E, 0x1F, 0xCC, 0x2D
+    ; t = 0, idx = 5: (1 + 2^32 - 2^64 + 2^96) G
+    .db     0x91, 0x6A, 0xAC, 0x7D, 0x93, 0xAF, 0xB7, 0x1E
+    .db     0xDE, 0x54, 0xEC, 0xB2, 0x76, 0x49, 0x5E, 0xDC
+    .db     0xA9, 0x88, 0x5E, 0xFB, 0x3D, 0x1D, 0xC0, 0x4E
+    .db     0x56, 0xD0, 0x50, 0xD9, 0x2C, 0x51, 0xEA, 0x03
+    .db     0x7D, 0xFC, 0x9F, 0x70, 0x57, 0xA9, 0x02, 0xDE
+    .db     0x77, 0xD3, 0x77, 0x82, 0xB8, 0x52, 0xB9, 0xE0
+    .db     0x96, 0x69, 0xE1, 0x92, 0x2C, 0x07, 0xEF, 0x93
+    .db     0xED, 0xEB, 0xCD, 0x45, 0xE9, 0x9A, 0x6C, 0x5E
+    ; t = 0, idx = 6: (1 - 2^32 + 2^64 + 2^96) G
+    .db     0x97, 0x52, 0x31, 0x0B, 0xF6, 0xB5, 0xE4, 0xB0
+    .db     0xD9, 0x2C, 0x84, 0xCC, 0x82, 0x51, 0xAC, 0xCD
+    .db     0xBE, 0x12, 0x94, 0x61, 0x0D, 0x88, 0x3C, 0x34
+    .db     0xB8, 0xBC, 0xE0, 0xB6, 0xDE, 0x4D, 0x19, 0x48
+    .db     0xA8, 0x6B, 0xEF, 0x8B, 0x3E, 0x00, 0x80, 0x24
+    .db     0x84, 0x94, 0x04, 0xE3, 0xF5, 0xE9, 0x75, 0xDA
+    .db     0x5E, 0xA3, 0xB6, 0x7B, 0x22, 0x6C, 0x52, 0xD6
+    .db     0x5D, 0xF4, 0xA8, 0x58, 0x89, 0x33, 0x6C, 0x93
+    ; t = 0, idx = 7: (1 + 2^32 + 2^64 + 2^96) G
+    .db     0xCE, 0xFD, 0xDD, 0x16, 0xE9, 0xC6, 0x78, 0x64
+    .db     0xE6, 0x79, 0x91, 0xF8, 0x66, 0x91, 0x32, 0x2C
+    .db     0xE1, 0x67, 0x4E, 0x4D, 0x76, 0x6E, 0x8D, 0x4E
+    .db     0x0B, 0xC2, 0xB0, 0xA6, 0xBD, 0xB2, 0xB6, 0xE0
+    .db     0x57, 0xFB, 0x7E, 0xBB, 0xF2, 0x2D, 0x31, 0x0D
+    .db     0x07, 0x40, 0x0C, 0x79, 0xDE, 0x0D, 0xAC, 0x1A
+    .db     0x44, 0xC9, 0x9B, 0x67, 0xAD, 0x36, 0x03, 0xF9
+    .db     0x74, 0x37, 0xA6, 0x25, 0xDE, 0x23, 0xC0, 0x71
+    ; t = 1, idx = 0: (2^128 - 2^160 - 2^192 - 2^224) G
+    .db     0x54, 0x44, 0xB4, 0xDC, 0x4B, 0x20, 0x3C, 0x4C
+    .db     0x61, 0xC0, 0x3E, 0x34, 0x99, 0xDC, 0xB4, 0xAB
+    .db     0x86, 0xCF, 0x09, 0x04, 0x45, 0xFD, 0xCC, 0x79
+    .db     0x81, 0xB3, 0x02, 0x82, 0x4D, 0xAA, 0xFD, 0x32
+    .db     0x7B, 0xC1, 0xB6, 0x83, 0x93, 0xFC, 0xB6, 0x21
+    .db     0x89, 0x7D, 0xF5, 0x94, 0x55, 0x77, 0xD4, 0x54
+    .db     0xCC, 0xBD, 0x71, 0xE2, 0x90, 0x34, 0x55, 0x49
+    .db     0x06, 0x0D, 0xEA, 0x47, 0xC5, 0x71, 0x41, 0x4D
+    ; t = 1, idx = 1: (2^128 + 2^160 - 2^192 - 2^224) G
+    .db     0x37, 0x95, 0xD7, 0x3F, 0xA8, 0x6A, 0xB6, 0xC4
+    .db     0x86, 0xAE, 0x55, 0x98, 0xF3, 0x7D, 0xA2, 0x59
+    .db     0xE3, 0xC7, 0xAB, 0x2E, 0xA2, 0xE9, 0xE3, 0xD4
+    .db     0x98, 0xDC, 0xC5, 0x75, 0x85, 0x46, 0x25, 0x59
+    .db     0xC6, 0x6C, 0x92, 0x1E, 0xB9, 0x6C, 0x79, 0x25
+    .db     0x87, 0x24, 0x5F, 0x81, 0xFA, 0x52, 0xCD, 0xC4
+    .db     0x0F, 0x8A, 0xEC, 0x6E, 0x30, 0x6C, 0x56, 0x73
+    .db     0x2B, 0x00, 0xE5, 0x10, 0xCD, 0x52, 0xE6, 0x30
+    ; t = 1, idx = 2: (2^128 - 2^160 + 2^192 - 2^224) G
+    .db     0x45, 0x61, 0x14, 0x9D, 0x31, 0xAB, 0x0A, 0x76
+    .db     0xAF, 0xCD, 0x90, 0x83, 0x4E, 0xC3, 0xBD, 0xA0
+    .db     0x79, 0xD0, 0x49, 0xF0, 0x36, 0xA5, 0xCE, 0x40
+    .db     0x6E, 0x45, 0xB1, 0x88, 0x85, 0x60, 0xD2, 0x43
+    .db     0x83, 0x86, 0x51, 0x28, 0xC0, 0x8E, 0xBF, 0xDB
+    .db     0xDE, 0xA3, 0xBB, 0x22, 0x8A, 0xD5, 0x85, 0x19
+    .db     0xA7, 0x49, 0x48, 0x00, 0xEC, 0x8A, 0xA8, 0x4E
+    .db     0xA3, 0x13, 0x7F, 0x1F, 0x6F, 0xC9, 0x70, 0xF6
+    ; t = 1, idx = 3: (2^128 + 2^160 + 2^192 - 2^224) G
+    .db     0x57, 0xC2, 0xC7, 0xBF, 0x68, 0xEB, 0xE7, 0xC1
+    .db     0x19, 0x5F, 0x04, 0xDB, 0x50, 0x2F, 0x35, 0xF7
+    .db     0xAA, 0x8F, 0x41, 0xCE, 0x3A, 0x23, 0x7F, 0x22
+    .db     0x1B, 0x66, 0xE5, 0x63, 0x2F, 0xE5, 0x4F, 0xA9
+    .db     0x66, 0xB4, 0xA6, 0xDD, 0x75, 0xEE, 0x76, 0x60
+    .db     0x09, 0x61, 0x13, 0x33, 0x6F, 0xD0, 0x30, 0x8B
+    .db     0xAD, 0x09, 0x4C, 0x8C, 0x4F, 0xA4, 0x61, 0xA2
+    .db     0x4A, 0x47, 0xF0, 0x1D, 0x50, 0xA1, 0xAA, 0x39
+    ; t = 1, idx = 4: (2^128 - 2^160 - 2^192 + 2^224) G
+    .db     0xFB, 0x37, 0xAD, 0x3B, 0x5E, 0xFA, 0xD6, 0x85
+    .db     0xCB, 0x1E, 0x92, 0x38, 0xB8, 0x85, 0xC1, 0x11
+    .db     0x2D, 0x64, 0x4B, 0x41, 0x03, 0x5D, 0x6B, 0x07
+    .db     0x66, 0x2F, 0xED, 0xAC, 0x9E, 0x3E, 0x7C, 0x04
+    .db     0x2F, 0x3A, 0x34, 0xFF, 0xEF, 0x07, 0xD0, 0x89
+    .db     0x4E, 0xD2, 0x18, 0x58, 0x93, 0xF8, 0x98, 0x18
+    .db     0xBD, 0x2D, 0x34, 0xD0, 0x6A, 0x9C, 0x41, 0xB3
+    .db     0x92, 0xB6, 0xD9, 0xD7, 0x8B, 0xF4, 0xE6, 0xEC
+    ; t = 1, idx = 5: (2^128 + 2^160 - 2^192 + 2^224) G
+    .db     0x38, 0x62, 0xCF, 0x27, 0x56, 0x80, 0x53, 0xDF
+    .db     0x8C, 0x6E, 0xC5, 0x3C, 0xFA, 0xDC, 0x49, 0xF2
+    .db     0x9A, 0xC2, 0x9D, 0x7A, 0xB7, 0x0E, 0x16, 0x2B
+    .db     0xDF, 0xE1, 0xE6, 0x2B, 0x50, 0x41, 0xCB, 0xC7
+    .db     0xB3, 0x31, 0x09, 0x73, 0x8D, 0x9C, 0x99, 0x22
+    .db     0x47, 0x25, 0x3A, 0x25, 0xBC, 0x67, 0xB6, 0xDA
+    .db     0x4B, 0x39, 0xC1, 0x1F, 0x98, 0x48, 0xF0, 0x0F
+    .db     0x1B, 0x7C, 0x55, 0xA6, 0xF5, 0x06, 0x49, 0x83
+    ; t = 1, idx = 6: (2^128 - 2^160 + 2^192 + 2^224) G
+    .db     0x16, 0xE6, 0xF2, 0x81, 0x07, 0xBD, 0xD5, 0xD8
+    .db     0x29, 0x75, 0x58, 0x2F, 0x8C, 0xB8, 0x16, 0xB6
+    .db     0x7E, 0x12, 0x8A, 0xA0, 0x8A, 0x79, 0x39, 0xAF
+    .db     0x00, 0x18, 0x75, 0x6F, 0xCC, 0xD0, 0x5E, 0x5B
+    .db     0x7F, 0x5C, 0xF3, 0x95, 0x11, 0xE7, 0xA6, 0xDF
+    .db     0x49, 0xFF, 0x1A, 0x1B, 0x5D, 0x5B, 0xE8, 0x25
+    .db     0x80, 0x97, 0xBF, 0xA4, 0xB8, 0x3D, 0x74, 0xE0
+    .db     0x4B, 0x1E, 0x4E, 0x39, 0xB4, 0x6A, 0x0D, 0xC0
+    ; t = 1, idx = 7: (2^128 + 2^160 + 2^192 + 2^224) G
+    .db     0xF3, 0x8F, 0xFC, 0x0B, 0x0E, 0xDC, 0xA1, 0xC9
+    .db     0x2F, 0xF4, 0x36, 0xE9, 0x2B, 0xD8, 0xEF, 0x14
+    .db     0xEF, 0x81, 0xA3, 0xCC, 0x7C, 0x6F, 0x01, 0x67
+    .db     0x96, 0xEE, 0x8A, 0xED, 0xCA, 0xC1, 0x32, 0x14
+    .db     0x26, 0x3C, 0xB2, 0x70, 0x29, 0x48, 0x68, 0xEC
+    .db     0x73, 0xB2, 0x35, 0x07, 0x73, 0xE8, 0x4F, 0xA6
+    .db     0x5A, 0x0F, 0xEF, 0xEA, 0xE5, 0xF6, 0x89, 0xE3
+    .db     0xC6, 0xD2, 0xC8, 0x5A, 0x0B, 0x48, 0xEF, 0xCA
 
 ; ===========================================================================
 ; Field context and thin wrappers
@@ -768,12 +814,8 @@ p256_addback:
 ; ECC_UTILS.  All 32-byte, branch-free on the data.
     ECC_UTILS p256, 32
 
-; p256_point_select: out = mask ? b : a  (96 bytes).
-; In: HL=a, DE=b, IY=out, C=mask (0x00/0xFF).  out may alias a or b.
-; Clobbers AF, B, DE, HL, IY.
-p256_point_select:
-    ld      b, 96
-    ECC_SELECT_B p256               ; p256_select_b: same, B = byte count
+; p256_point_select / p256_select_b live in the fast-RAM image
+; (.p256.mul.reloc, end of this file).
 
 ; p256_import_be: out = big-endian in[32] as LE; reject if >= m, or (C!=0
 ; and) zero.  In: HL=out, DE=in, IY=m, C=reject_zero.  Out: A = 1 ok / 0.
@@ -833,9 +875,11 @@ p256_import_be:
 ; Aliasing: phase 2 column k writes out[k-32] and only ever reads a[], b[]
 ; at indices >= k-31, so out == a and/or out == b is safe.
 ;
-; Each column's sums run through .Lmac_blk, a 32-term unrolled MAC block,
-; entered part-way for shorter columns (column lengths are public).
-; Term n of the block is  acc += (ix+n) * (iy-n).
+; Each column's sums run through p256_mac_mul, the 32-term unrolled MAC
+; block in the fast-RAM image (.p256.mul.reloc), entered part-way for
+; shorter columns (column lengths are public).  Term n of the block is
+; acc += (ix+n) * (iy-n).  REQUIRES the image to be resident
+; (p256_reloc_load), as for p256_mul_p.
 ;
 ; INTERRUPT SAFETY: every public entry point calls p256_di (saves IFF1,
 ; then di) before any field work; p256_exit restores it.  This is p256's
@@ -873,7 +917,7 @@ p256_mont_core:
     ld      bc, 31
     ldir
     ld      hl, 0               ; acc = 0
-    ld      bc, .Lmac_end - 9   ; entry for a 1-term column
+    ld      bc, p256_mac_mul_end - 9    ; entry for a 1-term column
     ld      a, 32
     ld      (mm_cnt), a
 
@@ -912,7 +956,7 @@ p256_mont_core:
     jr      nz, .Lmm_p1
 
 ; ---- phase 2: columns 32..62 ----
-    ld      bc, .Lmac_end - 9*31
+    ld      bc, p256_mac_mul_end - 9*31
     ld      a, 31
     ld      (mm_cnt), a
 .Lmm_p2:
@@ -957,26 +1001,6 @@ p256_mont_core:
     push    bc
     ret
 
-; The 32-term MAC block lives in the relocated fast-RAM member
-; (.p256.mul.reloc, end of this file), loaded once per public entry by
-; p256_di (and again after RFC 6979 in signing) -- see p256_reloc_load.
-
-; Flash copy for p256_mont_core (the generic reference multiply used by the
-; test shim and the non-co-Z fallback): it keeps its own in-place block so it
-; does not depend on the fast-RAM copy being loaded.
-; 32-term MAC block: term n is acc += (ix+n) * (iy-n).  Each term is exactly
-; 9 bytes (3+3+2+1); the entry for a c-term column is .Lmac_end - 9*c.
-; Uses only D, E, HL, IX, IY (read-only).  BC and A are preserved.
-.Lmac_blk:
-.irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
-    ld      d, (ix + \n)
-    ld      e, (iy - \n)
-    mlt     de
-    add     hl, de
-.endr
-.Lmac_end:
-    ret
-
 ; ===========================================================================
 ; p-specific Montgomery multiply / square  (THE hot path for the ladder)
 ;
@@ -984,10 +1008,16 @@ p256_mont_core:
 ; p256_sq_p:  out = a * a * 2^-256 mod p      In: HL=a, BC=out (DE ignored).
 ;   a, b < p.  Out fully reduced, bit-identical to p256_mont_core with
 ;   m = p (same q digits, same final reduction).  out may alias a and/or b
-;   (inputs are copied first).  Clobbers AF, BC, DE, HL, IY.  Preserves
-;   IX.  Stack: 6 bytes (IX, b) + 3 for each MAC-block call.  Needs no field
+;   (inputs are copied first).  Clobbers AF, BC, DE, HL, IY and the
+;   alternate set (BC', DE', HL', AF'), so interrupts must be off (every
+;   public entry runs under p256_di; the test shims disable them too).
+;   Preserves IX.  Stack: 9 bytes (IX, out, return) + 6.  Needs no field
 ;   context.  REQUIRES the .p256.mul.reloc image to be resident in fast RAM
 ;   (p256_reloc_load; done by p256_di and after RFC 6979 in signing).
+;
+; These flash stubs only copy the operands into the window (mm_acopy,
+; mm_bcopy) and jump into the column engines p256_mulw / p256_sqw, which
+; live in the relocated image and return to the stub's caller.
 ;
 ; Same product-scanning column loop as p256_mont_core, but the q*m pass is
 ; replaced by four byte adds per column, exploiting the shape of p:
@@ -996,181 +1026,49 @@ p256_mont_core:
 ;   W_c = sum q_{c-11..c} + sum q_{c-31..c-28}  (q_j = 0 outside 0..31).
 ; Writing 255*W = 256*W - W and pushing the 256*W into the next column's
 ; carry, the carry that is actually kept, H, satisfies
-;   H_c = (H_{c-1} + AB_c + b_c + q_{c-12} + q_{c-24} + q_{c-32}
+;   H_c = (H_{c-1} + AB_c + 255 + q_{c-12} + q_{c-24} + q_{c-32}
 ;          - q_{c-28}) >> 8        (exact, never negative)
-; with H_{-1} = 0, where the low byte of the bracket is q_c (c < 32) or
-; t[c-32] (c = 32..63), and H_63 - 1 is the top bit.  H is the true carry
-; minus W_c, plus a +1 bias from column 28 on (b_28 = 256, b_c = 255 for
-; c > 28, else 0): before column 28 there is no negative term so the
-; bracket is >= 0 unbiased; afterwards true-carry - W_c >= -1 by
-; induction and the bias keeps the bracket >= 0.  Column 63 has no a*b
-; terms.  The loops are fully unrolled, so out-of-range q terms are simply
-; not emitted and every MAC entry is a constant.
-; Bounds: bracket <= 12.3e3 + 32*0xFE01 + 4*255 < 2.2e6 < 2^24.
+; with H_{-1} = 1, where the low byte of the bracket is q_c (c < 32) or
+; t[c-32] (c = 32..63), and H_63 - 1 is the top bit.  The constant bias
+; (1 + 255 * sum 256^c = 256^64) only moves a carry of +1 along the
+; columns: H is the true carry minus W_c, plus 1, and true-carry - W_c >=
+; -1 by induction, so the bracket is never negative.  Each column adds the
+; four q terms uniformly; q_j outside 0..31 reads the zero pads mm_zlo /
+; mm_zhi, and 255 - q_{c-28} is one cpl.  Column 63 has no a*b terms (its
+; MAC entry is the block's ret).
+; Bounds: bracket <= 8.6e3 + 32*0xFE01 + 4*255 < 2.2e6 < 2^24.
 ; Validated against the integer definition by a Python model of this
-; exact column recurrence and bias schedule (accumulator range asserted
+; exact looped schedule (q digits, t, top and the accumulator range checked
 ; after every term), and on-target against p256_mont_core.
 ;
-; Squaring: column k adds each off-diagonal product twice (a dedicated
-; 16-term doubling MAC block, .Lsqmac_blk) and, for even k, the diagonal
-; a[k/2]^2: <= 2*16*0xFE01 + 0xFE01 + carry + 1020 < 2.2e6.
-; Columns are processed in even/odd pairs j = k>>1, so IX/IY move once per
-; pair; the per-column u[] displacements are assembly-time constants.
+; Squaring: column k doubles a MAC over the m off-diagonal pairs (m =
+; ceil(k/2) for k < 32, 31 - floor(k/2) after; the entry of the same 32-term
+; block): HL = 2 * MAC + carry (the carry, < 2^14, is parked in BC), plus
+; a[k/2]^2 for even k: <= 2*16*0xFE01 + 0xFE01 + carry + 1020 < 2.2e6.
+; Columns go in pairs (2j, 2j+1); the diagonal pointer is BC'.
 ;
-; Every branch, entry offset and address depends only on the (public)
-; column index; data reach only mlt/add/adc.
+; Every branch, loop count, MAC entry and address depends only on the
+; (public) column index; data reach only mlt/add/adc/cpl.
 ; ===========================================================================
-; --- unrolled column helpers (all arguments are assembly-time constants) ---
-; P256_SHIFT r, d: HL >>= 8 via mm_acc2 = (r + d), whose byte 3 is never
-; written (always 0) -- 12 memory accesses vs 14 for absolute addressing;
-; interrupt-safe.
-.macro P256_SHIFT r, d
-    ld      (\r + (\d)), hl
-    ld      hl, (\r + (\d) + 1)
-.endm
-; P256_RED r, d, k: add column k's p-reduction terms; u[x] is at (r + d + x).
-;   k < 28:  + q[k-12] + q[k-24]                       (H = true carry - W)
-;   k >= 28: + bias + q[k-12] + q[k-24] + q[k-32] - q[k-28]
-;            bias = 256 at k = 28 (enter +1-biased H), else 255
-; Terms with an index outside 0..31 are omitted (q_j = 0 there).  The add
-; chain cannot overflow 24 bits, so CF = 0 before the final sbc.
-.macro P256_RED r, d, k
-  .if \k < 28
-    .if \k >= 12
-    ld      de, 0
-    ld      e, (\r + (\d) + \k - 12)
-    add     hl, de
-      .if \k >= 24
-    ld      e, (\r + (\d) + \k - 24)
-    add     hl, de
-      .endif
-    .endif
-  .else
-    ld      de, 255
-    add     hl, de
-    .if \k == 28
-    inc     hl
-    .endif
-    .if \k <= 43
-    ld      e, (\r + (\d) + \k - 12)
-    add     hl, de
-    .endif
-    .if \k <= 55
-    ld      e, (\r + (\d) + \k - 24)
-    add     hl, de
-    .endif
-    .if \k >= 32
-    ld      e, (\r + (\d) + \k - 32)
-    add     hl, de
-    .endif
-    .if \k <= 59
-    ld      e, (\r + (\d) + \k - 28)
-    sbc     hl, de
-    .endif
-  .endif
-.endm
-; mul column k: IX = acopy + k - 31 (phase 1) / acopy (phase 2),
-;               IY = bcopy + 31 (phase 1) / bcopy + k (phase 2).
-.macro P256_MCOL k
-  .if \k < 32
-    call    p256_mac_mul_end - 9*(\k + 1)
-    P256_RED ix, (mm_u - (mm_acopy + \k - 31)), \k
-    ld      (ix + (mm_u - (mm_acopy - 31))), l      ; q[k]
-    P256_SHIFT iy, (mm_acc2 - (mm_bcopy + 31))
-    inc     ix
-  .else
-    .if \k < 63
-    call    p256_mac_mul_end - 9*(63 - \k)
-    .endif
-    P256_RED iy, (mm_u - (mm_bcopy + \k)), \k
-    ld      (iy + (mm_u - mm_bcopy)), l             ; t[k-32]
-    P256_SHIFT ix, (mm_acc2 - mm_acopy)
-    inc     iy
-  .endif
-.endm
-; sq column pair j (k = 2j, 2j+1): IX = acopy + j - 32 (+1 for odd),
-; IY = acopy + 32 + j; u[x] at (iy + mm_u - (acopy + 32 + j) + x).
-.macro P256_SCOL j
-  .if \j < 16
-    .if \j > 0
-    call    p256_mac_sq_end - 10*\j
-    .endif
-  .else
-    .if \j < 31
-    call    p256_mac_sq_end - 10*(31 - \j)
-    .endif
-  .endif
-    ld      d, (iy - 32)        ; a[j]
-    ld      e, d
-    mlt     de
-    add     hl, de              ; + a[j]^2
-    P256_RED iy, (mm_u - (mm_acopy + 32 + \j)), (2*\j)
-    ld      (iy + (mm_u - (mm_acopy + 32 + \j)) + 2*\j), l
-    P256_SHIFT iy, (mm_acc2 - (mm_acopy + 32 + \j))
-    inc     ix
-  .if \j < 16
-    call    p256_mac_sq_end - 10*(\j + 1)
-  .else
-    .if \j < 31
-    call    p256_mac_sq_end - 10*(31 - \j)
-    .endif
-  .endif
-    P256_RED iy, (mm_u - (mm_acopy + 32 + \j)), (2*\j + 1)
-    ld      (iy + (mm_u - (mm_acopy + 32 + \j)) + 2*\j + 1), l
-    P256_SHIFT iy, (mm_acc2 - (mm_acopy + 32 + \j))
-    inc     iy
-.endm
-
 p256_mul_p:
     push    ix
-    ld      (mm_out), bc
+    push    bc                  ; out
     push    de                  ; b
     ld      de, mm_acopy
     ld      bc, 32
     ldir                        ; acopy = a
     pop     hl
-    ld      de, mm_bcopy
-    ld      c, 32               ; BC = 0 after ldir
+    ld      c, 32               ; BC = 0 after ldir; DE = mm_bcopy
     ldir                        ; bcopy = b
-    ld      ix, mm_acopy - 31
-    ld      iy, mm_bcopy + 31
-    or      a, a
-    sbc     hl, hl              ; H = 0
-.irp k, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
-    P256_MCOL \k
-.endr
-    ld      ix, mm_acopy
-    ld      iy, mm_bcopy + 32
-.irp k, 32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63
-    P256_MCOL \k
-.endr
-.Lpm_final:                     ; In: HL = H_63 = top + 1, t in u[32..63]
-    ld      a, l
-    dec     a
-    neg                         ; A = top ? 0xFF : 0
-    ld      hl, mm_u + 32
-    ld      de, (mm_out)
-    call    p256_redp           ; out = t mod p
-    pop     ix
-    ret
+    jp      p256_mulw
 
 p256_sq_p:
     push    ix
-    ld      (mm_out), bc
+    push    bc                  ; out
     ld      de, mm_acopy
     ld      bc, 32
     ldir                        ; acopy = a
-    ld      ix, mm_acopy - 32   ; IX = acopy + j - 32 (even column)
-    ld      iy, mm_acopy + 32   ; IY = acopy + 32 + j
-    or      a, a
-    sbc     hl, hl              ; H = 0
-.irp j, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
-    P256_SCOL \j
-.endr
-    jp      .Lpm_final
-
-; The 16-term doubling MAC block also lives in .p256.mul.reloc (fast RAM).
-
+    jp      p256_sqw
 
 ; ===========================================================================
 ; p-specific conditional subtraction / add-back (unrolled, branch-free).
@@ -1452,490 +1350,110 @@ p256_redp:
 
 ; p256_fe_add: out = a + b mod p.  In: HL=a, DE=b, BC=out; a, b < p.
 ; out may alias a and/or b.  Clobbers AF, BC, DE, HL, IY.  Preserves IX.
+; a + b as 10 x 24-bit adc limbs + 2 bytes, staged in mm_t; p256_redp then
+; writes out from mm_t (alias-safe).
 p256_fe_add:
     push    ix
     push    hl
     pop     ix                  ; IX = a
-    ex      de, hl              ; HL = b
+    push    de
+    pop     iy                  ; IY = b
+    ld      hl, (ix + 0)
+    ld      de, (iy + 0)
+    add     hl, de
+    ld      (mm_t + 0), hl
+.irp i, 1,2,3,4,5,6,7,8,9
+    ld      hl, (ix + 3*\i)
+    ld      de, (iy + 3*\i)
+    adc     hl, de
+    ld      (mm_t + 3*\i), hl
+.endr
+    ld      a, (ix + 30)
+    adc     a, (iy + 30)
+    ld      (mm_t + 30), a
+    ld      a, (ix + 31)
+    adc     a, (iy + 31)
+    ld      (mm_t + 31), a
+    sbc     a, a                ; top mask
     push    bc
     pop     de                  ; DE = out
-    push    de
-    or      a, a
-    ld      a, (ix + 0)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 1)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 2)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 3)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 4)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 5)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 6)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 7)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 8)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 9)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 10)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 11)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 12)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 13)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 14)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 15)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 16)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 17)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 18)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 19)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 20)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 21)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 22)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 23)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 24)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 25)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 26)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 27)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 28)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 29)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 30)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 31)
-    adc     a, (hl)
-    ld      (de), a
-    sbc     a, a                ; top mask
-    pop     hl                  ; HL = out
-    push    hl
-    pop     de                  ; DE = out (reduce in place)
-    call    p256_redp
+    ld      hl, mm_t
     pop     ix
-    ret
+    jp      p256_redp
 
 ; p256_fe_sub: out = a - b mod p.  In: HL=a, DE=b, BC=out; a, b < p.
 ; out may alias a and/or b.  Clobbers AF, BC, DE, HL, IY.  Preserves IX.
-; out = (a - b) + (p & borrow mask); p bytes are only 00/01/FF.
+; Pass 1: d = a - b (10 x 24-bit sbc limbs + 2 bytes) into mm_t, M = borrow
+; mask.  Pass 2: out = d + (p & M) with p limbs (LE) FFFFFF x4, 0 x4,
+; 000001, FFFF00, then bytes FF FF: BC = M, DE = 0 / M & 1 / M & FFFF00
+; (the last via the stack).  Branch-free; masks touch only constants.
 p256_fe_sub:
     push    ix
     push    hl
     pop     ix                  ; IX = a
-    ex      de, hl              ; HL = b
-    push    bc
-    pop     de                  ; DE = out
     push    de
+    pop     iy                  ; IY = b
+    ld      hl, (ix + 0)
+    ld      de, (iy + 0)
     or      a, a
-    ld      a, (ix + 0)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 1)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 2)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 3)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 4)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 5)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 6)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 7)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 8)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 9)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 10)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 11)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 12)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 13)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 14)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 15)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 16)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 17)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 18)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 19)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 20)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 21)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 22)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 23)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 24)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 25)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 26)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 27)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 28)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    ld      a, (ix + 29)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
+    sbc     hl, de
+    ld      (mm_t + 0), hl
+.irp i, 1,2,3,4,5,6,7,8,9
+    ld      hl, (ix + 3*\i)
+    ld      de, (iy + 3*\i)
+    sbc     hl, de
+    ld      (mm_t + 3*\i), hl
+.endr
     ld      a, (ix + 30)
-    sbc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
+    sbc     a, (iy + 30)
+    ld      (mm_t + 30), a
     ld      a, (ix + 31)
-    sbc     a, (hl)
-    ld      (de), a
-    sbc     a, a                ; borrow mask
-    ld      c, a                ; C = mask (p byte 0xFF)
-    and     a, 0x01
-    ld      d, a                ; D = mask & 0x01 (p byte 0x01)
-    ld      b, 0                ; B = 0 (p byte 0x00)
-    pop     hl                  ; HL = out
-    ld      a, (hl)
-    add     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
+    sbc     a, (iy + 31)
+    ld      (mm_t + 31), a
+    sbc     hl, hl              ; HL = M
+    push    bc
+    pop     iy                  ; IY = out
+    push    hl
+    pop     bc                  ; BC = M & FFFFFF
+    ld      l, 0
+    push    hl                  ; M & FFFF00 (limb 9)
+    ld      a, c
+    and     a, 0x01             ; A = M & 1 (limb 8)
+    ld      de, 0
+    ld      ix, mm_t
+    ld      hl, (ix + 0)
+    add     hl, bc
+    ld      (iy + 0), hl
+.irp i, 1,2,3
+    ld      hl, (ix + 3*\i)
+    adc     hl, bc
+    ld      (iy + 3*\i), hl
+.endr
+.irp i, 4,5,6,7
+    ld      hl, (ix + 3*\i)
+    adc     hl, de
+    ld      (iy + 3*\i), hl
+.endr
+    ld      e, a                ; DE = M & 1
+    ld      hl, (ix + 24)
+    adc     hl, de
+    ld      (iy + 24), hl
+    pop     de                  ; DE = M & FFFF00
+    ld      hl, (ix + 27)
+    adc     hl, de
+    ld      (iy + 27), hl
+    ld      a, (ix + 30)
     adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
+    ld      (iy + 30), a
+    ld      a, (ix + 31)
     adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, d
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, b
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
-    inc     hl
-    ld      a, (hl)
-    adc     a, c
-    ld      (hl), a
+    ld      (iy + 31), a
     pop     ix
     ret
 
 ; ===========================================================================
-; Modular inversion by Fermat: out = a^(m-2) (Montgomery domain), by fixed
-; addition chains (p256_fe_inv mod p, p256_ord_inv mod n).
+; Modular inversion: p256_fe_inv (mod p, Fermat by a fixed addition chain)
+; and p256_ct_bingcd (mod n, constant-time binary GCD).
 ; ===========================================================================
 ; p256_fe_inv: out = a^(p-2) (mod p, Montgomery domain) by a fixed
 ; addition chain: 255 squarings + 12 multiplications (vs 255 + 128 for the
@@ -2017,136 +1535,22 @@ p256_fe_inv:
     pop     hl
     call    p256_sq_p
     jr      .Linv_sqn_loop
-; p256_ord_inv: out = a^(n-2) mod n (Montgomery domain) by a fixed
-; addition chain: 253 squarings + 39 multiplications (vs 256 + 169 for the
-; binary method), all through the constant-time p256_mont_core.  The
-; sequence of operations and addresses depends only on the public exponent
-; n - 2, never on a.  Bit-identical to the binary method (both yield the
-; fully reduced Montgomery form of a^(n-2)).
-;   o_v = a^v, v = 1, 3, .., 15 (slots 0..7; o_3 = x2, o_15 = x4),
-;   x8, x16, x32 (slots 8..10; x_k = a^(2^k - 1)), t (slot 11):
-;   t = x32^(2^64) x32;  t = t^(2^32) x32       -> top 128 bits 1^32 0^32 1^64
-;   low 128 bits: w = 4 left-to-right sliding window, __p256_N2_CHAIN.
-; In: HL = a, BC = out (may alias; neither in r0..saved1).  Uses r0, r1,
-; saved0, saved1 as twelve 32-byte slots.  Clobbers AF, BC, DE, HL, IY.
-.equ OIS, __p256_r0                     ; slot i at OIS + 32 i
-.macro ORI_STEP dst, src, n, m
-    ld      hl, \src
-    call    p256_wsh
-    ld      bc, \dst
-    call    p256_wsb
-    ld      a, \n
-    ld      de, \m
-    call    p256_wsd
-    call    .Loi_sqn_mul
-.endm
-p256_ord_inv:
-    ld      (inv_out), bc
-    ld      de, OIS
-    call    p256_wsd
-    ld      bc, 32
-    ldir                                ; o_1 = a
-    call    p256_ctx_n
-    ld      hl, OIS
-    call    p256_wsh
-    ld      bc, OIS + 32*11
-    call    p256_wsb
-    ld      a, 1
-    call    .Loi_sqn                    ; t = a^2
-    ld      hl, OIS
-    call    p256_wsh
-    ld      b, 7
-.Loi_odd:                               ; o_(v+2) = o_v a^2
-    push    bc
-    push    hl
-    push    hl
-    pop     iy
-    lea     bc, iy + 32
-    ld      de, OIS + 32*11
-    call    p256_wsd
-    call    p256_mont_core
-    pop     hl
-    ld      de, 32
-    add     hl, de
-    pop     bc
-    djnz    .Loi_odd
-    ORI_STEP OIS + 32*8,  OIS + 32*7,  4,  OIS + 32*7     ; x8
-    ORI_STEP OIS + 32*9,  OIS + 32*8,  8,  OIS + 32*8     ; x16
-    ORI_STEP OIS + 32*10, OIS + 32*9,  16, OIS + 32*9     ; x32
-    ORI_STEP OIS + 32*11, OIS + 32*10, 64, OIS + 32*10
-    ORI_STEP OIS + 32*11, OIS + 32*11, 32, OIS + 32*10
-    ld      hl, __p256_N2_CHAIN
-.Loi_tab:                               ; t = t^(2^s) o_v  (public schedule)
-    ld      a, (hl)
-    or      a, a
-    jr      z, .Loi_done
-    inc     hl
-    ld      c, (hl)
-    inc     hl
-    push    hl
-    push    af
-    or      a, a
-    sbc     hl, hl
-    ld      l, c
-    add     hl, hl
-    add     hl, hl
-    add     hl, hl
-    add     hl, hl
-    add     hl, hl
-    ld      de, OIS
-    call    p256_wsd
-    add     hl, de
-    ex      de, hl                      ; DE = o_v
-    pop     af
-    ld      hl, OIS + 32*11
-    call    p256_wsh
-    ld      bc, OIS + 32*11
-    call    p256_wsb
-    call    .Loi_sqn_mul
-    pop     hl
-    jr      .Loi_tab
-.Loi_done:
-    ld      hl, OIS + 32*11
-    call    p256_wsh
-    ld      de, (inv_out)
-    ld      bc, 32
-    ldir
-    ret
-; dst(BC) = src(HL)^(2^A) * (DE), A >= 1, mod-n context.
-.Loi_sqn_mul:
-    push    de
-    push    bc
-    call    .Loi_sqn
-    pop     hl
-    pop     de
-    push    hl
-    pop     bc
-    jp      p256_mont_core
-; dst(BC) = src(HL)^(2^A), A >= 1, mod-n context.
-.Loi_sqn:
-    ld      (inv_cnt), a
-    ld      (inv_exp), bc
-    push    hl
-    pop     de
-    call    p256_mont_core
-.Loi_sq_loop:
-    ld      a, (inv_cnt)
-    dec     a
-    ld      (inv_cnt), a
-    ret     z
-    ld      hl, (inv_exp)
-    push    hl
-    pop     de
-    push    hl
-    pop     bc
-    call    p256_mont_core
-    jr      .Loi_sq_loop
+; p256_ct_bingcd: PF11 = k^-1 R mod n for the plain k in PF8 (constant-time
+; binary GCD, ecc_curve.inc ECC_CT_BINGCD).  Uses PF8..PF12.  Its kernel runs
+; from the fast-RAM window (.p256.bingcd.reloc); returns with the MAC blocks
+; reloaded (p256_reloc_load).
+.ifdef P256_TEST
+    ECC_CT_BINGCD p256, p256_reloc_load, 0  ; static test: kernel stays in .text
+.else
+    ECC_CT_BINGCD p256, p256_reloc_load, 1
+.endif
 
 ; ===========================================================================
 ; Point arithmetic (Montgomery-Jacobian, 96-byte points x||y||z)
 ; ===========================================================================
 
-; p256_point_double (out = 2 saved0, a = -3), p256_point_add (complete
+; p256_point_double (out = 2 saved0, a = -3; _ns: no O select, input never
+; O), p256_point_add (complete
 ; wrapper, out = saved0 + saved1) and p256_point_add_ladder (same without the
 ; always-computed doubling; only where that case is unreachable or handled
 ; by the caller): ecc_curve.inc, ECC_POINT_DOUBLE_ADD.  In: HL = out.
@@ -2156,7 +1560,7 @@ p256_ord_inv:
 ; ===========================================================================
 ; p256_ws_mul: pq = k * Q, constant-time width-4 fixed window with the
 ; Joye-Tunstall signed regular recoding (64 odd digits), plus its table
-; lookup p256_ws_lookup and the exception-free addition p256_ws_add.
+; lookup p256_ws_lookup and the co-Z table build p256_ws_dblu/_zaddu.
 ; Shared code: ecc_curve.inc, ECC_WS_MUL (table slot 5 = __p256_pa).
 ;
 ; In: DE = k (32 B big-endian, 1 <= k < n), pq = Q (validated affine, Z = R).
@@ -2166,57 +1570,42 @@ p256_ord_inv:
 ; P-256 specifics of the exactness argument: for i >= 1, 0 < 16 m + 15 <
 ; 2^252 + 16 < n, so the plain addition is exact; for i = 0 the wrap
 ; 16 m = n + d_0 (k' = n + 2 d_0, e.g. k' = n - 2) IS reachable and the last
-; step uses the complete p256_point_add.  The seven computed table points are
-; batch-normalized with one inversion; steady-state additions are mixed
-; 7M+4S operations rather than Jacobian/Jacobian 11M+5S operations.
+; step uses the complete p256_point_add.  The seven computed table points
+; (co-Z chain, 5M+2S each) are normalized with one inversion of the last Z
+; (the variable-time p256_inv_vt: it is a function of the public Q alone,
+; never of k); steady-state additions are mixed 7M+4S operations.
 ; ===========================================================================
-    ECC_WS_MUL p256, 32, __p256_pa
+    ECC_WS_MUL p256, 32, __p256_pa, p256_scan_k
 
-.macro P256_WS_ZSAVE pt, j
-    ld      hl, \pt + 64
-    call    p256_wsh
-    ld      de, __p256_batch_z + 32*\j
-    call    p256_wsd
-    ld      bc, 32
-    ldir
-.endm
-.macro P256_WS_PREFIX pt, prev, j
-    FMUL    \pt + 64, \prev, __p256_batch_z + 32*\j
-.endm
-.macro P256_WS_NORMALIZE pt, prev, j
-    FMUL    PF0, PF3, \prev
-    FMUL    PF3, PF3, __p256_batch_z + 32*\j
-    FSQ     PF1, PF0
-    FMUL    \pt, \pt, PF1
-    FMUL    PF1, PF1, PF0
-    FMUL    \pt + 32, \pt + 32, PF1
+; Normalize T[1..7] (3Q..15Q; T[0] = Q is affine already).  Each entry holds
+; X, Y at Z_j and lambda_j in its Z slot (Z_j = Z_(j-1) lambda_j); saved0.Z
+; is Z_7.  One inversion of Z_7, then Z_(j-1)^-1 = Z_j^-1 lambda_j.  T6/T7
+; occupy rt/PS1, then move to the dead batch_z buffer.
+.macro P256_WS_NORMALIZE pt, last
+    FSQ     PF1, PF3
+    FMUL    \pt, \pt, PF1               ; X /= Z^2
+    FMUL    PF1, PF1, PF3
+    FMUL    \pt + 32, \pt + 32, PF1     ; Y /= Z^3
+.if \last == 0
+    FMUL    PF3, PF3, \pt + 64          ; Z_(j-1)^-1 = Z_j^-1 lambda_j
+.endif
 .endm
 p256_ws_normalize:
-    P256_WS_ZSAVE __p256_r0, 0
-    P256_WS_ZSAVE __p256_r1, 1
-    P256_WS_ZSAVE __p256_add_result, 2
-    P256_WS_ZSAVE __p256_double_result, 3
-    P256_WS_ZSAVE __p256_pa, 4
-    P256_WS_ZSAVE __p256_rt, 5
-    P256_WS_ZSAVE PS1, 6
-    P256_WS_PREFIX __p256_r1, __p256_r0 + 64, 1
-    P256_WS_PREFIX __p256_add_result, __p256_r1 + 64, 2
-    P256_WS_PREFIX __p256_double_result, __p256_add_result + 64, 3
-    P256_WS_PREFIX __p256_pa, __p256_double_result + 64, 4
-    P256_WS_PREFIX __p256_rt, __p256_pa + 64, 5
-    P256_WS_PREFIX PS1, __p256_rt + 64, 6
-    ld      hl, PS1Z
+    ld      hl, PS0Z
     call    p256_wsh
     ld      bc, PF3
     call    p256_wsb
-    call    p256_fe_inv
-    P256_WS_NORMALIZE PS1, __p256_rt + 64, 6
-    P256_WS_NORMALIZE __p256_rt, __p256_pa + 64, 5
-    P256_WS_NORMALIZE __p256_pa, __p256_double_result + 64, 4
-    P256_WS_NORMALIZE __p256_double_result, __p256_add_result + 64, 3
-    P256_WS_NORMALIZE __p256_add_result, __p256_r1 + 64, 2
-    P256_WS_NORMALIZE __p256_r1, __p256_r0 + 64, 1
-    P256_WS_NORMALIZE __p256_r0, WC_P_R, 0
+    ld      de, WC_P_R2
+    call    p256_wsd
+    ld      iy, __p256_P
+    call    p256_inv_vt                 ; PF3 = (zR)^-1 R^2 = 1/Z_7 (Montgomery)
+    P256_WS_NORMALIZE PS1, 0
+    P256_WS_NORMALIZE __p256_rt, 0
+    P256_WS_NORMALIZE __p256_pa, 0
+    P256_WS_NORMALIZE __p256_double_result, 0
+    P256_WS_NORMALIZE __p256_add_result, 0
+    P256_WS_NORMALIZE __p256_r1, 0
+    P256_WS_NORMALIZE __p256_r0, 1
     ld      hl, __p256_rt
     call    p256_wsh
     ld      de, __p256_batch_z
@@ -2264,22 +1653,15 @@ p256_ws_madd:
 
 
 ; ===========================================================================
-; p256_comb_mul: out = k * G, constant-time fixed-base comb (Lim-Lee),
-; w = 4, d = 64, over __p256_COMB; p256_comb_madd is its constant-time mixed
-; addition step.  Shared code: ecc_curve.inc, ECC_COMB.
-;
-; k (256 bits) is split into four 64-bit strips k = k0 + k1 2^64 + k2 2^128
-; + k3 2^192.  Cost: 63 doublings (3M+5S) + 64 mixed additions (7M+4S) + 64
-; table scans, versus 256 steps of a (9M+5S) co-Z ladder.
-; Completeness: with acc != O and idx != 0, acc != +-T[idx], so H != 0.
-; Proof: before the add at step i, acc = A G with A = sum_s (k_s >> i & ~1)
-; 2^(64s) and T = B G with B = sum_s k_s[i] 2^(64s).  Both are < n (for
-; i >= 1 the top strip term is < 2^255; for i = 0, A <= k < n).  A = B
-; forces every strip term equal, i.e. A = B = 0.  A + B = sum_s (k_s >> i)
-; 2^(64s) <= k < n, so A + B = n is impossible and A + B = 0 means A = B = 0.
-; Both checked in a buffer-level Python model of this sequence (edge and
-; random scalars); see gen_comb_table.py / comb_model.py in the agent
-; scratchpad (not committed).
+; p256_comb_mul: saved0 = k * G, constant-time signed-digit multi-comb,
+; T = 2 tables x 8 entries, w = 4, d = 32 over __p256_COMB; p256_comb_madd is
+; its exception-free mixed addition.  Shared code: ecc_curve.inc, ECC_COMB
+; (recoding, table definition and exactness argument there).
+; Cost: 31 doublings (3M+5S) + 63 mixed additions (7M+4S) + 1 complete
+; addition + 64 eight-entry table scans.  P-256: 2^256 - n < 2^224 = 2^((4T-1)d).
+; Integer-level model of this exact sequence (every (i, t), edge and random
+; scalars, and a scalar that drives the final addition into its doubling
+; case): gen_tables.py, agent scratchpad (not committed).
 ; ===========================================================================
     ECC_COMB p256
 
@@ -2291,28 +1673,28 @@ p256_ws_madd:
 ; time: it branches on scalar bits, skips zero digits and branches on the
 ; exceptional cases of the addition formulas.  It must never see a secret
 ; scalar: keygen, ECDH and signing keep using the constant-time comb /
-; window and p256_ord_inv.
+; window and p256_ct_bingcd.
 ;
 ; R = u1*G + u2*Q by interleaved (Straus/Shamir) double-and-add, one shared
 ; doubling chain over bit positions 256..0:
 ;   u2 (Q): width-4 NAF, digits 0, +-1, +-3, +-5, +-7, recoded right-to-left
 ;           into nibble codes (VS_DIG); table Q (affine, = pq), 3Q, 5Q, 7Q
 ;           (Jacobian, computed per call).  +-Q uses mixed addition.
-;   u1 (G): left-to-right sliding window, w = 5, recoded on the fly (no
-;           digit storage); table (2i+1)G, i = 0..15, affine in ROM
-;           (__p256_GTAB), always mixed addition.
-; Expected cost (random scalars): ~254 doublings, ~38 Jacobian additions,
-; ~50 mixed additions, versus 2 x 256 co-Z ladder steps.
+;   u1 (G): width-6 NAF, digits 0, +-1, .., +-31, recoded into a sparse
+;           descending list in batch_z; table (2i+1)G, i = 0..15, affine in
+;           ROM (__p256_GTAB; -dG: y -> p - y), always mixed addition.
+; Expected cost (random scalars): ~255 doublings, ~51 + ~37 mixed additions.
 ;
 ; Scratch use: accumulator = saved0 (vs_inf = 1 means O; its bytes are then
 ; don't-care), add operand = saved1, table 3Q/5Q/7Q = add_result /
-; double_result / pa (must stay contiguous, in that order), wNAF codes and
-; work copy in r0/r1, u1 = __p256_k, u2 = __p256_x.  The point routines used
-; here (point_double, point_add_ladder, point_add_affine) touch only f[],
-; rt, saved0, saved1 and their state bytes.
+; double_result / pa (must stay contiguous, in that order), u2 codes in
+; r0/r1, u1 list in batch_z, u1 = __p256_k, u2 = __p256_x.  The point
+; routines used here (point_double, point_add_ladder, point_add_affine)
+; touch only f[], rt, saved0, saved1 and their state bytes.
 ; ===========================================================================
 .equ VS_DIG, __p256_r0                  ; 129 B: wNAF(u2) code i at nibble i
-.equ VS_WK,  __p256_r0 + 136            ; 33 B: wNAF work copy of u2
+.equ VS_GW,  6                          ; u1 NAF width (GTAB: 16 entries)
+.equ VS_GL_END, __p256_batch_z + 7*32 - 3   ; u1 list sentinel (<= 43 entries below)
 .equ VS_T3,  __p256_add_result           ; 3Q   (VS_T3, VS_T5, VS_T7 must stay
 .equ VS_T5,  __p256_double_result        ; 5Q    contiguous: p256_vs_qadd indexes
 .equ VS_T7,  __p256_pa                   ; 7Q    them as add_result + 96 i)
@@ -2322,35 +1704,10 @@ p256_ws_madd:
 ; ECC_VT_ADD).  acc = saved0 (O iff vs_inf != 0).
     ECC_VT_ADD p256
 
-; p256_bit_k: A = bit j of u1 (__p256_k, LE).  In: A = j.  Out: A = 0/1,
-; Z iff 0.  Clobbers AF, BC, DE, HL.
-p256_bit_k:
-    ld      c, a
-    rrca
-    rrca
-    rrca
-    and     a, 0x1F                     ; byte index (also clears CF)
-    sbc     hl, hl
-    ld      l, a
-    ld      de, __p256_k
-    call    p256_wsd
-    add     hl, de
-    ld      a, c
-    and     a, 7
-    ld      b, a
-    inc     b
-    ld      a, (hl)
-    jr      .Lbk_ent
-.Lbk_rot:
-    rrca
-.Lbk_ent:
-    djnz    .Lbk_rot
-    and     a, 1
-    ret
-
-; p256_vs_table (3Q, 5Q, 7Q into add_result / double_result / pa) and
-; p256_vs_wnaf (width-4 NAF of u2, positions 0..256): ecc_curve.inc,
-; ECC_VS_TABLE_WNAF.  VARIABLE TIME, public data only.
+; p256_vs_table (3Q, 5Q, 7Q into add_result / double_result / pa),
+; p256_vs_wnaf (width-4 NAF of u2) and p256_vs_gnaf (width-6 NAF list of
+; u1), positions 0..256: ecc_curve.inc, ECC_VS_TABLE_WNAF.  VARIABLE TIME,
+; public data only.
     ECC_VS_TABLE_WNAF p256
 
 ; p256_vs_qadd: acc += d Q for the wNAF code in A (1..15).
@@ -2392,10 +1749,9 @@ p256_vs_qadd:
 p256_verify_shamir:
     call    p256_vs_table
     call    p256_vs_wnaf
+    call    p256_vs_gnaf
     ld      a, 1
     ld      (vs_inf), a                 ; acc = O
-    xor     a, a
-    ld      (vs_gpend), a
     ld      hl, 256
     ld      (vs_i), hl
 .Lvs_loop:
@@ -2420,58 +1776,28 @@ p256_verify_shamir:
 .Lvs_lo:
     and     a, 0x0F
     call    nz, p256_vs_qadd
-    ; ---- u1: sliding window over bits 255..0 ----
-    ld      a, (vs_i + 1)
-    or      a, a
-    jp      nz, .Lvs_next               ; i = 256: no u1 bit
-    ld      a, (vs_gpend)
-    or      a, a
-    jr      nz, .Lvs_gchk
+    ; ---- u1: next entry of the descending NAF list ----
+    ld      hl, (vs_gptr)
     ld      a, (vs_i)
-    call    p256_bit_k
-    jp      z, .Lvs_next
-    ld      a, (vs_i)                   ; open a window at bit i
-    sub     a, 4
-    jr      nc, .Lvs_find
-    xor     a, a                        ; low end max(i - 4, 0)
-.Lvs_find:                              ; j = lowest set bit in [low, i]
-    ld      (vs_gpos), a
-    call    p256_bit_k
-    jr      nz, .Lvs_val0
-    ld      a, (vs_gpos)
-    inc     a
-    jr      .Lvs_find
-.Lvs_val0:
-    xor     a, a
-    ld      (vs_gval), a
-    ld      a, (vs_i)
-.Lvs_val:                               ; gval = bits i..j of u1 (odd)
-    ld      (vs_t), a
-    call    p256_bit_k
-    ld      b, a
-    ld      a, (vs_gval)
-    add     a, a
-    or      a, b
-    ld      (vs_gval), a
-    ld      a, (vs_gpos)
-    ld      hl, vs_t
-    cp      a, (hl)
-    jr      z, .Lvs_vdone
-    ld      a, (hl)
-    dec     a
-    jr      .Lvs_val
-.Lvs_vdone:
-    ld      a, 1
-    ld      (vs_gpend), a
-.Lvs_gchk:                              ; add the window at its low bit
-    ld      a, (vs_gpos)
-    ld      hl, vs_i
     cp      a, (hl)
     jr      nz, .Lvs_next
-    xor     a, a
-    ld      (vs_gpend), a
-    ld      a, (vs_gval)
-    srl     a                           ; (gval - 1) / 2, CF := 1 (cleared below)
+    inc     hl
+    ld      a, (vs_i + 1)
+    cp      a, (hl)
+    jr      nz, .Lvs_next
+    inc     hl
+    ld      a, (hl)                     ; (|d| - 1) / 2 | (d < 0 ? 0x80 : 0)
+    inc     hl
+    ld      (vs_gptr), hl
+    ld      c, a
+    and     a, 0x80
+    rrca
+    rrca
+    rrca
+    rrca
+    ld      (vs_t), a                   ; sign in bit 3 for .Lqa_neg
+    ld      a, c
+    and     a, 0x7F
     or      a, a
     sbc     hl, hl
     ld      l, a
@@ -2480,14 +1806,10 @@ p256_verify_shamir:
     add     hl, hl
     add     hl, hl
     add     hl, hl
-    add     hl, hl                      ; * 64
+    add     hl, hl                      ; idx * 64
     ld      de, __p256_GTAB
     add     hl, de
-    ld      de, PS1
-    call    p256_wsd
-    ld      bc, 64
-    ldir
-    call    p256_point_add_affine
+    call    .Lqa_cp                     ; acc += (+-)GTAB[idx]
 .Lvs_next:
     ld      hl, (vs_i)
     ld      a, h
@@ -2497,172 +1819,11 @@ p256_verify_shamir:
     ld      (vs_i), hl
     jp      .Lvs_loop
 
-; p256_ord_inv_vt: out = a^-1 mod n on PLAIN integers (not Montgomery),
-; binary extended Euclid.  VARIABLE TIME: public a only (verify's s).
-; In: HL = a (1 <= a < n; a = 0 would not terminate), BC = out.
-; Uses f3..f6.  Clobbers AF, BC, DE, HL, IY; sets the mod-n context.
-; Invariants: x1 a = u, x2 a = v (mod n); u, v > 0 until u -= v hits 0,
-; at which point v = gcd(a, n) = 1 and x2 = a^-1.  x1, x2 < n throughout
-; (halving: x even -> x/2, odd -> (x + n)/2 with the carry shifted back in).
-.equ IVU,  PF3
-.equ IVV,  PF4
-.equ IVX1, PF5
-.equ IVX2, PF6                          ; must follow IVX1
-p256_ord_inv_vt:
-    push    bc
-    ld      de, IVU
-    call    p256_wsd
-    ld      bc, 32
-    ldir                                ; u = a
-    ld      hl, __p256_N
-    ld      de, IVV
-    call    p256_wsd
-    ld      c, 32
-    ldir                                ; v = n
-    ld      hl, IVX1
-    call    p256_wsh
-    ld      (hl), 0
-    ld      de, IVX1 + 1
-    call    p256_wsd
-    ld      c, 63
-    ldir                                ; x1 = x2 = 0
-    ld      a, 1
-    push    hl
-    ld      hl, IVX1
-    call    p256_wsh
-    ld      (hl), a                    ; x1 = 1
-    pop     hl
-    call    p256_ctx_n
-.Liv_loop:
-    push    hl
-    ld      hl, IVU
-    call    p256_wsh
-    ld      a, (hl)                    
-    pop     hl
-    rrca
-    jr      c, .Liv_v
-    ld      hl, IVU
-    call    p256_wsh
-    ld      de, IVX1
-    call    p256_wsd
-    call    .Liv_halve
-    jr      .Liv_loop
-.Liv_v:
-    push    hl
-    ld      hl, IVV
-    call    p256_wsh
-    ld      a, (hl)                    
-    pop     hl
-    rrca
-    jr      c, .Liv_cmp
-    ld      hl, IVV
-    call    p256_wsh
-    ld      de, IVX2
-    call    p256_wsd
-    call    .Liv_halve
-    jr      .Liv_v
-.Liv_cmp:                               ; u, v odd: compare from the top
-    ld      hl, IVU + 31
-    call    p256_wsh
-    ld      de, IVV + 31
-    call    p256_wsd
-    ld      b, 32
-.Liv_c:
-    ld      a, (de)
-    cp      a, (hl)                     ; v - u
-    jr      nz, .Liv_cd
-    dec     hl
-    dec     de
-    djnz    .Liv_c
-.Liv_cd:
-    jr      c, .Liv_usub                ; u > v
-    jr      nz, .Liv_vsub               ; v > u   (equal falls through)
-.Liv_usub:
-    ld      hl, IVU
-    call    p256_wsh
-    ld      de, IVV
-    call    p256_wsd
-    call    .Liv_sub32                  ; u -= v
-    ld      hl, IVX1
-    call    p256_wsh
-    ld      de, IVX2
-    call    p256_wsd
-    ld      bc, IVX1
-    call    p256_wsb
-    call    p256_modsub_core            ; x1 -= x2 (mod n)
-    ld      hl, IVU
-    call    p256_wsh
-    call    p256_ct_is_zero
-    inc     a
-    jp      nz, .Liv_loop
-    pop     de                          ; u = 0: v = 1, out = x2
-    ld      hl, IVX2
-    call    p256_wsh
-    ld      bc, 32
-    ldir
-    ret
-.Liv_vsub:
-    ld      hl, IVV
-    call    p256_wsh
-    ld      de, IVU
-    call    p256_wsd
-    call    .Liv_sub32                  ; v -= u
-    ld      hl, IVX2
-    call    p256_wsh
-    ld      de, IVX1
-    call    p256_wsd
-    ld      bc, IVX2
-    call    p256_wsb
-    call    p256_modsub_core            ; x2 -= x1 (mod n)
-    jp      .Liv_loop
-; (HL) -= (DE), 32 bytes.  Clobbers AF, B, DE, HL.
-.Liv_sub32:
-    ld      b, 32
-    or      a, a
-.Liv_s:
-    ld      a, (hl)
-    ex      de, hl
-    sbc     a, (hl)
-    ex      de, hl
-    ld      (hl), a
-    inc     hl
-    inc     de
-    djnz    .Liv_s
-    ret
-; (HL) >>= 1 (even value); (DE) = (DE) even ? (DE)/2 : ((DE) + n)/2.
-.Liv_halve:
-    push    de
-    push    hl
-    pop     iy
-    or      a, a
-    call    .Liv_rsh                    ; u >>= 1
-    pop     hl
-    push    hl
-    pop     iy                          ; IY = x
-    bit     0, (hl)
-    jr      z, .Liv_hev
-    ld      de, __p256_N
-    ld      b, 32
-    or      a, a
-.Liv_hadd:
-    ld      a, (de)
-    adc     a, (hl)
-    ld      (hl), a
-    inc     hl
-    inc     de
-    djnz    .Liv_hadd                   ; x += n, CF = bit 256
-    jr      .Liv_rsh
-.Liv_hev:
-    or      a, a
-; (IY..IY+31) >>= 1, CF into bit 255.  Clobbers B, IY; flags only via rr.
-.Liv_rsh:
-    lea     iy, iy + 31
-    ld      b, 32
-.Liv_r:
-    rr      (iy + 0)
-    dec     iy
-    djnz    .Liv_r
-    ret
+; p256_inv_vt / p256_ord_inv_r_vt: VARIABLE-TIME binary extended Euclid
+; (ecc_curve.inc, ECC_INV_VT).  Public data only: verify's s, and the Z
+; product of odd multiples of a public point (verify's 3Q..7Q table), and
+; the final co-Z Z of ECDH's 3Q..15Q table.  Uses f3..f6.
+    ECC_INV_VT p256
 
 ; ===========================================================================
 ; Import / export
@@ -2724,42 +1885,10 @@ p256_affine_export:
 ; bytes) into pq (ecc_curve.inc, ECC_POINT_IMPORT).
     ECC_POINT_IMPORT p256, 32
 
-; p256_order_import: out = (be mod n) * R mod n.  In: HL=out, DE=be.
-; Uses f[0].  Clobbers AF, BC, DE, HL, IY.
-p256_order_import:
-    push    hl
-    ex      de, hl
-    ld      de, PF0
-    call    p256_wsd
-    call    p256_rev32
-    ld      hl, PF0
-    call    p256_wsh
-    ld      de, __p256_N
-    ld      c, 0
-    call    p256_reduce_top
-    pop     bc
-    ld      hl, PF0
-    call    p256_wsh
-    ld      de, __p256_N_R2
-    jp      p256_ord_mul
-
-; p256_order_export: be = a * R^-1 mod n, big-endian.  In: HL=a, DE=be.
-; Uses f[1].  Clobbers AF, BC, DE, HL, IY.
-p256_order_export:
-    push    de
-    ld      de, __p256_ONE
-    ld      bc, PF1
-    call    p256_wsb
-    call    p256_ord_mul
-    pop     de
-    ld      hl, PF1
-    call    p256_wsh
-    jp      p256_rev32
-
 ; p256_di / p256_wipe / p256_exit / p256_null: shared prologue/epilogue
 ; (ecc_curve.inc, ECC_DI_EXIT).  p256_di tail-calls p256_reloc_load to put
 ; the field-multiply MAC blocks into fast RAM with interrupts off.
-    ECC_DI_EXIT p256, p256_reloc_load, 0, 0
+    ECC_DI_EXIT p256, p256_reloc_load, __p256_fast_scratch_start, P256_FAST_SCRATCH_LEN
 
 ; ===========================================================================
 ; Public API: publickey / secret / verify
@@ -2904,12 +2033,9 @@ _tls_p256_verify_core:
     call    p256_reduce_top
     ld      hl, PF1
     call    p256_wsh
-    ld      bc, PF7
-    call    p256_wsb
-    call    p256_ord_inv_vt             ; f7 = w = s^-1 (public s: variable time)
-    OMUL    PF8, PF7, WC_N_R2       ; f8 = w R
-    OMUL    __p256_k, PF2, PF8          ; u1 = e w   (plain)
-    OMUL    __p256_x, PF0, PF8          ; u2 = r w   (plain)
+    call    p256_ord_inv_r_vt           ; f7 = w R = s^-1 R (public s: variable time)
+    OMUL    __p256_k, PF2, PF7          ; u1 = e w   (plain)
+    OMUL    __p256_x, PF0, PF7          ; u2 = r w   (plain)
     call    p256_verify_shamir          ; saved0 = u1 G + u2 Q
     ld      a, (vs_inf)
     or      a, a
@@ -2980,14 +2106,18 @@ _tls_p256_verify_core:
 
 ; p256_hmac: out = HMAC-SHA256(key[32], msg[len]).
 ; In: HL=out, DE=key, BC=msg, A=len (<= 255).  out may alias key or msg.
-; Uses DK_CTX, DK_PAD, DK_INNER.  Clobbers AF, BC, DE, HL, IY.
+; If hm_ok != 0 the ipad/opad midstates come from DK_IST/DK_OST (same key as
+; the previous call); otherwise they are computed and saved there.  Leaves
+; hm_ok = 1: a caller whose out is the key (K) must clear it afterwards.
+; Uses DK_CTX, DK_PAD, DK_INNER, DK_IST, DK_OST.  Clobbers AF, BC, DE, HL, IY.
 p256_hmac:
     ld      (hm_out), hl
     ld      (hm_key), de
     ld      (hm_msg), bc
     ld      (hm_len), a
     ld      a, 0x36
-    call    .Lhm_keyed_init             ; H(K ^ ipad ...
+    ld      hl, DK_IST
+    call    .Lhm_pad                    ; H(K ^ ipad ...
     ld      a, (hm_len)
     or      a, a
     sbc     hl, hl
@@ -3012,7 +2142,8 @@ p256_hmac:
     pop     hl
     pop     hl
     ld      a, 0x5C
-    call    .Lhm_keyed_init             ; H(K ^ opad ...
+    ld      hl, DK_OST
+    call    .Lhm_pad                    ; H(K ^ opad ...
     ld      hl, 32
     push    hl
     ld      hl, DK_INNER
@@ -3033,6 +2164,32 @@ p256_hmac:
     call    _tls_sha256_digest
     pop     hl
     pop     hl
+    ld      a, 1
+    ld      (hm_ok), a
+    ret
+; In: A = pad byte, HL = midstate slot.  hm_ok: DK_CTX = slot; else keyed
+; init (below), then slot = DK_CTX.
+.Lhm_pad:
+    push    hl
+    ld      e, a
+    ld      a, (hm_ok)
+    or      a, a
+    jr      nz, .Lhm_hit
+    ld      a, e
+    call    .Lhm_keyed_init
+    pop     de
+    call    p256_wsd
+    ld      hl, DK_CTX
+    call    p256_wsh
+    jr      .Lhm_copy
+.Lhm_hit:
+    pop     hl
+    call    p256_wsh
+    ld      de, DK_CTX
+    call    p256_wsd
+.Lhm_copy:
+    ld      bc, DK_CTX_LEN
+    ldir
     ret
 ; In: A = pad byte.  DK_PAD = (key || 0^32) ^ A^64; init ctx; absorb pad.
 .Lhm_keyed_init:
@@ -3076,6 +2233,8 @@ p256_hmac:
 ; p256_det_k: RFC 6979 section 3.2 nonce for (dk_hash, dk_priv) -> __p256_k
 ; (big-endian, 1 <= k < n).  Uses the DK_* overlay and f[0].
 p256_det_k:
+    xor     a, a
+    ld      (hm_ok), a
     ld      hl, DK_K
     call    p256_wsh
     ld      (hl), 0
@@ -3135,13 +2294,14 @@ p256_det_k:
 ; p256_det_k_continue: entry point for r=0/s=0 retry (RFC 6979 §3.2 step h.3).
 ; K/V state in DK_K/DK_V must be valid before calling.
 p256_det_k_continue:
+    xor     a, a
+    ld      (hm_ok), a                  ; slots may be clobbered by the ladder
     ld      hl, DK_V
     call    p256_wsh
     ld      de, DK_RFC
     call    p256_wsd
     ld      bc, 32
     ldir
-    xor     a, a
     ld      (de), a                     ; V || 0x00
     ld      hl, DK_K
     call    p256_wsh
@@ -3151,6 +2311,8 @@ p256_det_k_continue:
     call    p256_wsb
     ld      a, 33
     call    p256_hmac                   ; K = HMAC(K, V || 0x00)
+    xor     a, a
+    ld      (hm_ok), a                  ; K changed
     ld      hl, DK_V
     call    p256_wsh
     ld      de, DK_K
@@ -3187,6 +2349,8 @@ p256_det_k_continue:
     call    p256_wsb
     ld      a, 97
     call    p256_hmac
+    xor     a, a
+    ld      (hm_ok), a                  ; K changed
     ld      hl, DK_V
     call    p256_wsh
     ld      de, DK_K
@@ -3206,7 +2370,7 @@ p256_det_k_continue:
 ;    lay below this function's SP) are scrubbed before the ladder runs.
 ;    The guard is entered AFTER p256_di, so it records "interrupts off"
 ;    and its disable does not ei mid-sign; p256_exit restores IFF1.
-;  - Frames of the later internal routines (ladder, ord_inv, ...) and
+;  - Frames of the later internal routines (ladder, bingcd, ...) and
 ;    this function's own stack use are NOT scrubbed here.  Callers must
 ;    ensure the stack is scrubbed via tls_crypto_guard after return,
 ;    i.e. wrap the call: tls_crypto_guard_enable(); tls_p256_sign(...);
@@ -3272,32 +2436,42 @@ _tls_p256_sign_core:
     call    p256_affine_export
     or      a, a
     jp      z, .Lsg_fail
+    ; Order arithmetic on plain residues: r, d, e < n; one OMUL by R^2
+    ; turns r d into a plain product, and k^-1 comes back as k^-1 R, so
+    ; s = OMUL(k^-1 R, e + r d) is plain too.
+    ld      hl, __p256_x
+    call    p256_wsh
+    ld      de, PF2
+    call    p256_wsd
+    call    p256_rev32
     ld      hl, PF2
     call    p256_wsh
-    ld      de, __p256_x
+    ld      de, __p256_N
+    ld      c, 0
+    call    p256_reduce_top             ; f2 = r = x mod n
+    ld      hl, (ix + 12)
+    ld      de, PF3
     call    p256_wsd
-    call    p256_order_import           ; f2 = r = x mod n
-    ld      hl, PF3
-    call    p256_wsh
-    ld      de, (ix + 12)
-    call    p256_order_import           ; f3 = d
+    call    p256_rev32                  ; f3 = d (1 <= d < n checked above)
+    ld      hl, (ix + 9)
+    ld      de, PF4
+    call    p256_wsd
+    call    p256_rev32
     ld      hl, PF4
     call    p256_wsh
-    ld      de, (ix + 9)
-    call    p256_order_import           ; f4 = e
-    ld      hl, PF5
-    call    p256_wsh
-    ld      de, __p256_k
-    call    p256_wsd
-    call    p256_order_import           ; f5 = k
-    OMUL    PF6, PF2, PF3               ; r d
+    ld      de, __p256_N
+    ld      c, 0
+    call    p256_reduce_top             ; f4 = e = hash mod n
+    OMUL    PF6, PF2, WC_N_R2           ; r R
+    OMUL    PF6, PF6, PF3               ; r d
     OADD    PF6, PF6, PF4               ; e + r d
-    ld      hl, PF5
+    ld      hl, __p256_k
     call    p256_wsh
-    ld      bc, PF7
-    call    p256_wsb
-    call    p256_ord_inv                ; k^-1
-    OMUL    PF6, PF6, PF7               ; s
+    ld      de, PF8
+    call    p256_wsd
+    call    p256_rev32                  ; f8 = k (LE)
+    call    p256_ct_bingcd              ; f11 = k^-1 R
+    OMUL    PF6, PF6, PF11              ; s = k^-1 (e + r d)
     ld      hl, PF2
     call    p256_wsh
     call    p256_ct_is_zero
@@ -3311,20 +2485,20 @@ _tls_p256_sign_core:
     ld      hl, PF2
     call    p256_wsh
     ld      de, (ix + 6)
-    call    p256_order_export
+    call    p256_rev32
     ld      hl, (ix + 6)
     ld      de, 32
     add     hl, de
     ex      de, hl
     ld      hl, PF6
     call    p256_wsh
-    call    p256_order_export
+    call    p256_rev32
     ld      a, 1
     jp      p256_exit
 .Lsg_retry:
     ; r=0 or s=0: advance K/V per RFC 6979 §3.2 step h.3, then retry.
     ; DK_K/DK_V live in __p256_pq (see the DK_* equates), which the ladder
-    ; and p256_ord_inv never touch, so they still hold the exact state the
+    ; and p256_ct_bingcd never touch, so they still hold the exact state the
     ; last p256_det_k / p256_det_k_continue produced.
     call    _tls_crypto_guard_enable
     call    p256_det_k_continue         ; update K/V, generate new k
@@ -3340,21 +2514,27 @@ _tls_p256_sign_core:
     jp      p256_exit
 
 ; ===========================================================================
-; Relocated field-multiply inner blocks (fast RAM at 0xE30800).
+; Relocated field-multiply code (fast RAM at 0xE30800).
 ;
-; The field multiply is ~90% of every P-256 operation and its MAC block is
-; fetch-bound, so it runs from the shared safe-RAM window instead of flash.
-; Both blocks (32-term multiply MAC, 16-term doubling MAC for squaring) form
-; ONE overlay member, copied in once per public entry by p256_di and again in
+; The field multiply is ~90% of every P-256 operation and is fetch-bound, so
+; it runs from the shared safe-RAM window instead of flash.  The 32-term MAC
+; block, the looped column engines (p256_mulw / p256_sqw) with their final
+; reduction (p256_addcw), the byte selects (p256_point_select /
+; p256_select_b) and the table-scan kernel (p256_scan_k) form ONE overlay
+; member, copied in once per public entry by p256_di and again in
 ; tls_p256_sign after RFC 6979 (whose SHA-256 uses .sha256.reloc and the
 ; .saferam.rng scratch in the same window).  Between a load and the public
 ; entry's return nothing else may run from or write to the window; every
 ; P-256 entry point runs with interrupts disabled and calls no other overlay
-; consumer outside the reloaded RFC 6979 bracket.
+; consumer outside the reloaded RFC 6979 bracket.  The multiply operand
+; buffers (.p256.fast.scratch, nobits) follow the image in the window;
+; every load zeroes them.
 ;
-; Entries inside this member are addressed through their run-time labels
-; (p256_mac_mul_end - 9*c, p256_mac_sq_end - 10*m), which the assembler
-; resolves against the run VMA, so the copied image is callable as-is.
+; The image references only addresses inside the window (its own labels,
+; the patched MAC call operands, .p256.fast.scratch), which the assembler
+; resolves against the run VMA, so the copied image is callable as-is.  The
+; engines patch their own `call` operands (MAC entries, a function of the
+; public column index only).
 ; ===========================================================================
 .section .p256.mul.reloc, "ax", @progbits
 _p256_reloc_run_start:
@@ -3372,27 +2552,262 @@ p256_mac_mul:
 p256_mac_mul_end:
     ret
 
-; 16-term doubling MAC block for p256_sq_p: term n (16..31) is
-; acc += 2 * (ix+n) * (iy-n).  10 bytes per term; entry for an m-term
-; column is p256_mac_sq_end - 10*m.  Uses D, E, HL; preserves A, BC, IX, IY.
-p256_mac_sq:
-.irp n, 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
-    ld      d, (ix + \n)
-    ld      e, (iy - \n)
-    mlt     de
+; Column tails (see p256_mul_p): HL += 255 - q[k-28] + q[k-12] + q[k-24]
+; (+ q[k-32] in phase 2), store the low byte, HL >>= 8 through mm_acc2
+; (byte 3 always 0; interrupt-safe, nothing below SP), step the pointer.
+; Phase 1 (k < 32): IX = mm_acopy + k - 31, q[k] = low byte; the cell is
+; (\r + \dc).  The last add never carries (CF = 0 on exit).
+.macro P256_TAIL1 r, dc
+    ld      d, 0
+    ld      a, (ix + MW_Q + 31 - 28)
+    cpl
+    ld      e, a
     add     hl, de
+    ld      e, (ix + MW_Q + 31 - 12)
     add     hl, de
-.endr
-p256_mac_sq_end:
+    ld      e, (ix + MW_Q + 31 - 24)
+    add     hl, de
+    ld      (ix + MW_Q + 31), l
+    ld      (\r + \dc), hl
+    ld      hl, (\r + \dc + 1)
+    inc     ix
+.endm
+; Phase 2 (k >= 32): IY = mm_acopy + \base + k, t[k-32] = low byte; the
+; cell is (IX + MW_C), IX = mm_acopy.
+.macro P256_TAIL2 base
+    ld      d, 0
+    ld      a, (iy + MW_Q - \base - 28)
+    cpl
+    ld      e, a
+    add     hl, de
+    ld      e, (iy + MW_Q - \base - 12)
+    add     hl, de
+    ld      e, (iy + MW_Q - \base - 24)
+    add     hl, de
+    ld      e, (iy + MW_Q - \base - 32)
+    add     hl, de
+    ld      (iy + MW_T - \base - 32), l
+    ld      (ix + MW_C), hl
+    ld      hl, (ix + MW_C + 1)
+    inc     iy
+.endm
+
+; p256_mulw: column engine of p256_mul_p.  Entered by jp with the stack
+; holding [out, IX] above the caller's return address and a, b in mm_acopy,
+; mm_bcopy.  HL' = MAC entry (stepped by DE' = -9 / +9), B = column count.
+p256_mulw:
+    ld      ix, mm_acopy - 31
+    ld      iy, mm_bcopy + 31
+    exx
+    ld      hl, p256_mac_mul_end
+    ld      de, -9
+    exx
+    ld      hl, 1               ; H_-1 = 1 (bias)
+    ld      b, 32
+.Lmw1:                          ; columns 0..31: k + 1 terms
+    exx
+    add     hl, de
+    ld      (.Lmw1c + 1), hl
+    exx
+.Lmw1c:
+    call    p256_mac_mul_end    ; operand patched above
+    P256_TAIL1 iy, MW_C - MW_B - 31
+    djnz    .Lmw1
+    dec     ix                  ; mm_acopy
+    inc     iy                  ; mm_bcopy + 32
+    exx
+    ld      de, 9
+    exx
+    ld      b, 32
+.Lmw2:                          ; columns 32..63: 63 - k terms
+    exx
+    add     hl, de
+    ld      (.Lmw2c + 1), hl
+    exx
+.Lmw2c:
+    call    p256_mac_mul_end    ; operand patched above
+    P256_TAIL2 MW_B
+    djnz    .Lmw2
+    ; fall through
+
+; Final reduction: HL = H_63 = top + 1, t in mm_t, IX = mm_acopy, stack
+; [out, IX].  out = (top:t >= p) ? top:t - p : t, as two p256_addcw passes
+; (all-ones mask for the carry of t + c, then the real mask).
+.Lw_final:
+    ld      a, l
+    dec     a
+    neg                         ; A = top ? 0xFF : 0
+    pop     iy                  ; out
+    push    af
+    scf
+    sbc     hl, hl              ; M = 0xFFFFFF
+    call    p256_addcw          ; CF = carry(t + c) = (t >= p)
+    pop     bc                  ; B = top mask (flags kept)
+    sbc     a, a
+    or      a, b
+    add     a, a
+    sbc     hl, hl              ; M = (t >= p) | top ? 0xFFFFFF : 0
+    call    p256_addcw          ; out = t + (c & M) mod 2^256
+    pop     ix
     ret
+
+; p256_addcw: (IY) = t + (c & M) mod 2^256 and CF = carry-out, where
+; c = 2^256 - p, as 24-bit limbs (LE) 000001, 0 x3, FFFFFF x4, FFFFFE,
+; 0000FF, then bytes 00 00.  In: HL = M (0 or 0xFFFFFF), IX = mm_acopy
+; (t at IX + MW_T), IY = out.  Clobbers AF, BC, DE, HL.  Branch-free; the
+; mask only touches constants.
+p256_addcw:
+    push    hl
+    pop     bc                  ; BC = M
+    ld      de, 0
+    ld      e, c
+    push    de                  ; M & 0000FF   (limb 9)
+    ld      a, l
+    and     a, 0xFE
+    ld      l, a
+    push    hl                  ; M & FFFFFE   (limb 8)
+    ld      a, c
+    and     a, 0x01
+    ld      e, a                ; DE = M & 1   (limb 0)
+    ld      hl, (ix + MW_T + 0)
+    add     hl, de
+    ld      (iy + 0), hl
+    ld      e, d                ; DE = 0
+.irp i, 1,2,3
+    ld      hl, (ix + MW_T + 3*\i)
+    adc     hl, de
+    ld      (iy + 3*\i), hl
+.endr
+.irp i, 4,5,6,7
+    ld      hl, (ix + MW_T + 3*\i)
+    adc     hl, bc
+    ld      (iy + 3*\i), hl
+.endr
+    pop     de
+    ld      hl, (ix + MW_T + 24)
+    adc     hl, de
+    ld      (iy + 24), hl
+    pop     de                  ; D = 0
+    ld      hl, (ix + MW_T + 27)
+    adc     hl, de
+    ld      (iy + 27), hl
+    ld      a, (ix + MW_T + 30)
+    adc     a, d
+    ld      (iy + 30), a
+    ld      a, (ix + MW_T + 31)
+    adc     a, d
+    ld      (iy + 31), a
+    ret
+
+; p256_sqw: column engine of p256_sq_p (a in mm_acopy, stack as p256_mulw).
+; Same pointer scheme as p256_mulw with b = a (IY = mm_acopy + 31, then
+; mm_acopy + k); pairs (2j, 2j+1) share one MAC entry in phase 2 and step
+; it by one term between the two columns in phase 1.  Alternate set: HL' =
+; MAC entry, DE' = step, BC' = &a[j]; AF' (the other A) counts pairs.
+p256_sqw:
+    ld      ix, mm_acopy - 31
+    ld      iy, mm_acopy + 31
+    ld      hl, 1               ; H_-1 = 1 (bias)
+    ld      bc, 0               ; BCU = 0 for the carry save
+    exx
+    ld      hl, p256_mac_mul_end
+    ld      de, -9
+    ld      bc, mm_acopy
+    ld      a, 16
+.Lsw1:                          ; pairs j = 0..15: j and j + 1 terms
+    ex      af, af'
+    ld      (.Lsw1e + 1), hl
+    add     hl, de
+    ld      (.Lsw1o + 1), hl
+    ld      a, (bc)             ; a[j]
+    inc     bc
+    exx
+    ld      b, h
+    ld      c, l                ; carry (< 2^14)
+    or      a, a
+    sbc     hl, hl
+.Lsw1e:
+    call    p256_mac_mul_end    ; operand patched above
+    add     hl, hl
+    add     hl, bc
+    ld      d, a
+    ld      e, a
+    mlt     de
+    add     hl, de              ; + a[j]^2
+    P256_TAIL1 iy, MW_C - 31
+    ld      b, h
+    ld      c, l
+    sbc     hl, hl              ; CF = 0 after the tail
+.Lsw1o:
+    call    p256_mac_mul_end    ; operand patched above
+    add     hl, hl
+    add     hl, bc
+    P256_TAIL1 iy, MW_C - 31
+    exx
+    ex      af, af'
+    dec     a
+    jr      nz, .Lsw1
+    dec     ix                  ; mm_acopy
+    inc     iy                  ; mm_acopy + 32
+    ld      de, 9
+    add     hl, de              ; entry for 15 terms
+    ld      a, 16
+.Lsw2:                          ; pairs j = 16..31: 31 - j terms
+    ex      af, af'
+    ld      (.Lsw2e + 1), hl
+    ld      (.Lsw2o + 1), hl
+    add     hl, de
+    ld      a, (bc)             ; a[j]
+    inc     bc
+    exx
+    ld      b, h
+    ld      c, l
+    or      a, a
+    sbc     hl, hl
+.Lsw2e:
+    call    p256_mac_mul_end    ; operand patched above
+    add     hl, hl
+    add     hl, bc
+    ld      d, a
+    ld      e, a
+    mlt     de
+    add     hl, de              ; + a[j]^2
+    P256_TAIL2 0
+    ld      b, h
+    ld      c, l
+    sbc     hl, hl              ; CF = 0 after the tail
+.Lsw2o:
+    call    p256_mac_mul_end    ; operand patched above
+    add     hl, hl
+    add     hl, bc
+    P256_TAIL2 0
+    exx
+    ex      af, af'
+    dec     a
+    jr      nz, .Lsw2
+    exx
+    jp      .Lw_final
+
+; p256_point_select: out = mask ? b : a  (96 bytes).
+; In: HL=a, DE=b, IY=out, C=mask (0x00/0xFF).  out may alias a or b.
+; Clobbers AF, B, DE, HL, IY.  Falls through into p256_select_b (same, B =
+; byte count; ecc_curve.inc, ECC_SELECT_B).
+p256_point_select:
+    ld      b, 96
+    ECC_SELECT_B p256
+
+; p256_scan_k: (HL) |= (DE) & C over B bytes, the comb / ECDH table-scan byte
+; loop (ecc_curve.inc, ECC_SCAN_K; reached through .Lwl_or).
+    ECC_SCAN_K p256_scan_k
 _p256_reloc_run_end:
 _p256_mul_reloc_run_start = _p256_reloc_run_start
 _p256_mul_reloc_run_end = _p256_reloc_run_end
 
 .text
 
-; p256_reloc_load: copy the whole .p256.mul.reloc member (multiply MAC +
-; doubling MAC) into the fast-RAM window, unconditionally.  Called from
+; p256_reloc_load: copy the whole .p256.mul.reloc member (MAC block, column
+; engines, selects, scan kernel) into the fast-RAM window, unconditionally,
+; and zero the .p256.fast.scratch tail that follows it.  Called from
 ; p256_di (every public entry, interrupts off) and after RFC 6979 in
 ; tls_p256_sign.  Any other overlay consumer (.sha256.reloc, RNG, AES, ...)
 ; that runs in between MUST be followed by another call.
@@ -3401,6 +2816,13 @@ p256_reloc_load:
     ld      hl, _p256_mul_reloc_load_start
     ld      de, _p256_mul_reloc_run_start
     ld      bc, _p256_mul_reloc_len
+    ldir
+    ; Zero the field-multiply scratch that follows the image: secret hygiene,
+    ; the zero pads and mm_acc2[3] = 0 (other window users dirty them).
+    ld      hl, __p256_fast_scratch_start
+    ld      (hl), 0
+    ld      de, __p256_fast_scratch_start + 1
+    ld      bc, P256_FAST_SCRATCH_LEN - 1
     ldir
     ret
 
@@ -3435,13 +2857,36 @@ p256_reloc_load:
     .type   _p256_test_madd_vt, @function
     globl   _p256_test_jadd_vt
     .type   _p256_test_jadd_vt, @function
-    globl   _p256_test_ord_inv_vt
-    .type   _p256_test_ord_inv_vt, @function
+    globl   _p256_test_inv_vt
+    .type   _p256_test_inv_vt, @function
 
 .Lt_ctx:                        ; A = 0 -> p, else n
     or      a, a
     jp      z, p256_ctx_p
     jp      p256_ctx_n
+
+; The field engines use the alternate register set, which the TI-OS
+; interrupt handler clobbers; shims that bypass p256_di run their body with
+; interrupts off.  .Lt_di: IFF1 -> p256_di_save, di (clobbers AF).
+; .Lt_ei: restore IFF1 (preserves AF).
+.Lt_di:
+    ld      a, i                ; PV = IFF1
+    di
+    ld      a, 0
+    jp      po, .Lt_di0
+    inc     a
+.Lt_di0:
+    ld      (p256_di_save), a
+    ret
+.Lt_ei:
+    push    af
+    ld      a, (p256_di_save)
+    or      a, a
+    jr      z, .Lt_ei0
+    ei
+.Lt_ei0:
+    pop     af
+    ret
 
 ; void p256_test_mont_mul(uint8_t *out, const uint8_t *a, const uint8_t *b,
 ;                         uint8_t use_n)     (likewise mod_add, mod_sub)
@@ -3457,6 +2902,7 @@ _p256_test_mod_sub:
     push    ix
     ld      ix, 0
     add     ix, sp
+    call    p256_reloc_load     ; shims bypass p256_di (mont_core MAC block)
     push    iy
     ld      a, (ix + 15)
     call    .Lt_ctx
@@ -3488,29 +2934,45 @@ _p256_test_fe_sq:
     ld      ix, 0
     add     ix, sp
     call    p256_reloc_load     ; shims bypass p256_di
+    call    .Lt_di
     ld      bc, (ix + 6)
     ld      hl, (ix + 9)
     ld      de, (ix + 12)       ; ignored by fe_sq
     call    .Lt_jp_iy
+    call    .Lt_ei
     pop     ix
     ret
 
 ; void p256_test_inv(uint8_t *out, const uint8_t *a, uint8_t use_n)
+;   use_n = 0: out = a^(p-2) (Montgomery).  use_n != 0: out = a^-1 R mod n
+;   for a plain LE a, 1 <= a < n (p256_ct_bingcd).
 _p256_test_inv:
     push    ix
     ld      ix, 0
     add     ix, sp
     call    p256_reloc_load     ; shims bypass p256_di
+    call    .Lt_di
     ld      bc, (ix + 6)
     ld      hl, (ix + 9)
     ld      a, (ix + 12)
     or      a, a
     jr      nz, .Lti_n
     call    p256_fe_inv
-    pop     ix
-    ret
+    jr      .Lt_ret
 .Lti_n:
-    call    p256_ord_inv
+    push    bc
+    ld      de, PF8
+    call    p256_wsd
+    ld      bc, 32
+    ldir
+    call    p256_ct_bingcd
+    ld      hl, PF11
+    call    p256_wsh
+    pop     de
+    ld      bc, 32
+    ldir
+.Lt_ret:
+    call    .Lt_ei
     pop     ix
     ret
 
@@ -3520,6 +2982,7 @@ _p256_test_point_double:
     ld      ix, 0
     add     ix, sp
     call    p256_reloc_load     ; shims bypass p256_di
+    call    .Lt_di
     ld      hl, (ix + 9)
     ld      de, __p256_saved0
     call    p256_wsd
@@ -3527,8 +2990,7 @@ _p256_test_point_double:
     ldir
     ld      hl, (ix + 6)
     call    p256_point_double
-    pop     ix
-    ret
+    jr      .Lt_ret
 
 ; void p256_test_point_add(uint8_t out[96], const uint8_t p[96],
 ;                          const uint8_t q[96])
@@ -3537,6 +2999,7 @@ _p256_test_point_add:
     ld      ix, 0
     add     ix, sp
     call    p256_reloc_load     ; shims bypass p256_di
+    call    .Lt_di
     ld      hl, (ix + 9)
     ld      de, __p256_saved0
     call    p256_wsd
@@ -3549,8 +3012,7 @@ _p256_test_point_add:
     ldir
     ld      hl, (ix + 6)
     call    p256_point_add
-    pop     ix
-    ret
+    jr      .Lt_ret
 
 ; void p256_test_scalar_mul(uint8_t out[96], const uint8_t k_be[32],
 ;                           const uint8_t point[96])
@@ -3561,6 +3023,7 @@ _p256_test_scalar_mul:
     ld      ix, 0
     add     ix, sp
     call    p256_reloc_load     ; shims bypass p256_di
+    call    .Lt_di
     ld      hl, (ix + 12)
     ld      de, __p256_pq
     call    p256_wsd
@@ -3573,8 +3036,7 @@ _p256_test_scalar_mul:
     ld      de, (ix + 6)
     ld      bc, 96
     ldir
-    pop     ix
-    ret
+    jp      .Lt_ret
 
 ; uint8_t p256_test_madd_vt(uint8_t out[96], const uint8_t acc[96],
 ;                           const uint8_t a[96], uint8_t acc_inf)
@@ -3592,6 +3054,7 @@ _p256_test_jadd_vt:
     ld      ix, 0
     add     ix, sp
     call    p256_reloc_load     ; shims bypass p256_di
+    call    .Lt_di
     push    iy
     ld      hl, (ix + 9)
     ld      de, __p256_saved0
@@ -3613,19 +3076,28 @@ _p256_test_jadd_vt:
     ld      bc, 96
     ldir
     ld      a, (vs_inf)
+    call    .Lt_ei
     pop     ix
     ret
 
-; void p256_test_ord_inv_vt(uint8_t out[32], const uint8_t a[32])
-;   a: plain LE integer, 1 <= a < n.
-_p256_test_ord_inv_vt:
+; void p256_test_inv_vt(uint8_t out[32], const uint8_t a[32],
+;                       const uint8_t c[32], uint8_t use_n)
+;   out = c a^-1 mod (use_n ? n : p), plain LE integers, 1 <= a < m, c < m.
+_p256_test_inv_vt:
     push    ix
     ld      ix, 0
     add     ix, sp
     ld      hl, (ix + 9)
     ld      bc, (ix + 6)
-    call    p256_ord_inv_vt
-    pop    ix
+    ld      de, (ix + 12)
+    ld      iy, __p256_P
+    ld      a, (ix + 15)
+    or      a, a
+    jr      z, .Lt_iv
+    ld      iy, __p256_N
+.Lt_iv:
+    call    p256_inv_vt
+    pop     ix
     ret
 
 ; bool p256_test_retry_k(uint8_t out_k[32], const uint8_t hash[32],

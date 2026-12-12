@@ -238,13 +238,28 @@ SECTIONS
             KEEP(*(.aes.decrypt.reloc.*))
             _aes_decrypt_reloc_run_end = .;
         }
-        /* P-256 field-multiply MAC blocks (multiply + squaring) as ONE
-         * member, copied in once per public entry by p256_di (and again
-         * after RFC 6979 in tls_p256_sign), like the P-384 image above. */
+        /* P-256 field-multiply image (MAC block + looped column engines
+         * for multiply and squaring) as ONE member, copied in once per
+         * public entry by p256_di (and again after RFC 6979 in
+         * tls_p256_sign), like the P-384 image above. */
         .p256.mul.reloc
         {
             _p256_mul_reloc_load_start = . + (LOADADDR(.p256.mul.reloc) - ADDR(.p256.mul.reloc));
             KEEP(*(.p256.mul.reloc))
+        }
+        /* Constant-time binary-GCD kernels (k^-1 mod n for ECDSA signing,
+         * ecc_curve.inc ECC_CT_BINGCD), one per curve.  Copied in by
+         * pNNN_ct_bingcd, which reloads the curve's multiply image right
+         * after; all of their data lives in the heap workspace. */
+        .p256.bingcd.reloc
+        {
+            _p256_bingcd_reloc_load_start = . + (LOADADDR(.p256.bingcd.reloc) - ADDR(.p256.bingcd.reloc));
+            KEEP(*(.p256.bingcd.reloc))
+        }
+        .p384.bingcd.reloc
+        {
+            _p384_bingcd_reloc_load_start = . + (LOADADDR(.p384.bingcd.reloc) - ADDR(.p384.bingcd.reloc));
+            KEEP(*(.p384.bingcd.reloc))
         }
         .powmod.reloc
         {
@@ -346,6 +361,17 @@ SECTIONS
             KEEP(*(.p384.fast.scratch.*))
             _p384_fast_scratch_end = .;
         }
+        .p256.fast.scratch
+        {
+            /* P-256's field-multiply working set (nobits), directly after
+             * its copied .p256.mul.reloc image; wiped by p256_wipe and
+             * zeroed by every p256_reloc_load. */
+            . = . + SIZEOF(.p256.mul.reloc);
+            _p256_fast_scratch_start = .;
+            KEEP(*(.p256.fast.scratch))
+            KEEP(*(.p256.fast.scratch.*))
+            _p256_fast_scratch_end = .;
+        }
     }
 
     /* Back-compat aliases for the X25519 copy loop in x25519.s.
@@ -361,6 +387,8 @@ SECTIONS
 
     /* Back-compat aliases for the P-256 MAC-block copy loop in p256.s. */
     _p256_mul_reloc_len      = SIZEOF(.p256.mul.reloc);
+    _p256_bingcd_reloc_len   = SIZEOF(.p256.bingcd.reloc);
+    _p384_bingcd_reloc_len   = SIZEOF(.p384.bingcd.reloc);
 
     /* P-384 owns the same whole fast-RAM window while active, but its source
      * image has a unique program VMA so cross-section relocations are
@@ -398,11 +426,21 @@ SECTIONS
      * relocation image it only has to fit the 1020-byte window. */
     ASSERT(SIZEOF(.p256.mul.reloc) <= 1020,
            "Error: .p256.mul.reloc exceeds safe-RAM overlay window")
+    ASSERT(__p256_fast_scratch_start == _p256_fast_scratch_start,
+           "Error: P-256 fast scratch does not follow its relocated code")
+    ASSERT(__p256_fast_scratch_end == _p256_fast_scratch_end,
+           "Error: P-256 fast scratch linker bounds disagree")
+    ASSERT(SIZEOF(.p256.fast.scratch) <= 1020,
+           "Error: P-256 code plus fast scratch exceeds safe-RAM overlay window")
+    ASSERT(SIZEOF(.p256.bingcd.reloc) <= 1020,
+           "Error: .p256.bingcd.reloc exceeds safe-RAM overlay window")
+    ASSERT(SIZEOF(.p384.bingcd.reloc) <= 1020,
+           "Error: .p384.bingcd.reloc exceeds safe-RAM overlay window")
     ASSERT(__p384_fast_scratch_start == _p384_fast_scratch_start,
            "Error: P-384 fast scratch does not follow its relocated code")
     ASSERT(__p384_fast_scratch_end == _p384_fast_scratch_end,
            "Error: P-384 fast scratch linker bounds disagree")
-    ASSERT(_p384_fast_scratch_len == 171,
+    ASSERT(_p384_fast_scratch_len == 199,
            "Error: unexpected P-384 fast scratch size")
     ASSERT(SIZEOF(.p384.fast.scratch) <= 1020,
            "Error: P-384 code plus fast scratch exceeds safe-RAM overlay window")
