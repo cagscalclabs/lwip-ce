@@ -236,7 +236,7 @@ Bugfix: lwip_stop() now unconditionally runs ei.
 ## v4.0.3
 Correct lagging in-app version string.
 
-## v4.0.4--unreleased
+## v4.0.4
 Fixes from a Claude Mythos/Opus audit of the TLS stack:
 - Handshake receive buffering is capped at one record; a malicious server can no longer exhaust the heap.
 - Fixed 24-bit length wraparound in ServerHello framing.
@@ -244,3 +244,4 @@ Fixes from a Claude Mythos/Opus audit of the TLS stack:
 - EC private-key import checks scalar length and curve against the public key.
 - `tls_cipher_decrypt` validates blob IV/tag lengths for the algorithm.
 - Signing runs inside the crypto guard; ML-KEM keygen no longer uses 1.2 KB of stack.
+- Optimized X25519, P-256, and P-384 assembly using faster field arithmetic, shared multiplication and squaring kernels, precomputed tables, and improved fast-RAM utilization, reducing X25519 ECDH runtime by ~42%, P-256 verification by ~18%, and P-384 verification by ~24%, while preserving constant-time execution for secret-bearing operations. Optimizations by Claude Mythos/Opus workflows, and GPT 6.3 Astra. Constant time profiling, ACVP testing, and unit tests remain green.
