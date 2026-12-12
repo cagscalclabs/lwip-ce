@@ -70,14 +70,15 @@
 ; Constant-time notes: the comb, the windowed ECDH multiply, field
 ; arithmetic, point formulas, table lookups and selects never branch on, or
 ; index memory by, secret data.  Branches that do exist depend only on
-; public values (loop counters / digit indices, the fixed addition chain
-; for a^(p-2), the binary GCD's fixed iteration count, input-validation
+; public values (loop counters / digit indices, the binary GCDs' fixed
+; iteration count, input-validation
 ; results, the RFC 6979 retry condition, exactly as in the reference, and
 ; the HMAC midstate-cache flag hm_ok, fixed by the RFC 6979 step sequence).
 ; The verify engine is the documented exception (public inputs only, see
 ; above), as is the variable-time inverse p256_inv_vt that it shares with
 ; the ECDH table normalization (co-Z Z of 15Q: public peer Q only).
-; affine_export (kG, kQ) always uses the constant-time p256_fe_inv.
+; affine_export (kG, kQ) always uses the constant-time p256_ct_inv_p
+; (binary GCD mod p, fixed 511 iterations).
 ; ---------------------------------------------------------------------------
 
     .assume adl=1
@@ -185,8 +186,6 @@ sm_e1:                  .space 1
 sm_em1:                 .space 1
 sm_em2:                 .space 1
 inv_out:                .space 3
-inv_exp:                .space 3
-inv_cnt:                .space 1
 ae_pt:                  .space 3
 ae_x:                   .space 3
 ae_y:                   .space 3
@@ -1452,91 +1451,11 @@ p256_fe_sub:
     ret
 
 ; ===========================================================================
-; Modular inversion: p256_fe_inv (mod p, Fermat by a fixed addition chain)
-; and p256_ct_bingcd (mod n, constant-time binary GCD).
+; Constant-time modular inversion (binary GCD, ecc_curve.inc ECC_CT_BINGCD).
 ; ===========================================================================
-; p256_fe_inv: out = a^(p-2) (mod p, Montgomery domain) by a fixed
-; addition chain: 255 squarings + 12 multiplications (vs 255 + 128 for the
-; binary method).  x_k denotes a^(2^k - 1).
-;   x2, x3, x6, x12, x15, x30, x32;  t = x32
-;   t = t^(2^32) x1;  t = t^(2^128) x32;  t = t^(2^32) x32;
-;   t = t^(2^30) x30;  t = t^(2^2) x1   ->  a^(p-2)
-; In: HL=a, BC=out.  Uses f5..f12 (a and out must not be f5..f12; a may be
-; f12).  Clobbers AF, BC, DE, HL, IY.  The exponent is public.
-.equ IX1,  PF12
-.equ IX2,  PF10
-.equ IX3,  PF9
-.equ IX6,  PF8
-.equ IX15, PF7
-.equ IX30, PF6
-.equ IX32, PF5
-.equ IT,   __p256_f + 11*32
-.macro INV_STEP dst, src, n, m
-    ld      hl, \src
-    call    p256_wsh
-    ld      bc, \dst
-    call    p256_wsb
-    ld      a, \n
-    ld      de, \m
-    call    p256_wsd
-    call    .Linv_sqn_mul
-.endm
-p256_fe_inv:
-    ld      (inv_out), bc
-    ld      de, IX1
-    call    p256_wsd
-    ld      bc, 32
-    ldir                                ; x1 = a
-    INV_STEP IX2,  IX1,  1,  IX1
-    INV_STEP IX3,  IX2,  1,  IX1
-    INV_STEP IX6,  IX3,  3,  IX3
-    INV_STEP IT,   IX6,  6,  IX6        ; x12
-    INV_STEP IX15, IT,   3,  IX3
-    INV_STEP IX30, IX15, 15, IX15
-    INV_STEP IX32, IX30, 2,  IX2
-    INV_STEP IT,   IX32, 32, IX1
-    INV_STEP IT,   IT,   128, IX32
-    INV_STEP IT,   IT,   32, IX32
-    INV_STEP IT,   IT,   30, IX30
-    ld      hl, IT
-    call    p256_wsh
-    ld      bc, IT
-    call    p256_wsb
-    ld      a, 2
-    call    .Linv_sqn
-    ld      hl, IT
-    call    p256_wsh
-    ld      de, IX1
-    call    p256_wsd
-    ld      bc, (inv_out)
-    jp      p256_mul_p                  ; out = t^(2^2) * x1
-; dst = src^(2^A) * (DE).  A >= 1.
-.Linv_sqn_mul:
-    push    de
-    push    bc
-    call    .Linv_sqn
-    pop     hl                          ; HL = dst
-    pop     de
-    push    hl
-    pop     bc                          ; BC = dst
-    jp      p256_mul_p
-; dst(BC) = src(HL)^(2^A), A >= 1.  Preserves BC.
-.Linv_sqn:
-    ld      (inv_cnt), a
-    ld      (inv_exp), bc               ; (scratch: dst pointer)
-    call    p256_sq_p
-.Linv_sqn_loop:
-    ld      a, (inv_cnt)
-    dec     a
-    ld      (inv_cnt), a
-    ld      bc, (inv_exp)
-    ret     z
-    push    bc
-    pop     hl
-    call    p256_sq_p
-    jr      .Linv_sqn_loop
 ; p256_ct_bingcd: PF11 = k^-1 R mod n for the plain k in PF8 (constant-time
-; binary GCD, ecc_curve.inc ECC_CT_BINGCD).  Uses PF8..PF12.  Its kernel runs
+; binary GCD, ecc_curve.inc ECC_CT_BINGCD); p256_ct_inv_p: PF11 = z^-1 R mod
+; p for the Montgomery zR in PF8.  Uses PF8..PF12.  The kernel runs
 ; from the fast-RAM window (.p256.bingcd.reloc); returns with the MAC blocks
 ; reloaded (p256_reloc_load).
 .ifdef P256_TEST
@@ -1831,7 +1750,7 @@ p256_verify_shamir:
 
 ; p256_affine_export: x_be (and y_be if non-NULL) of a Jacobian point.
 ; In: HL=point (not in f[]), DE=x_be, BC=y_be or 0.
-; Out: A = 1, or 0 if the point is at infinity.  Uses f[0..3], f[5..12].
+; Out: A = 1, or 0 if the point is at infinity.  Uses f[0..3], f[8..12].
 p256_affine_export:
     ld      (ae_pt), hl
     ld      (ae_x), de
@@ -1843,9 +1762,17 @@ p256_affine_export:
     pop     hl
     inc     a
     ret     z                           ; infinity -> A = 0
-    ld      bc, PF0
-    call    p256_wsb
-    call    p256_fe_inv                 ; f0 = Z^-1
+    ld      de, PF8
+    call    p256_wsd
+    ld      bc, 32
+    ldir                                ; f8 = Z
+    call    p256_ct_inv_p               ; f11 = Z^-1
+    ld      hl, PF11
+    call    p256_wsh
+    ld      de, PF0
+    call    p256_wsd
+    ld      bc, 32
+    ldir                                ; f0 = Z^-1
     FSQ     PF1, PF0                    ; Z^-2
     ld      hl, (ae_pt)
     ld      de, PF1
@@ -2944,8 +2871,9 @@ _p256_test_fe_sq:
     ret
 
 ; void p256_test_inv(uint8_t *out, const uint8_t *a, uint8_t use_n)
-;   use_n = 0: out = a^(p-2) (Montgomery).  use_n != 0: out = a^-1 R mod n
-;   for a plain LE a, 1 <= a < n (p256_ct_bingcd).
+;   use_n = 0: out = a^-1 R mod p for a Montgomery a, 1 <= a < p
+;   (p256_ct_inv_p).  use_n != 0: out = a^-1 R mod n for a plain LE a,
+;   1 <= a < n (p256_ct_bingcd).
 _p256_test_inv:
     push    ix
     ld      ix, 0
@@ -2954,18 +2882,19 @@ _p256_test_inv:
     call    .Lt_di
     ld      bc, (ix + 6)
     ld      hl, (ix + 9)
-    ld      a, (ix + 12)
-    or      a, a
-    jr      nz, .Lti_n
-    call    p256_fe_inv
-    jr      .Lt_ret
-.Lti_n:
     push    bc
     ld      de, PF8
     call    p256_wsd
     ld      bc, 32
     ldir
+    ld      a, (ix + 12)
+    or      a, a
+    jr      nz, .Lti_n
+    call    p256_ct_inv_p
+    jr      .Lti_out
+.Lti_n:
     call    p256_ct_bingcd
+.Lti_out:
     ld      hl, PF11
     call    p256_wsh
     pop     de

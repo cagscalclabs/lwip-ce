@@ -11,9 +11,9 @@
 ; Numeric (.equ, defined before any macro below is expanded):
 ;   FIELD_BYTES   field / scalar width in bytes            (32 | 48)
 ;   SCALAR_BITS   scalar width in bits                     (256 | 384)
-;   COMB_T        fixed-base comb table count              (2 | 8)
-;   COMB_W        fixed-base comb teeth per table          (4)
-;   COMB_D        fixed-base comb column count             (32 | 12)
+;   COMB_T        fixed-base comb table count              (2 | 4)
+;   COMB_W        fixed-base comb teeth per table          (4 | 6)
+;   COMB_D        fixed-base comb column count             (32 | 16)
 ;   WS_DIGITS     signed fixed-window ECDH digit count     (64 | 96)
 ; Symbol prefix: the first argument `pfx` of every macro is CURVE_PFX, the
 ; curve's symbol prefix (p256 | p384).  GNU as cannot paste symbol names from
@@ -47,19 +47,20 @@
 ; branches only on public values (loop counters, digit indices, the public per-call ladder and no-select
 ; doubling flags) and reaches
 ; secret data only through adc/sbc/and/or/xor/mlt/rr and masked selects.
-; ECC_CT_BINGCD (signing's k^-1 mod n) is held to the same rule.  The
+; ECC_CT_BINGCD (k^-1 mod n for signing, Z^-1 mod p for export) is held
+; to the same rule.  The
 ; straight-line madd body pfx_madd_hs / pfx_madd_rest (ECC_COMB) is
 ; constant time; the verify engine's pfx_point_add_affine calls it after its
 ; own public-data branches.  The variable-time inverse pfx_inv_vt
 ; (ECC_INV_VT) is allowed in exactly three places, all on public data:
 ; ECDSA verify's s^-1 (pfx_ord_inv_r_vt), the verify table's Z product
-; (pfx_vs_normalize_qtab, 3Q/5Q/7Q of the public key) and the ECDH table's
-; final co-Z Z coordinate (pfx_ws_normalize, Z of 15Q in the chain built
-; from the public peer point Q alone; the table never depends on the
-; scalar).  It must stay unreachable from keygen,
+; (P-256: pfx_vs_normalize_qtab, 3Q/5Q/7Q of the public key) and the co-Z
+; table's final Z coordinate (pfx_ws_normalize via pfx_ws_table, Z of 15Q
+; in the chain built from the public peer / verify key Q alone; the table
+; never depends on the scalar).  It must stay unreachable from keygen,
 ; signing and anything derived from a private scalar, nonce or shared
-; secret: affine_export of kG / kQ uses the constant-time pfx_fe_inv and
-; the signing nonce uses ECC_CT_BINGCD.
+; secret: affine_export of kG / kQ uses the constant-time pfx_ct_inv_p and
+; the signing nonce pfx_ct_bingcd (both ECC_CT_BINGCD).
 ; ---------------------------------------------------------------------------
 
 ; ===========================================================================
@@ -154,21 +155,22 @@
 .endm
 
 ; ===========================================================================
-; ECC_SCAN_K name -- the masked-OR table-scan kernel (9 bytes):
-;   (HL) |= (DE) & C for B bytes (1..255); HL, DE advance by B.
+; ECC_SCAN_K name, u -- the masked-OR table-scan kernel (3 + 6u bytes):
+;   (HL) |= (DE) & C for u*B bytes (B = 1..255); HL, DE advance by u*B.
 ;   Clobbers AF, B.  Branch-free on the data (B is a public size).
-;   Registers only, no absolute addresses: each curve expands it into an
-;   image copied to RAM at entry (P-256: its fast-RAM image; P-384: its BSS
-;   scratch, the fast window being full).
+;   Registers only, no absolute addresses: each curve expands it into its
+;   fast-RAM image (P-256: u = 1; P-384: u = 2).
 ; ===========================================================================
-.macro ECC_SCAN_K name
+.macro ECC_SCAN_K name, u=1
 \name:
+.rept \u
     ld      a, (de)
     and     a, c
     or      a, (hl)
     ld      (hl), a
     inc     hl
     inc     de
+.endr
     djnz    \name
     ret
 .endm
@@ -445,7 +447,7 @@
     call    .Lwl_or
 .endm
 
-.macro ECC_WS_MUL pfx, nb, t5, scan
+.macro ECC_WS_MUL pfx, nb, t5, scan, scanu=1
 .equ ws_ptr,  sm_k                      ; 3 B digit pointer (public)
 .equ ws_kneg, sm_e0                     ; 0xFF iff k was even (negate Y)
 .equ ws_idx,  sm_e1                     ; current |d| index (secret) / counter
@@ -495,19 +497,7 @@
     srl     a
     ld      hl, (ws_ptr)
     ld      (hl), a
-; ---- table T[j] = (2j + 1) Q, co-Z chain ----
-    call    \pfx\()_ws_dblu             ; saved0 = 2Q, saved1 = Q (co-Z)
-.irp t, __\pfx\()_r0, __\pfx\()_r1, __\pfx\()_add_result, __\pfx\()_double_result, \t5, __\pfx\()_rt
-    call    \pfx\()_ws_zaddu            ; saved1 = T[j] (X, Y, lambda_j)
-    ld      hl, PS1
-    call    \pfx\()_wsh
-    ld      de, \t
-    call    \pfx\()_wsd
-    ld      bc, 3*FIELD_BYTES
-    ldir
-.endr
-    call    \pfx\()_ws_zaddu            ; final entry 15Q stays in saved1
-    call    \pfx\()_ws_normalize        ; entries become affine
+    call    \pfx\()_ws_table            ; T[j] = (2j + 1) Q, affine
 ; ---- main loop ----
     push    hl
     ld      hl, WS_DIG + WS_DIGITS - 1
@@ -595,6 +585,25 @@
     ld      b, FIELD_BYTES
     jp      \pfx\()_select_b            ; WS_K = k' (odd)
 
+; pfx_ws_table: T[j] = (2j + 1) Q, j = 0..7 (step 3), from pq = Q (affine,
+;   Z = R).  Out: T[0..5] in pq, r0, r1, add_result, double_result, `t5`;
+;   T[6], T[7] in batch_z[0], batch_z[2] (2*FIELD_BYTES each); saved0.Z =
+;   Z_7 (zero iff a chain step was exceptional).  Uses f0..f6, saved0/1, rt.
+;   Also verify's (P-384) u2 table.
+\pfx\()_ws_table:
+    call    \pfx\()_ws_dblu             ; saved0 = 2Q, saved1 = Q (co-Z)
+.irp t, __\pfx\()_r0, __\pfx\()_r1, __\pfx\()_add_result, __\pfx\()_double_result, \t5, __\pfx\()_rt
+    call    \pfx\()_ws_zaddu            ; saved1 = T[j] (X, Y, lambda_j)
+    ld      hl, PS1
+    call    \pfx\()_wsh
+    ld      de, \t
+    call    \pfx\()_wsd
+    ld      bc, 3*FIELD_BYTES
+    ldir
+.endr
+    call    \pfx\()_ws_zaddu            ; final entry 15Q stays in saved1
+    jp      \pfx\()_ws_normalize        ; entries become affine
+
 \pfx\()_ws_lookup:
     ld      c, a
     and     a, 0x07
@@ -636,12 +645,15 @@
     ld      b, FIELD_BYTES
     jp      \pfx\()_select_b
 ; saved1 |= (DE) & C, affine coordinates only; DE += 2*FIELD_BYTES.  The
-; byte loop is the curve's RAM-resident ECC_SCAN_K kernel `scan` (loaded with
-; the reloc image; every caller runs after pfx_di).
+; byte loop is the curve's RAM-resident ECC_SCAN_K kernel `scan`, unrolled
+; `scanu` times (loaded with the reloc image; every caller runs after pfx_di).
 .Lwl_or:
     ld      hl, PS1
     call    \pfx\()_wsh
-    ld      b, 2*FIELD_BYTES
+.if (2*FIELD_BYTES) % \scanu
+    .error "ECC_WS_MUL: scanu must divide 2*FIELD_BYTES"
+.endif
+    ld      b, 2*FIELD_BYTES / \scanu
     jp      \scan
 
 \pfx\()_ws_dblu:
@@ -686,8 +698,8 @@
 
 ; ===========================================================================
 ; ECC_COMB pfx -- constant-time fixed-base k * G: signed-digit multi-table
-; comb, COMB_T tables of 8 affine entries, w = COMB_W = 4 teeth per table,
-; d = COMB_D columns, COMB_T * COMB_W * COMB_D = SCALAR_BITS = L.
+; comb, COMB_T tables of 2^(w-1) affine entries, w = COMB_W (4 or 6) teeth
+; per table, d = COMB_D columns, COMB_T * COMB_W * COMB_D = SCALAR_BITS = L.
 ;
 ; pfx_comb_mul: saved0 = k * G.
 ;   In: DE = k (FIELD_BYTES big-endian, 1 <= k < n: both callers validate
@@ -700,10 +712,10 @@
 ;   back at the end by a masked select on Y.  b = (k' + 2^L - 1) / 2
 ;   = (k' >> 1) | 2^(L-1) (into WS_K, LE), so k' = sum_(e<L) (2 b_e - 1) 2^e:
 ;   every digit is +-1, none is zero.
-; Tables: column i of table t covers e_j = (4t + j) d + i, j = 0..3.  With
-;   s = b_(e_0) and idx = (b_(e_3) b_(e_2) b_(e_1))_2 XOR (s ? 0 : 7), the
-;   column's contribution is 2^i (s ? T_t[idx] : -T_t[idx]), where
-;   T_t[idx] = (2^(4td) + sum_(j=1..3) (idx bit j-1 ? 1 : -1) 2^((4t+j)d)) G.
+; Tables: column i of table t covers e_j = (wt + j) d + i, j = 0..w-1.  With
+;   s = b_(e_0), M = 2^(w-1) - 1 and idx = (b_(e_(w-1)) .. b_(e_1))_2 XOR
+;   (s ? 0 : M), the column's contribution is 2^i (s ? T_t[idx] : -T_t[idx]),
+;   T_t[idx] = (2^(wtd) + sum_(j=1..w-1) (idx bit j-1 ? 1 : -1) 2^((wt+j)d)) G.
 ; Loop: acc = D(i = d-1, t = 0); D(d-1, t) added for t >= 1; then for
 ;   i = d-2 .. 0: acc = 2 acc, acc += D(i, t) for t = 0 .. T-1.
 ;
@@ -712,7 +724,7 @@
 ;   disjoint exponent sets.  So a, c, a +- c != 0 (the top term dominates)
 ;   and |a|, |c|, |a +- c| < 2^(L-i).  For i >= 1, 2^(L-1) < n, so acc != O
 ;   and acc != +-cG: the plain mixed addition is exact.  For i = 0 and
-;   t < T-1, the missing top position (4T-1)d (224 for P-256, 372 for P-384)
+;   t < T-1, the missing top position (wT-1)d (224 for P-256, 368 for P-384)
 ;   satisfies 2^pos > 2^L - n (P-256: 2^256 - n < 2^224; P-384:
 ;   2^384 - n < 2^190), so again |a|, |a +- c| < n.  Only the final add
 ;   (i = 0, t = T-1) can hit acc = cG (the doubling case; acc = -cG would
@@ -726,18 +738,19 @@
 ;
 ; Constant time: the loop, the bit positions e_j, the table addresses and
 ;   every branch depend only on the public (i, t).  The secret bits reach
-;   only masks: the full 8-entry scan (.Lwl_or), the Y negate select, the
+;   only masks: the full 2^(w-1)-entry scan (.Lwl_or), the Y negate select, the
 ;   k / n-k select and the final Y negate.  No digit is zero, so every
 ;   addition is computed.
 ;
 ; State (aliases of sm_* shared with pfx_ws_mul; never concurrent):
-;   cb_pos = 4td + i (3 B), cb_tab = ROM table cursor (3 B), cb_cnt = i,
+;   cb_pos = wtd + i (3 B), cb_tab = ROM table cursor (3 B), cb_cnt = i,
 ;   cb_tl = additions left in the column; ws_kneg, ws_neg as in pfx_ws_mul.
 ; ===========================================================================
 .macro ECC_COMB pfx
-.if COMB_W != 4 || COMB_T * COMB_W * COMB_D != SCALAR_BITS || COMB_T < 2
-    .error "ECC_COMB: need COMB_W = 4, COMB_T >= 2, COMB_T*COMB_W*COMB_D = SCALAR_BITS"
+.if (COMB_W != 4 && COMB_W != 6) || COMB_T * COMB_W * COMB_D != SCALAR_BITS || COMB_T < 2
+    .error "ECC_COMB: need COMB_W = 4 or 6, COMB_T >= 2, COMB_T*COMB_W*COMB_D = SCALAR_BITS"
 .endif
+.equ cb_m, (1 << (COMB_W - 1)) - 1      ; idx mask; entries per table = cb_m + 1
 .equ cb_pos, sm_k
 .equ cb_tab, sm_pt
 .equ cb_cnt, sm_cnt
@@ -813,12 +826,12 @@
     ld      (cb_tab), hl
     ret
 
-; saved1 = D(i, t) for cb_pos = 4td + i, cb_tab = T_t; advances both.
+; saved1 = D(i, t) for cb_pos = wtd + i, cb_tab = T_t; advances both.
 .Lcb_look:
     ld      hl, (cb_pos)
-    ld      de, 3*COMB_D
-    add     hl, de                      ; e_3 (public, < 2^16)
-    ld      iyl, 4
+    ld      de, (COMB_W - 1)*COMB_D
+    add     hl, de                      ; e_(w-1) (public, < 2^16)
+    ld      iyl, COMB_W
 .Lcb_gb:
     push    hl
     ld      a, l
@@ -842,16 +855,16 @@
     ld      de, -COMB_D
     add     hl, de                      ; e_(j-1)
     dec     iyl
-    jr      nz, .Lcb_gb                 ; C = b_e3 b_e2 b_e1 b_e0
+    jr      nz, .Lcb_gb                 ; C = b_e(w-1) .. b_e1 b_e0
     ld      a, c
     and     a, 1
     dec     a                           ; 0xFF iff s = 0: negate
     ld      (ws_neg), a
-    and     a, 7
+    and     a, cb_m
     ld      b, a
     ld      a, c
     rra
-    and     a, 7
+    and     a, cb_m
     xor     a, b
     ld      iyh, a                      ; idx (secret)
     ld      hl, PS1
@@ -862,7 +875,7 @@
     ld      bc, 2*FIELD_BYTES - 1
     ldir
     ld      de, (cb_tab)
-    ld      iyl, 0                      ; entry 0 .. 7 (public)
+    ld      iyl, 0                      ; entry 0 .. cb_m (public)
 .Lcb_ent:
     ld      a, iyl
     xor     a, iyh
@@ -873,11 +886,11 @@
     call    .Lwl_or                     ; saved1 |= entry & C; DE += entry
     inc     iyl
     ld      a, iyl
-    cp      a, 8
+    cp      a, cb_m + 1
     jr      c, .Lcb_ent
     ld      (cb_tab), de
     ld      hl, (cb_pos)
-    ld      de, 4*COMB_D
+    ld      de, COMB_W*COMB_D
     add     hl, de
     ld      (cb_pos), hl
     jp      .Lwl_tail                   ; Z = R; Y = ws_neg ? -Y : Y
@@ -1043,23 +1056,30 @@
 ;   are >= w positions apart, positions 0..SCALAR_BITS (sum d_i 2^i = src).
 ;   list = 0: code |d| | (d < 0 ? 8 : 0) at nibble i of VS_DIG (w = 4).
 ;   list = 1: 3-byte entries (i, 16-bit LE; (|d| - 1) / 2 | (d < 0 ? 0x80
-;     : 0)) stored downward below a position-0xFFFF sentinel at VS_GL_END;
-;     vs_gptr = the last stored entry, so reading upward from it walks the
-;     digits in descending position order.  At most ceil((SCALAR_BITS + 1)
-;     / w) entries.
+;     : 0)) stored downward below a position-0xFFFF sentinel at `end`
+;     (default VS_GL_END); `ptr` (default vs_gptr) = the last stored entry,
+;     so reading upward from it walks the digits in descending position
+;     order.  At most ceil((SCALAR_BITS + 1) / w) entries, all >= `lo`
+;     (default __pfx_batch_z; checked at assembly time).
 ;   VARIABLE TIME, public data only.  Clobbers AF, BC, DE, HL, IY, vs_t.
 ; ===========================================================================
-.macro ECC_WNAF_REC pfx, name, src, w, list
+.macro ECC_WNAF_REC pfx, name, src, w, list, end=VS_GL_END, ptr=vs_gptr, lo
 \pfx\()_\name:
     ld      iy, \src
     call    \pfx\()_wsy                 ; IY = scalar
 .if \list
-.if (SCALAR_BITS + \w) / \w * 3 > VS_GL_END - __\pfx\()_batch_z
-    .error "u1 NAF list does not fit below VS_GL_END"
+.ifb \lo
+.if (SCALAR_BITS + \w) / \w * 3 > \end - __\pfx\()_batch_z
+    .error "NAF list does not fit below its sentinel"
 .endif
-    ld      hl, VS_GL_END
+.else
+.if (SCALAR_BITS + \w) / \w * 3 > \end - (\lo)
+    .error "NAF list does not fit below its sentinel"
+.endif
+.endif
+    ld      hl, \end
     call    \pfx\()_wsh
-    ld      (vs_gptr), hl
+    ld      (\ptr), hl
     ld      (hl), 0xFF
     inc     hl
     ld      (hl), 0xFF                  ; sentinel position 0xFFFF
@@ -1105,21 +1125,46 @@
     dec     a
     jr      nz, .L\name\()_sh
 .L\name\()_win:
+.if \w > 8
+    ld      a, d
+    and     a, ((1 << \w) - 1) >> 8
+    ld      d, a
+    ld      a, e
+    ld      hl, vs_t
+    add     a, (hl)                     ; v = D:A = window + carry
+    jr      nc, .L\name\()_v
+    inc     d
+.L\name\()_v:
+.else
     ld      a, e
     and     a, (1 << \w) - 1
     ld      hl, vs_t
     add     a, (hl)                     ; v = window + carry
+.endif
     bit     0, a
     jr      nz, .L\name\()_odd
     inc     bc                          ; v even: digit 0
     jr      .L\name\()_next
 .L\name\()_odd:
     ld      (hl), 0
+.if \w > 8
+    ld      e, a
+    ld      a, d
+    cp      a, 1 << (\w - 9)
+    ld      a, e
+    jr      c, .L\name\()_pos         ; v < 2^(w-1)
+    ld      (hl), 1                     ; d = v - 2^w < 0: carry = 1
+    neg
+.if \w > 9
+    .error "ECC_WNAF_REC: w > 9 unsupported"
+.endif
+.else
     cp      a, 1 << (\w - 1)
     jr      c, .L\name\()_pos
     ld      (hl), 1                     ; d = v - 2^w < 0: carry = 1
     neg
     add     a, 1 << \w                  ; A = |d|
+.endif
 .if \list
     srl     a
     or      a, 0x80
@@ -1127,14 +1172,14 @@
 .L\name\()_pos:
     srl     a                           ; (|d| - 1) / 2
 .L\name\()_st:
-    ld      hl, (vs_gptr)
+    ld      hl, (\ptr)
     dec     hl
     ld      (hl), a
     dec     hl
     ld      (hl), b
     dec     hl
     ld      (hl), c
-    ld      (vs_gptr), hl
+    ld      (\ptr), hl
 .else
     or      a, 8
 .L\name\()_pos:
@@ -1438,7 +1483,8 @@
 ; offsets into it, and _tls_ecc_ws holds its base.
 ;   pfx_wsh / wsd / wsb / wsy: HL / DE / BC / IY += base.  Preserve AF and
 ;     every other register (sites that load an address keep their flags).
-;   pfx_ws3: BC, HL and DE += base (a field-op macro's o, a, b).  Preserves AF.
+;   pfx_ws3: BC, HL and DE += base (a field-op macro's o, a, b).  Preserves A,
+;     clobbers F (ECC_WS3 below; P-384 runs it from RAM, ECC_WS3_IN_RAM).
 \pfx\()_wsh:
     push    af
     push    de
@@ -1470,28 +1516,35 @@
     pop     iy
     pop     hl
     ret
-\pfx\()_ws3:
-    push    af
-    push    hl                          ; a
-    ld      hl, (_tls_ecc_ws)
+.ifndef ECC_WS3_IN_RAM
+    ECC_WS3 \pfx\()_ws3
+.endif
+.endm
+
+; ECC_WS3 lbl: emit pfx_ws3 (BC, HL, DE += base) at lbl.  15 bytes, preserves
+; A, clobbers F (every field-op callee sets its flags before reading them).
+; Position-independent apart from the absolute BSS operand _tls_ecc_ws, so it
+; may also be emitted inside a RAM load image (ECC_WS3_IN_RAM: P-384).
+.macro ECC_WS3 lbl
+\lbl:
+    push    de                          ; b
+    ld      de, (_tls_ecc_ws)
+    add     hl, de                      ; HL = base + a
+    ex      (sp), hl                    ; HL = b, (SP) = base + a
     add     hl, de
-    ex      de, hl                      ; DE = base + b
-    ld      hl, (_tls_ecc_ws)
+    ex      de, hl                      ; DE = base + b, HL = base
     add     hl, bc
     push    hl
     pop     bc                          ; BC = base + o
-    pop     hl
-    push    de
-    ld      de, (_tls_ecc_ws)
-    add     hl, de                      ; HL = base + a
-    pop     de
-    pop     af
+    pop     hl                          ; HL = base + a
     ret
 .endm
 
 ; ===========================================================================
 ; ECC_CT_BINGCD pfx -- pfx_ct_bingcd: PF11 = k^-1 R mod n (the Montgomery
-;   form of k^-1), constant time.  Classic binary GCD run for a fixed
+;   form of k^-1), constant time.  pfx_ct_inv_p runs the same kernel mod p
+;   with B = p, U = R^2 mod p: for the Montgomery PF8 = zR (0 < z < p) it
+;   returns z^-1 R, the Montgomery inverse.  Classic binary GCD run for a fixed
 ;   2*SCALAR_BITS - 1 iterations (Pornin, eprint 2020/972, Algorithm 1; the
 ;   scheme of BearSSL's moddiv), each iteration branch-free:
 ;     odd = -(A & 1);  s = odd & -(A < B)
@@ -1514,21 +1567,23 @@
 ;   labels.  inwin = 0: the kernel stays in the current section, no copy.
 ;   k, k^-1 and every mask reach only and/xor/adc/sbc/rr; the only branches
 ;   are the public iteration and byte-group counters.
+;   pfx_ct_inv_p: same, with m = p in place of n.
 ; ===========================================================================
 .macro ECC_CT_BINGCD pfx, reload, inwin
 .equ BG_G, 8                            ; bytes per unrolled group
+\pfx\()_ct_inv_p:
+    call    .Lbg_setup
+    ld      hl, __\pfx\()_P
+    ld      bc, FIELD_BYTES
+    ldir                                ; B = p
+    ld      hl, __\pfx\()_P_R2
+    ld      bc, FIELD_BYTES
+    ldir                                ; U = R^2 mod p
+    ld      hl, __\pfx\()_P
+    jr      .Lbg_v0
 \pfx\()_ct_bingcd:
-    push    ix
-.if \inwin
-    ld      hl, _\pfx\()_bingcd_reloc_load_start
-    ld      de, _\pfx\()_bingcd_reloc_run_start
-    ld      bc, _\pfx\()_bingcd_reloc_len
-    ldir                                ; kernel -> fast-RAM window
-.endif
-    ld      iy, PF8
-    call    \pfx\()_wsy                 ; IY = A
+    call    .Lbg_setup
     ld      hl, __\pfx\()_N
-    lea     de, iy + FIELD_BYTES
     ld      bc, FIELD_BYTES
     ldir                                ; B = n
     ld      hl, __\pfx\()_N
@@ -1541,24 +1596,48 @@
     inc     hl
     inc     de
     djnz    .Lbg_neg                    ; U = 0 - n mod 2^L = R mod n
+    ld      hl, __\pfx\()_N
+.Lbg_v0:                                ; HL = modulus
     ld      b, FIELD_BYTES
     xor     a, a
 .Lbg_zv:
     ld      (de), a
     inc     de
     djnz    .Lbg_zv                     ; V = 0
-    ld      hl, __\pfx\()_N
     ld      bc, FIELD_BYTES
-    ldir                                ; copy of n (reached as U + 2*NB)
+    ldir                                ; copy of m (reached as U + 2*NB)
     ld      bc, 2*SCALAR_BITS - 1
     call    \pfx\()_bingcd_kernel
+    ex      af, af'
+    xor     a, a                        ; scrub AF': the last pass parks a
+    ex      af, af'                     ; secret-derived carry/mask there
     pop     ix
 .if \inwin
     jp      \reload                     ; field-multiply image back
-    .pushsection .\pfx\().bingcd.reloc,"ax",@progbits
-_\pfx\()_bingcd_reloc_run_start:
 .else
     ret
+.endif
+
+; Shared entry: saves IX under the caller's return address (popped by the
+; common tail), copies the kernel in (inwin), IY = A, DE = B.
+.Lbg_setup:
+    pop     hl
+    push    ix
+    push    hl
+.if \inwin
+    ld      hl, _\pfx\()_bingcd_reloc_load_start
+    ld      de, _\pfx\()_bingcd_reloc_run_start
+    ld      bc, _\pfx\()_bingcd_reloc_len
+    ldir                                ; kernel -> fast-RAM window
+.endif
+    ld      iy, PF8
+    call    \pfx\()_wsy                 ; IY = A
+    lea     de, iy + FIELD_BYTES
+    ret
+
+.if \inwin
+    .pushsection .\pfx\().bingcd.reloc,"ax",@progbits
+_\pfx\()_bingcd_reloc_run_start:
 .endif
 
 ; In: IY = A, BC = iteration count.  Clobbers IX.

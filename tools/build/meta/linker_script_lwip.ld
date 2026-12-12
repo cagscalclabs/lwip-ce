@@ -173,6 +173,12 @@ SECTIONS
            "Error: P-384 and P-256 scratch are not overlaid")
     ASSERT(ADDR(.crypto_scratch.p384) == ADDR(.crypto_scratch.x25519),
            "Error: P-384 and X25519 scratch are not overlaid")
+    /* X25519 sizes the overlay; the ECC members (P-384 carries its fe_add /
+     * fe_sub RAM image) must stay within it so ___bss_high does not move. */
+    ASSERT(SIZEOF(.crypto_scratch.p384) <= SIZEOF(.crypto_scratch.x25519),
+           "Error: .crypto_scratch.p384 exceeds the X25519 overlay member")
+    ASSERT(SIZEOF(.crypto_scratch.p256) <= SIZEOF(.crypto_scratch.x25519),
+           "Error: .crypto_scratch.p256 exceeds the X25519 overlay member")
 
     ASSERT(. <= BSSHEAP_HIGH, "Error: BSS exceed BSSHEAP_HIGH limit")
 
@@ -353,8 +359,10 @@ SECTIONS
         .p384.fast.scratch
         {
             /* P-384 owns this overlay member by itself.  Leave room for its
-             * copied code at the window base, then place the secret
-             * Montgomery working set directly in the remaining fast tail. */
+             * copied code at the window base, then place the secret field
+             * multiply/square working set (incl. mm_out) directly in the
+             * remaining fast tail.  The mod-n mont_core state lives in
+             * .crypto_scratch.p384. */
             . = . + SIZEOF(.p384.mul.reloc);
             _p384_fast_scratch_start = .;
             KEEP(*(.p384.fast.scratch))
@@ -392,9 +400,10 @@ SECTIONS
 
     /* P-384 owns the same whole fast-RAM window while active, but its source
      * image has a unique program VMA so cross-section relocations are
-     * unambiguous.  Its secret Montgomery working set occupies the otherwise
-     * unused tail immediately after the copied code. */
+     * unambiguous.  Its secret field multiply/square working set occupies the
+     * otherwise unused tail immediately after the copied code. */
     _p384_mul_reloc_run_start = 0xE30800;
+    ASSERT((_p384_mul_reloc_run_start & 0xFF) == 0, "Error: P-384 mac-slot low-byte patching requires a page-aligned fast window")
     _p384_mul_reloc_len       = SIZEOF(.p384.mul.reloc);
     _p384_fast_scratch_len    = _p384_fast_scratch_end - _p384_fast_scratch_start;
 
