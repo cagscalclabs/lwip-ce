@@ -13,12 +13,12 @@
 ; Representation: radix 2^8, 48 bytes little-endian for internal values.
 ; Inputs/outputs are big-endian SEC1 / raw ECDSA as above.
 ;
-; Order arithmetic and field squaring use product-scanning Montgomery
-; arithmetic with a 24-bit column accumulator.  Field multiplication uses one
-; subtractive Karatsuba split (three 24x24 product scans), then feeds the
-; normalized product into the same sparse-p Montgomery recurrence.  Field
-; squaring first forms the exact 96-byte square (doubled off-diagonal column
-; sums), then reduces it in place with that recurrence.  The MAC
+; Order arithmetic and field multiplication use product-scanning Montgomery
+; arithmetic with a 24-bit column accumulator; field multiplication
+; interleaves its schoolbook product columns with a sparse-p Montgomery
+; recurrence.  Field squaring first forms the exact 96-byte square (doubled
+; off-diagonal column sums), then reduces it in place with that recurrence.
+; The MAC
 ; blocks run from the fast-RAM window (p384_mul_p / p384_sq_p); the order
 ; (mod n) path uses p384_mont_core with the unrolled MAC block dispatched via a
 ; ROM entry table (requires the P-384 relocation image resident).  Field
@@ -75,10 +75,11 @@
 extern _tls_ecc_ws
 
 ; ===========================================================================
-; Scratch.  The Montgomery multiply/square working set occupies the unused
-; tail of P-384's fast-RAM image; the larger point/scalar workspace remains
-; one member of the linker-enforced BSS crypto overlay.  Both regions are
-; wiped on entry and before every return.
+; Scratch.  The field multiply/square working set occupies the unused
+; tail of P-384's fast-RAM image; the order-arithmetic (p384_mont_core) state
+; and the remaining routine state are one member of the linker-enforced BSS
+; crypto overlay (the large point/scalar arrays are in the heap workspace).
+; Both regions are wiped on entry and before every return.
 ; ===========================================================================
 ; mm_acopy | zpad16 | mm_u | zpad12 | mm_bcopy | mm_acc2 must stay contiguous
 ; and in this order: p384_mul_p / p384_sq_p reach all of them through IX/IY
@@ -97,17 +98,7 @@ mm_zpad12:              .space 12       ; q[48..59] = 0 (never written)
 __p384_red:                             ; reduce_top temp (ord path), aliases
 mm_bcopy:               .space 48       ; mul_p: copy of b; sq_p: T[48..95]
 mm_acc2:                .space 4        ; shift cell (byte 3 always 0)
-; Montgomery routine state follows the 176-byte arithmetic workspace.
-mm_out:                 .space 3
-mm_a0:                  .space 3
-mm_b0:                  .space 3
-mm_mod:                 .space 3
-mm_n0:                  .space 1
-mm_k:                   .space 1
-mm_qk:                  .space 1
-mm_cnt:                 .space 1
-mm_acc:                 .space 4        ; [acc_lo, acc_mid, acc_hi, 0]
-mm_tgt:                 .space 3        ; mont_core: MAC entry for this column
+mm_out:                 .space 3        ; mul_p / sq_p / mont_core: out pointer
 __p384_fast_scratch_end:
 .equ P384_FAST_SCRATCH_LEN, __p384_fast_scratch_end - __p384_fast_scratch_start
 
@@ -183,10 +174,16 @@ vs_inf:                 .space 1
 vs_t:                   .space 1
 vs_i:                   .space 3        ; verify: position 384..0 / wNAF index
 vs_gptr:                .space 3        ; verify: next u1 NAF list entry
-km_z:                   .space 48
-km_product:             .space 96
-km_asign:               .space 1        ; 0xFF iff a0 < a1
-km_bsign:               .space 1        ; 0xFF iff b0 < b1
+; Order-arithmetic state: p384_ctx_n sets mm_mod/mm_n0 (read by
+; p384_mont_core and p384_modadd_core); the rest is p384_mont_core's own.
+mm_a0:                  .space 3
+mm_b0:                  .space 3
+mm_mod:                 .space 3
+mm_n0:                  .space 1
+mm_k:                   .space 1
+mm_acc:                 .space 4        ; [acc_lo, acc_mid, acc_hi, 0]: byte 3
+                                        ; is never written (zeroed by p384_wipe)
+mm_tgt:                 .space 3        ; mont_core: MAC entry for this column
 p384_scan_k:            .space P384_SCAN_K_LEN  ; table-scan kernel (code, see
                                         ; p384_reloc_load_all)
 __p384_scratch_end:
@@ -2148,9 +2145,7 @@ p384_mont_core:
 ; accumulator is only ever added to and never goes negative.  The q[c-48]
 ; slot is read for the last time in column c, so t[c-48] overwrites it.
 ; p384_mul_p (schoolbook) adds up to 48 products per column, X < 2.4e6 <
-; 2^24.  The retained (unused) p384_mul_p_karatsuba first forms the
-; normalized 96-byte product, so its column contribution is one byte.  The
-; recurrence is valid for either representation of the same integer product.
+; 2^24.
 ;
 ; Squaring, stage 1: the exact square T (96 bytes: T[0..47] in mm_u,
 ; T[48..95] in mm_bcopy).  Column k sums its off-diagonal products once
@@ -2164,106 +2159,11 @@ p384_mont_core:
 ; Every branch, entry offset, patched tail address and memory address
 ; depends only on the (public) column index; data reach only mlt/add/cpl.
 ; ===========================================================================
-; P384_RED r, d, k: add column k's reduction terms; q[x] is at (r + d + x).
-;   B_k is split as 255 per negative term (folded into cpl) + remainder:
-;   k=12: 257, 13..15: 255, 16..59: 0, 60..63: 255, 64..95: 510.
-.macro P384_RED r, d, k
-  .if \k < 12
-    .if \k >= 4
-    ld      de, 0
-    ld      e, (\r + (\d) + \k - 4)
-    add     hl, de
-    .endif
-  .else
-    .if (\k >= 16) && (\k <= 59)
-    ld      de, 0
-    .else
-    ld      de, 255
-    add     hl, de
-      .if \k == 12
-    inc     hl
-    inc     hl
-      .endif
-      .if \k >= 64
-    add     hl, de
-      .endif
-    .endif
-    .if \k <= 51
-    ld      e, (\r + (\d) + \k - 4)
-    add     hl, de
-    .endif
-    .if \k >= 48
-    ld      e, (\r + (\d) + \k - 48)
-    add     hl, de
-    .endif
-    .if \k <= 59
-    ld      a, (\r + (\d) + \k - 12)
-    cpl
-    ld      e, a
-    add     hl, de
-    .endif
-    .if (\k >= 16) && (\k <= 63)
-    ld      a, (\r + (\d) + \k - 16)
-    cpl
-    ld      e, a
-    add     hl, de
-    .endif
-  .endif
-.endm
-; P384_STORE r, d, k: q[k] (k < 48) or t[k-48] (k >= 48) = L.
-.macro P384_STORE r, d, k
-  .if \k < 48
-    ld      (\r + (\d) + \k), l
-  .else
-    ld      (\r + (\d) + \k - 48), l
-  .endif
-.endm
 ; p384_mul_p columns: each column is one call into the MAC block, whose final
 ; `jp` (operand p384_mac_slot, patched per phase) runs the column's reduction /
 ; store / shift tail in the window (p384_mt_m1 / _m2a / _m2b, see there).
 ; Phase 1 (k = 0..47): IX = acopy + k - 47, IY = bcopy + 47.
 ; Phase 2 (k = 48..95): IX = acopy, IY = bcopy + k.
-; P384_MUL24 a, b, out: normalized 48-byte product of two 24-byte integers.
-; The 48-term fast-RAM MAC block is reused at its last 24 entry points.  Each
-; column writes its low byte and retains the carry in HL for the next column.
-.macro P384_MUL24 aa, bb, oo
-    ld      ix, \aa - 47
-    ld      iy, \bb + 47
-    or      a, a
-    sbc     hl, hl
-  .irp k, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23
-    call    p384_mac_mul_end - 9*(\k + 1)
-    ld      (mm_acc2), hl
-    ld      a, l
-    ld      (\oo + \k), a
-    ld      hl, (mm_acc2 + 1)
-    inc     ix
-  .endr
-    ld      ix, \aa - 24
-    ld      iy, \bb + 48
-  .irp k, 24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46
-    call    p384_mac_mul_end - 9*(47 - \k)
-    ld      (mm_acc2), hl
-    ld      a, l
-    ld      (\oo + \k), a
-    ld      hl, (mm_acc2 + 1)
-    inc     iy
-  .endr
-    ld      a, l
-    ld      (\oo + 47), a
-.endm
-; Karatsuba Montgomery-reduction column: add one normalized product byte,
-; then use the same sparse-p recurrence and q/t storage as the schoolbook path.
-.macro P384_KCOL r, d, k
-    ld      de, 0
-    ld      a, (km_product + \k)
-    ld      e, a
-    add     hl, de
-    P384_RED \r, \d, \k
-    P384_STORE \r, \d, \k
-    ld      (mm_acc2), hl
-    ld      hl, (mm_acc2 + 1)
-.endm
 ; p384_sq_p stage 1, column k (j = k >> 1, m off-diagonal products):
 ; IX = acopy + j - 48 (+1 for odd k), IY = acopy + 48 + j.  m > 0 columns run
 ; the MAC block, whose exit jp (low slot byte toggled by the tails) reaches
@@ -2294,173 +2194,8 @@ p384_mont_core:
   .endif
 .endm
 
-; out(IY) = |lo(HL) - hi(DE)|, 24 bytes; A = 0xFF iff lo < hi.
-; The conditional two's-complement is expressed without data-dependent flow.
-p384_absdiff24:
-    ld      b, 24
-    or      a, a
-.Lkad_sub:
-    ld      a, (hl)
-    ex      de, hl
-    sbc     a, (hl)
-    ex      de, hl
-    ld      (iy + 0), a
-    inc     hl
-    inc     de
-    inc     iy
-    djnz    .Lkad_sub
-    sbc     a, a
-    ld      c, a
-    and     a, 1
-    ld      e, a
-    lea     iy, iy - 24
-    ld      b, 24
-.Lkad_neg:
-    ld      a, (iy + 0)
-    xor     a, c
-    add     a, e
-    ld      (iy + 0), a
-    ld      a, 0
-    adc     a, 0
-    ld      e, a
-    inc     iy
-    djnz    .Lkad_neg
-    ld      a, c
-    ret
-
-; Conditionally negate the 48-byte value at HL.  C = 0xFF negates, C = 0
-; leaves it unchanged.  A returns its correct sign-extension byte (notably,
-; negating zero returns 0 rather than 0xFF).  Used to form the signed term.
-p384_condneg48:
-    ld      a, c
-    and     a, 1
-    ld      e, a
-    ld      b, 48
-.Lkcn_loop:
-    ld      a, (hl)
-    xor     a, c
-    add     a, e
-    ld      (hl), a
-    ld      a, 0
-    adc     a, 0
-    ld      e, a
-    inc     hl
-    djnz    .Lkcn_loop
-    ld      a, e                      ; final carry is one only for -0
-    dec     a
-    and     a, c
-    ret
-
-; Add a signed 48-byte value at HL into the 96-byte product at DE.  C is its
-; sign-extension byte and IYL is the number of higher product bytes (24/48).
-p384_kadd48:
-    ld      b, 48
-    or      a, a
-.Lka_low:
-    ld      a, (de)
-    adc     a, (hl)
-    ld      (de), a
-    inc     hl
-    inc     de
-    djnz    .Lka_low
-    ld      a, iyl                    ; LD preserves the carry from byte 47
-    ld      b, a
-.Lka_high:
-    ld      a, (de)
-    adc     a, c
-    ld      (de), a
-    inc     de
-    djnz    .Lka_high
-    ret
-
-; One-level subtractive Karatsuba:
-;   a*b = z0 + (z0 + z2 - (a0-a1)(b0-b1))*2^192 + z2*2^384.
-; Absolute half-differences keep the third multiply at 24x24; their comparison
-; masks select its sign without branching.  The normalized product then enters the
-; same sparse-prime Montgomery recurrence used by the schoolbook multiplier.
-p384_mul_p_karatsuba:
-    push    ix
-    ld      (mm_out), bc
-    push    de                      ; b
-    ld      de, mm_acopy
-    ld      bc, 48
-    ldir                            ; acopy = a
-    pop     hl
-    ld      de, mm_bcopy
-    ld      c, 48                   ; BC = 0 after ldir
-    ldir                            ; bcopy = b
-    ld      hl, p384_mac_ret
-    ld      (p384_mac_slot), hl     ; MAC block returns directly
-
-    ld      hl, mm_acopy
-    ld      de, mm_acopy + 24
-    ld      iy, mm_u
-    call    p384_absdiff24
-    ld      (km_asign), a
-    ld      hl, mm_bcopy
-    ld      de, mm_bcopy + 24
-    ld      iy, mm_u + 24
-    call    p384_absdiff24
-    ld      (km_bsign), a
-
-    ld      hl, km_product
-    ld      (hl), 0
-    ld      de, km_product + 1
-    ld      bc, 95
-    ldir
-
-    P384_MUL24 mm_acopy + 24, mm_bcopy + 24, km_product + 48
-    ld      hl, km_product + 48
-    ld      de, km_product + 24
-    ld      c, 0
-    ld      iyl, 24
-    call    p384_kadd48             ; + z2 * 2^192
-
-    P384_MUL24 mm_acopy, mm_bcopy, km_z
-    ld      hl, km_z
-    ld      de, km_product
-    ld      c, 0
-    ld      iyl, 48
-    call    p384_kadd48             ; + z0
-    ld      hl, km_z
-    ld      de, km_product + 24
-    ld      c, 0
-    ld      iyl, 24
-    call    p384_kadd48             ; + z0 * 2^192
-
-    P384_MUL24 mm_u, mm_u + 24, km_z
-    ld      a, (km_asign)
-    ld      hl, km_bsign
-    xor     a, (hl)
-    cpl                             ; 0xFF iff the half-differences agree
-    ld      c, a
-    ld      hl, km_z
-    call    p384_condneg48
-    ld      c, a                      ; signed term's extension byte
-    ld      hl, km_z
-    ld      de, km_product + 24
-    ld      iyl, 24
-    call    p384_kadd48             ; signed cross term * 2^192
-
-    ld      ix, mm_acopy - 47
-    ld      iy, mm_bcopy + 47
-    or      a, a
-    sbc     hl, hl                  ; sparse Montgomery carry H = 0
-.irp k, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47
-    P384_KCOL ix, (mm_u - (mm_acopy + \k - 47)), \k
-    inc     ix
-.endr
-    ld      ix, mm_acopy
-    ld      iy, mm_bcopy + 48
-.irp k, 48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95
-    P384_KCOL iy, (mm_u - (mm_bcopy + \k)), \k
-    inc     iy
-.endr
-    jp      .Lpm384_final
-
-; Schoolbook product-scanning multiply — faster on eZ80 than Karatsuba.
+; Schoolbook product-scanning multiply (columns interleaved with reduction).
 p384_mul_p:
-p384_mul_p_schoolbook:
     push    ix
     ld      (mm_out), bc
     push    de                      ; b
@@ -3565,7 +3300,9 @@ p384_reloc_load_all:
     ldir
     ; SHA-384 and the other overlay users may have overwritten the tail too.
     ; Clear it on every reload, both for secret hygiene and to reestablish the
-    ; permanent zero high byte of mm_acc/mm_acc2 before Montgomery arithmetic.
+    ; permanent zero high byte of mm_acc2 (and the zero pads) before field
+    ; arithmetic.  mm_acc is in BSS, zeroed by p384_wipe and not touched by
+    ; the overlay users.
     ld      hl, __p384_fast_scratch_start
     ld      (hl), 0
     ld      de, __p384_fast_scratch_start + 1
@@ -3793,7 +3530,7 @@ p384_mac_mul_load:
 p384_mac_mul_load_end:
 ; The block exits through this jp.  Its operand (p384_mac_slot) is a public
 ; run-VMA constant chosen by the caller's public column range: p384_mac_ret
-; (mont_core, Karatsuba set it at entry), one of the p384_mul_p column tails
+; (mont_core sets it at entry), one of the p384_mul_p column tails
 ; below (patched per phase by p384_mul_p) or the p384_sq_p even/odd tails
 ; (set at entry, then toggled by the tails).  p384_reloc_load_all
 ; restores the assembled default p384_mac_ret.

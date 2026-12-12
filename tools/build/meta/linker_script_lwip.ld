@@ -440,7 +440,7 @@ SECTIONS
            "Error: P-384 fast scratch does not follow its relocated code")
     ASSERT(__p384_fast_scratch_end == _p384_fast_scratch_end,
            "Error: P-384 fast scratch linker bounds disagree")
-    ASSERT(_p384_fast_scratch_len == 199,
+    ASSERT(_p384_fast_scratch_len == 179,
            "Error: unexpected P-384 fast scratch size")
     ASSERT(SIZEOF(.p384.fast.scratch) <= 1020,
            "Error: P-384 code plus fast scratch exceeds safe-RAM overlay window")
