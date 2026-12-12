@@ -11,9 +11,9 @@
 ; Numeric (.equ, defined before any macro below is expanded):
 ;   FIELD_BYTES   field / scalar width in bytes            (32 | 48)
 ;   SCALAR_BITS   scalar width in bits                     (256 | 384)
-;   COMB_T        fixed-base comb table count              (2 | 4)
+;   COMB_T        fixed-base comb table count              (8 | 8)
 ;   COMB_W        fixed-base comb teeth per table          (4 | 6)
-;   COMB_D        fixed-base comb column count             (32 | 16)
+;   COMB_D        fixed-base comb column count             (8 | 8)
 ;   WS_DIGITS     signed fixed-window ECDH digit count     (64 | 96)
 ; Symbol prefix: the first argument `pfx` of every macro is CURVE_PFX, the
 ; curve's symbol prefix (p256 | p384).  GNU as cannot paste symbol names from
@@ -724,7 +724,7 @@
 ;   disjoint exponent sets.  So a, c, a +- c != 0 (the top term dominates)
 ;   and |a|, |c|, |a +- c| < 2^(L-i).  For i >= 1, 2^(L-1) < n, so acc != O
 ;   and acc != +-cG: the plain mixed addition is exact.  For i = 0 and
-;   t < T-1, the missing top position (wT-1)d (224 for P-256, 368 for P-384)
+;   t < T-1, the missing top position (wT-1)d (248 for P-256, 376 for P-384)
 ;   satisfies 2^pos > 2^L - n (P-256: 2^256 - n < 2^224; P-384:
 ;   2^384 - n < 2^190), so again |a|, |a +- c| < n.  Only the final add
 ;   (i = 0, t = T-1) can hit acc = cG (the doubling case; acc = -cG would
@@ -1139,8 +1139,8 @@
     ld      a, e
     and     a, (1 << \w) - 1
     ld      hl, vs_t
-    add     a, (hl)                     ; v = window + carry
-.endif
+    add     a, (hl)                     ; v = window + carry (w = 8: 256 wraps
+.endif                                  ; to 0, even, carry kept: still exact)
     bit     0, a
     jr      nz, .L\name\()_odd
     inc     bc                          ; v even: digit 0
@@ -1163,7 +1163,9 @@
     jr      c, .L\name\()_pos
     ld      (hl), 1                     ; d = v - 2^w < 0: carry = 1
     neg
+.if \w < 8
     add     a, 1 << \w                  ; A = |d|
+.endif                                  ; (w = 8: 256 - v = |d| already)
 .endif
 .if \list
     srl     a
