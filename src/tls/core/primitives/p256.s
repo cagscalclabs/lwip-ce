@@ -1464,9 +1464,9 @@ p256_mont_core:
 ; t[c-32] (c = 32..63), and H_63 - 1 is the top bit.  The constant bias
 ; (1 + 255 * sum 256^c = 256^64) only moves a carry of +1 along the
 ; columns: H is the true carry minus W_c, plus 1, and true-carry - W_c >=
-; -1 by induction, so the bracket is never negative.  Each column adds the
-; four q terms uniformly; q_j outside 0..31 reads the zero pads mm_zlo /
-; mm_zhi, and 255 - q_{c-28} is one cpl.  Column 63 has no a*b terms (its
+; -1 by induction, so the bracket is never negative.  The multiply skips
+; q_{c-24} and q_{c-28} for c < 24, keeping the 255 bias. Other out-of-range
+; q reads use the zero pads. Column 63 has no a*b terms (its
 ; MAC entry is the block's ret).
 ; Bounds: bracket <= 8.6e3 + 32*0xFE01 + 4*255 < 2.2e6 < 2^24.
 ; Validated against the integer definition by a Python model of this
@@ -1927,7 +1927,7 @@ p256_fe_sub:
 ; (the variable-time p256_inv_vt: it is a function of the public Q alone,
 ; never of k); steady-state additions are mixed 7M+4S operations.
 ; ===========================================================================
-    ECC_WS_MUL p256, 32, __p256_pa, p256_scan_k
+    ECC_WS_MUL p256, 32, __p256_pa, p256_scan_k, 2
 
 ; Normalize T[1..7] (3Q..15Q; T[0] = Q is affine already).  Each entry holds
 ; X, Y at Z_j and lambda_j in its Z slot (Z_j = Z_(j-1) lambda_j); saved0.Z
@@ -2916,28 +2916,37 @@ p256_mac_mul_end:
     ret
 
 ; Column tails (see p256_mul_p): HL += 255 - q[k-28] + q[k-12] + q[k-24]
-; (+ q[k-32] in phase 2), store the low byte, HL >>= 8 through mm_acc2
+; (+ q[k-32] in phase 2), store the low byte, load the carry via mm_acc2
 ; (byte 3 always 0; interrupt-safe, nothing below SP), step the pointer.
 ; Phase 1 (k < 32): IX = mm_acopy + k - 31, q[k] = low byte; the cell is
 ; (\r + \dc).  The last add never carries (CF = 0 on exit).
-.macro P256_TAIL1 r, dc
+.macro P256_TAIL1 r, dc, carry=hl
     ld      d, 0
+    ld      e, (ix + MW_Q + 31 - 12)
+    add     hl, de
+.ifc \carry,hl
+    ; Multiply only: B = 32-k. For k < 24 both q terms are zero,
+    ; so add just the 255 bias. Square uses B for secret carry data.
+    ld      e, 255
+    ld      a, b
+    cp      a, 9
+    jr      nc, .Lbias\@
+.endif
+    ld      e, (ix + MW_Q + 31 - 24)
+    add     hl, de
     ld      a, (ix + MW_Q + 31 - 28)
     cpl
     ld      e, a
-    add     hl, de
-    ld      e, (ix + MW_Q + 31 - 12)
-    add     hl, de
-    ld      e, (ix + MW_Q + 31 - 24)
+.Lbias\@:
     add     hl, de
     ld      (ix + MW_Q + 31), l
     ld      (\r + \dc), hl
-    ld      hl, (\r + \dc + 1)
+    ld      \carry, (\r + \dc + 1)
     inc     ix
 .endm
 ; Phase 2 (k >= 32): IY = mm_acopy + \base + k, t[k-32] = low byte; the
 ; cell is (IX + MW_C), IX = mm_acopy.
-.macro P256_TAIL2 base
+.macro P256_TAIL2 base, carry=hl
     ld      d, 0
     ld      a, (iy + MW_Q - \base - 28)
     cpl
@@ -2951,7 +2960,7 @@ p256_mac_mul_end:
     add     hl, de
     ld      (iy + MW_T - \base - 32), l
     ld      (ix + MW_C), hl
-    ld      hl, (ix + MW_C + 1)
+    ld      \carry, (ix + MW_C + 1)
     inc     iy
 .endm
 
@@ -3070,8 +3079,7 @@ p256_addcw:
 p256_sqw:
     ld      ix, mm_acopy - 31
     ld      iy, mm_acopy + 31
-    ld      hl, 1               ; H_-1 = 1 (bias)
-    ld      bc, 0               ; BCU = 0 for the carry save
+    ld      bc, 1               ; H_-1 = 1, tails load carry directly into BC
     exx
     ld      hl, p256_mac_mul_end
     ld      de, -9
@@ -3085,8 +3093,6 @@ p256_sqw:
     ld      a, (bc)             ; a[j]
     inc     bc
     exx
-    ld      b, h
-    ld      c, l                ; carry (< 2^14)
     or      a, a
     sbc     hl, hl
 .Lsw1e:
@@ -3097,15 +3103,13 @@ p256_sqw:
     ld      e, a
     mlt     de
     add     hl, de              ; + a[j]^2
-    P256_TAIL1 iy, MW_C - 31
-    ld      b, h
-    ld      c, l
+    P256_TAIL1 iy, MW_C - 31, bc
     sbc     hl, hl              ; CF = 0 after the tail
 .Lsw1o:
     call    p256_mac_mul_end    ; operand patched above
     add     hl, hl
     add     hl, bc
-    P256_TAIL1 iy, MW_C - 31
+    P256_TAIL1 iy, MW_C - 31, bc
     exx
     ex      af, af'
     dec     a
@@ -3123,8 +3127,6 @@ p256_sqw:
     ld      a, (bc)             ; a[j]
     inc     bc
     exx
-    ld      b, h
-    ld      c, l
     or      a, a
     sbc     hl, hl
 .Lsw2e:
@@ -3135,20 +3137,19 @@ p256_sqw:
     ld      e, a
     mlt     de
     add     hl, de              ; + a[j]^2
-    P256_TAIL2 0
-    ld      b, h
-    ld      c, l
+    P256_TAIL2 0, bc
     sbc     hl, hl              ; CF = 0 after the tail
 .Lsw2o:
     call    p256_mac_mul_end    ; operand patched above
     add     hl, hl
     add     hl, bc
-    P256_TAIL2 0
+    P256_TAIL2 0, bc
     exx
     ex      af, af'
     dec     a
     jr      nz, .Lsw2
     exx
+    ld      l, c                ; final reduction consumes only L
     jp      .Lw_final
 
 ; p256_point_select: out = mask ? b : a  (96 bytes).
@@ -3159,9 +3160,9 @@ p256_point_select:
     ld      b, 96
     ECC_SELECT_B p256
 
-; p256_scan_k: (HL) |= (DE) & C over B bytes, the comb / ECDH table-scan byte
+; p256_scan_k: (HL) |= (DE) & C over 2*B bytes, the comb / ECDH table-scan byte
 ; loop (ecc_curve.inc, ECC_SCAN_K; reached through .Lwl_or).
-    ECC_SCAN_K p256_scan_k
+    ECC_SCAN_K p256_scan_k, 2
 _p256_reloc_run_end:
 _p256_mul_reloc_run_start = _p256_reloc_run_start
 _p256_mul_reloc_run_end = _p256_reloc_run_end

@@ -92,12 +92,12 @@ globl __p384_fast_scratch_start
 globl __p384_fast_scratch_end
     .section .p384.fast.scratch,"aw",@nobits
 __p384_fast_scratch_start:
-mm_acopy:               .space 48       ; mul_p/sq_p: copy of a
+mm_acopy:               .space 48       ; mul_p: copy of a
 mm_zpad16:              .space 16       ; q[-16..-1] = 0 (never written)
 mm_u:                   .space 48       ; q[0..47], then t[0..47] in place
 mm_zpad12:              .space 12       ; q[48..59] = 0 (never written)
 __p384_red:                             ; reduce_top temp (ord path), aliases
-mm_bcopy:               .space 48       ; mul_p: copy of b; sq_p: copy of a
+mm_bcopy:               .space 48       ; mul_p: copy of b, sq_p: copy of a
 mm_acc2:                .space 4        ; shift cell (byte 3 always 0)
 mm_out:                 .space 3        ; mul_p / sq_p / mont_core: out pointer
 __p384_fast_scratch_end:
@@ -5929,14 +5929,10 @@ p384_mont_core:
 ; p384_mul_p (schoolbook) adds up to 48 products per column, X < 2.4e6 <
 ; 2^24.
 ;
-; Squaring runs the same columns, pointers and tails as p384_mul_p with
-; b = a, but each column sums only its off-diagonal products a[i]*a[k-i],
-; i < k-i (at most 24 terms).  The MAC exit then reaches a window prefix
-; (p384_sq_even / p384_sq_odd) that turns HL = C + S (C = H_{k-1}, still
-; readable as mm_acc2 >> 8) into C + 2S [+ a[k/2]^2 for even k] and jumps
-; to the column range's mul_p tail, so X_k, q, t and top are bit-identical
-; to p384_mul_p(a, a).  HL < 24*0xFE01 + 2^16 < 2^22 before doubling.
-;
+; Squaring sums off-diagonal products in a zeroed HL. The prefix doubles
+; this sum and adds the previous carry from mm_acc2 exactly once, then
+; adds the even diagonal. Column 95 has no products and uses the carry
+; directly. The result is bit-identical to multiplication with b = a.
 ; Every branch, entry offset, patched tail address and memory address
 ; depends only on the (public) column index; data reach only mlt/add/cpl.
 ; ===========================================================================
@@ -5949,18 +5945,18 @@ p384_mont_core:
 ; returns.  One call per phase.  p384_sq_p calls each column (p384_mt_* tails).
 ; Phase 1 (k = 0..47): IX = acopy + k - 47, IY = bcopy + 47.
 ; Phase 2 (k = 48..95): IX = acopy, IY = bcopy + k.
-; p384_sq_p column k: the mul_p pointers; m = ceil(k/2) (k < 48) or
+; p384_sq_p column k: both pointers use bcopy; m = ceil(k/2) (k < 48) or
 ; 47 - floor(k/2) (k >= 48) off-diagonal terms.  The MAC exit jp (low slot
 ; byte toggled by the prefixes) reaches the column's prefix, whose own jp
 ; (p384_sq_eslot / _oslot, patched per phase) reaches the M1/M2a/M2b tail.
 ; m = 0 columns call the prefix directly (0, 94) or the tail (95: S = 0, so
-; the odd prefix is the identity).
+; the carry is loaded directly).
 .macro P384_SQCOL k
   .if \k == 48
     ld      de, p384_mt_m2a
     ld      (p384_sq_eslot), de
     ld      (p384_sq_oslot), de     ; columns 48..63: tail M2'
-    ld      ix, mm_acopy
+    ld      ix, mm_bcopy
     ld      iy, mm_bcopy + 48
   .endif
   .if \k == 64
@@ -5969,7 +5965,9 @@ p384_mont_core:
     ld      (p384_sq_oslot), de     ; columns 64..95: tail M2
   .endif
   .if \k == 95
+    ld      hl, (mm_acc2 + 1)
     call    p384_mt_m2b
+    ld      hl, (mm_acc2 + 1)
   .elseif (\k == 0) || (\k == 94)
     call    p384_sq_even
   .elseif \k < 48
@@ -6034,25 +6032,20 @@ p384_mul_p:
 p384_sq_p:
     push    ix
     ld      (mm_out), bc
-    push    hl
-    ld      de, mm_acopy
-    ld      bc, 48
-    ldir                            ; acopy = a
-    pop     hl
     ld      de, mm_bcopy
-    ld      c, 48                   ; BC = 0 after ldir
-    ldir                            ; bcopy = a
+    ld      bc, 48
+    ldir                            ; both MAC inputs and diagonal use bcopy
     ld      de, p384_sq_odd
     ld      (p384_mac_slot), de     ; prefixes toggle only the low byte
     ld      de, p384_mt_m1
     ld      (p384_sq_eslot), de
     ld      (p384_sq_oslot), de     ; columns 0..47: tail M1
-    ld      ix, mm_acopy - 47
+    ld      ix, mm_bcopy - 47
     ld      iy, mm_bcopy + 47
-    ld      bc, mm_acopy            ; diagonal pointer a[k/2]
+    ld      bc, mm_bcopy            ; diagonal pointer a[k/2]
     ld      hl, 0x000200
     ld      (mm_acc2), hl           ; mm_acc2 >> 8 = H_{-1} = 2
-    ld      hl, 2                   ; H = +2 bias
+    ld      hl, 0                   ; first cross sum
 .irp k, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95
     P384_SQCOL \k
 .endr
@@ -6116,7 +6109,7 @@ p384_point_select:
 ; Validated by a Python model of this exact sequence (ws_model.py, agent
 ; scratchpad, not committed).
 ; ===========================================================================
-    ECC_WS_MUL p384, 48, __p384_acc, p384_scan_k, 2
+    ECC_WS_MUL p384, 48, __p384_acc, p384_scan_k, 4
 
 ; Normalize T[1..7] (3Q..15Q; T[0] = Q is affine already).  Each entry holds
 ; X, Y at Z_j and lambda_j in its Z slot (Z_j = Z_(j-1) lambda_j); saved0.Z
@@ -7036,7 +7029,7 @@ _tls_p384_sign_core:
 
 ; p384_reloc_load_all: copy the whole contiguous P-384 image (the final
 ; p-specific reduction plus the 48-term MAC block, the MAC exit jp, the
-; p384_mul_p column tails and the p384_sq_p prefixes) into the
+; mul/square tails and the square prefixes) into the
 ; fast-RAM window.  The 179-byte field multiply/square scratch immediately
 ; follows the copied image.  The source image is linked at its real program VMA, so its
 ; calls into ordinary dylib text are relocated before this copy.  The image
@@ -7283,32 +7276,32 @@ p384_mac_mul_load_end:
     jp      p384_mac_ret
 p384_mac_ret_load:
     ret
-; p384_mul_p column tails (see the sparse-p recurrence above p384_mul_p).
+; p384_sq_p column tails (see the sparse-p recurrence above p384_mul_p).
 ; In: HL = X_k without its reduction terms (H_{k-1} + AB_k, +2 bias carried
 ; from column 0), DEU = 0 (the MAC block ends in mlt de; column 95 has no
 ; terms and follows column 94's tail).  Every column adds
 ; q[k-4] + q[k-48] + cpl(q[k-12]) + cpl(q[k-16]) with q[j] = 0 for j outside
 ; 0..47 (the zero pads make cpl(0) = 255 out of range), so B_k = 510 in every
 ; column and H stays biased by exactly +2.  Stores the low byte as q[k] /
-; t[k-48], HL = X_k >> 8 via mm_acc2 (byte 3 is 0), advances the column
+; t[k-48], saves X_k in mm_acc2, clears HL and advances the column
 ; pointer.  No branches; data reach only add/cpl/ld.
 ;
-; M1, k = 0..47: IX = acopy + k - 47 (q[k] = IX + 111), IY = bcopy + 47.
+; M1, k = 0..47: IX = bcopy + k - 47 (q[k] = IX - 13), IY = bcopy + 47.
 p384_mt_m1_load:
     ld      d, 0
-    ld      e, (ix + (mm_u - mm_acopy + 47 - 4))  ; q[k-4]
+    ld      e, (ix + (mm_u - mm_bcopy + 47 - 4))  ; q[k-4]
     add     hl, de
-    ld      a, (ix + (mm_u - mm_acopy + 47 - 12))  ; q[k-12]
+    ld      a, (ix + (mm_u - mm_bcopy + 47 - 12))  ; q[k-12]
     cpl
     ld      e, a
     add     hl, de
-    ld      a, (ix + (mm_u - mm_acopy + 47 - 16))  ; q[k-16]
+    ld      a, (ix + (mm_u - mm_bcopy + 47 - 16))  ; q[k-16]
     cpl
     ld      e, a
     add     hl, de
-    ld      (ix + (mm_u - mm_acopy + 47)), l         ; q[k]
+    ld      (ix + (mm_u - mm_bcopy + 47)), l         ; q[k]
     ld      (iy + (mm_acc2 - mm_bcopy - 47)), hl
-    ld      hl, (iy + (mm_acc2 - mm_bcopy - 47 + 1))
+    sbc     hl, hl                  ; bounded addition cleared CF
     inc     ix
     ret
 ; M2', k = 48..63: IY = bcopy + k; q[x] = IY + x - k - (bcopy - mm_u).
@@ -7329,7 +7322,7 @@ p384_mt_m2a_load:
     add     hl, de
     ld      (iy + (mm_u - mm_bcopy - 48)), l           ; t[k-48]
     ld      (mm_acc2), hl
-    ld      hl, (mm_acc2 + 1)
+    sbc     hl, hl                  ; bounded addition cleared CF
     inc     iy
     ret
 ; M2, k = 64..95: only q[k-48] is in range; 2*255 for the two complements.
@@ -7341,18 +7334,18 @@ p384_mt_m2b_load:
     dec     hl                                       ; + q + 510
     ld      (iy + (mm_u - mm_bcopy - 48)), l           ; t[k-48]
     ld      (mm_acc2), hl
-    ld      hl, (mm_acc2 + 1)
+    sbc     hl, hl                  ; dec hl preserves CF
     inc     iy
     ret
-; p384_sq_p column prefixes.  In: HL = C + S (C = H_{k-1} = mm_acc2 >> 8,
+; p384_sq_p column prefixes.  In: HL = S (C = H_{k-1} = mm_acc2 >> 8,
 ; S = off-diagonal sum, 0 for m = 0), BC = &a[k/2] (even k).  HL = C + 2S
 ; [+ a[k/2]^2], DEU = 0; point the MAC exit at the other prefix (one 256-byte
 ; page, so only the slot's low byte changes) and jump to the phase's tail.
 ; add hl,hl leaves CF = 0 (HL < 2^22).
 p384_sq_even_load:
-    add     hl, hl                  ; 2C + 2S
+    add     hl, hl                  ; 2S
     ld      de, (mm_acc2 + 1)
-    sbc     hl, de                  ; C + 2S
+    add     hl, de                  ; C + 2S
     ld      a, (bc)                 ; a[k/2]
     inc     bc
     ld      d, a
@@ -7366,7 +7359,7 @@ p384_sq_ejp_load:
 p384_sq_odd_load:
     add     hl, hl
     ld      de, (mm_acc2 + 1)
-    sbc     hl, de                  ; C + 2S
+    add     hl, de                  ; C + 2S
     ld      a, 0xFF & (p384_sq_even_load - relocation_p384_start)
     ld      (p384_mac_slot), a      ; next column is even
 p384_sq_ojp_load:
@@ -7375,7 +7368,7 @@ p384_sq_tails_end:
 .if ((p384_sq_even_load - relocation_p384_start) >> 8) != ((p384_sq_tails_end - 1 - relocation_p384_start) >> 8)
     .error "p384_sq_even/odd must share one 256-byte page"
 .endif
-; p384_mul_p threaded tails: p384_mt_m1 / _m2a / _m2b (same In / Out), then
+; p384_mul_p threaded tails use acopy and bcopy, reload HL with the carry, then
 ; HL' += DE' and jump to HL' while --B' != 0, else return (exx restores HL, DE).
 p384_mtt_m1_load:
     ld      d, 0
@@ -7437,10 +7430,10 @@ p384_mtt_m2b_load:
     push    hl
     exx
     ret
-; Comb / ECDH table-scan kernel (ecc_curve.inc, ECC_SCAN_K, unrolled x2:
-; B = byte count / 2).  Registers and a relative djnz only, so the copy runs
+; Comb / ECDH table-scan kernel (ecc_curve.inc, ECC_SCAN_K, unrolled x4:
+; B = byte count / 4).  Registers and a relative djnz only, so the copy runs
 ; as-is.  Reached through .Lwl_or.
-    ECC_SCAN_K p384_scan_k_load, 2
+    ECC_SCAN_K p384_scan_k_load, 4
 globl relocation_p384_end
 relocation_p384_end:
 

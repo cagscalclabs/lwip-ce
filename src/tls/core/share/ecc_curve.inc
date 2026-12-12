@@ -159,7 +159,7 @@
 ;   (HL) |= (DE) & C for u*B bytes (B = 1..255); HL, DE advance by u*B.
 ;   Clobbers AF, B.  Branch-free on the data (B is a public size).
 ;   Registers only, no absolute addresses: each curve expands it into its
-;   fast-RAM image (P-256: u = 1; P-384: u = 2).
+;   fast-RAM image (P-256: u = 2; P-384: u = 4).
 ; ===========================================================================
 .macro ECC_SCAN_K name, u=1
 \name:
