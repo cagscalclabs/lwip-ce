@@ -1,0 +1,131 @@
+name: GCC
+
+# Builds lwIP with the experimental ez80-gcc compiler
+# (https://github.com/cagscalclabs/gcc-ez80), runs the calculator test suites
+# (Deploy Tests) on that build, and if every gating test passes on master,
+# publishes the tested lwip.zip as the `gcc` prerelease.
+#
+# It stays out of the normal pipeline: Build and Deploy Tests run here as
+# reusable workflows, so their jobs and artifacts belong to this run, in
+# their own concurrency groups. Pipeline (Merge Ready, Deploy master),
+# await-build and manual Deploy Tests runs only look at build.yml and
+# deploy-tests.yml runs, and never see these. This is not a required check:
+# a failure here blocks no merge and no release.
+#
+# Publishing only ever touches the `gcc` tag and release. It never moves
+# latest-stable, the versioned releases, or GitHub's "Latest release" badge.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ez80-gcc-ref:
+        description: gcc-ez80 release tag (empty = EZ80_GCC_REF in .github/ci-versions.env)
+        type: string
+        default: ''
+      run-tests:
+        description: Run Deploy Tests on the GCC build (required to publish)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+# Also keeps publishes in order, so the gcc tag can't move back to an older
+# commit.
+concurrency:
+  group: gcc-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build with ez80-gcc
+    uses: ./.github/workflows/build.yml
+    with:
+      compiler: gcc
+      ez80-gcc-ref: ${{ inputs.ez80-gcc-ref }}
+
+  tests:
+    name: Deploy Tests on the ez80-gcc build
+    needs: build
+    if: inputs.run-tests
+    # Deploy Tests' cleanup_rom job deletes the ROM artifact (actions: write);
+    # a called workflow can't have more permissions than its caller.
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/deploy-tests.yml
+    with:
+      build-run-id: ${{ github.run_id }}
+    secrets: inherit
+
+  publish:
+    name: Publish the gcc prerelease
+    needs: [build, tests]
+    # Runs only if Build and Deploy Tests both succeeded: every unit, ACVP and
+    # network suite passed (the benchmark is informational there, and doesn't
+    # gate). Branch runs are tested but not published.
+    if: github.ref == 'refs/heads/master'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tested commit
+        uses: actions/checkout@v4
+
+      # The archive Build made and Deploy Tests tested, not a rebuild.
+      - name: Download tested release archive
+        uses: actions/download-artifact@v4
+        with:
+          name: lwip-release-zip
+          path: ${{ runner.temp }}/tested-release
+
+      - name: Verify tested release archive
+        run: |
+          set -euo pipefail
+          zip="${{ runner.temp }}/tested-release/lwip.zip"
+          test -f "$zip"
+          unzip -Z1 "$zip" > "$RUNNER_TEMP/files.txt"
+          grep -Fx 'lwip/lwip.8xv' "$RUNNER_TEMP/files.txt"
+          grep -Fx 'lwip/lwip.lib' "$RUNNER_TEMP/files.txt"
+
+      - name: Publish gcc prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EZ80_GCC: ${{ needs.build.outputs.ez80-gcc }}
+        run: |
+          set -euo pipefail
+          zip="${{ runner.temp }}/tested-release/lwip.zip"
+          hash=$(sha256sum "$zip" | awk '{print $1}')
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "**Experimental.** lwIP-CE built with [ez80-gcc](https://github.com/cagscalclabs/gcc-ez80) instead of"
+            echo "the supported ez80-clang toolchain. Use the latest-stable or versioned releases for anything that matters."
+            echo
+            echo "- Commit: [\`${{ github.sha }}\`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})"
+            echo "- ez80-gcc: \`$EZ80_GCC\`"
+            echo "- Passed: calculator unit tests, ACVP self-test, network suites (Deploy Tests)"
+            echo "- SHA-256 (lwip.zip): \`$hash\`"
+            echo "- [Workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+          } > "$notes"
+
+          git tag --force gcc "${{ github.sha }}"
+          git push --force origin refs/tags/gcc
+
+          # A prerelease, and never GitHub's "Latest release".
+          if gh release view gcc --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release edit gcc --repo "${{ github.repository }}" \
+              --title "gcc (experimental)" --notes-file "$notes" \
+              --prerelease --latest=false
+          else
+            gh release create gcc --repo "${{ github.repository }}" \
+              --verify-tag --title "gcc (experimental)" --notes-file "$notes" \
+              --prerelease --latest=false
+          fi
+          gh release upload gcc "$zip" --repo "${{ github.repository }}" --clobber
+
+          {
+            echo "## Published \`gcc\` prerelease"
+            echo
+            echo "\`${{ github.sha }}\`, ez80-gcc \`$EZ80_GCC\`, SHA-256 \`$hash\`"
+          } >> "$GITHUB_STEP_SUMMARY"

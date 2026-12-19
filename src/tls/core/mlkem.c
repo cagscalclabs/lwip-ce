@@ -27,6 +27,7 @@
  * base-case multiply have eZ80 assembly versions (primitives/mlkem.s) when
  * TLS_MLKEM_ASM is defined; the C versions here are the portable reference.
  */
+#include "../includes/optimize_speed.h" /* first: see the header */
 #include <stdint.h>
 #include <string.h>
 #include "../includes/mlkem.h"

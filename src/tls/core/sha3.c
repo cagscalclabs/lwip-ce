@@ -7,6 +7,7 @@
  * SHAKE ("1111" || 1). The final pad bit is 0x80 in byte r-1; when the
  * message fills r-1 bytes both land in the same byte, as B.2 requires.
  */
+#include "../includes/optimize_speed.h" /* first: see the header */
 #include <stdint.h>
 #include <string.h>
 #include "../includes/sha3.h"

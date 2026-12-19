@@ -4,6 +4,9 @@ name: Deploy Tests
 # programs, the ACVP fast self-test, the network suites (NETTEST) and the
 # algorithm benchmark. They use this commit's Build artifacts (await_build)
 # and a ROM fetched once for this run (prepare_rom), in parallel.
+#
+# gcc.yml calls this workflow with build-run-id set to its own run, to test
+# its ez80-gcc build instead of this commit's Build run.
 
 on:
   workflow_dispatch:
@@ -12,13 +15,23 @@ on:
       - master
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+    inputs:
+      build-run-id:
+        description: >-
+          Run whose lwip-latest artifact to test, instead of waiting for this
+          commit's Build run.
+        type: string
+        default: ''
 
 permissions:
   contents: read
   actions: read
 
+# A called run (build-run-id set) gets its own group, so it never queues
+# behind or displaces the normal test run of the ref.
 concurrency:
-  group: deploy-tests-${{ github.ref }}
+  group: deploy-tests-${{ inputs.build-run-id || 'commit' }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -45,13 +58,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     outputs:
-      run-id: ${{ steps.build.outputs.run-id }}
+      run-id: ${{ inputs.build-run-id || steps.build.outputs.run-id }}
     steps:
       - uses: actions/checkout@v4
+        if: inputs.build-run-id == ''
       - id: build
+        if: inputs.build-run-id == ''
         uses: ./.github/actions/await-build
         with:
           github-token: ${{ github.token }}
+      - name: Use the caller's build
+        if: inputs.build-run-id != ''
+        run: echo "Testing the lwip-latest artifact of run ${{ inputs.build-run-id }}" >> "$GITHUB_STEP_SUMMARY"
 
   prepare_rom:
     name: Prepare encrypted ROM and CEbox

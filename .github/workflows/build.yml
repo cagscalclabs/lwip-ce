@@ -6,6 +6,10 @@ name: Build
 # artifacts wait for this run (.github/actions/await-build) and download
 # lwip-latest / lwip-release-zip by run id. Merge Ready and Deploy master live
 # in pipeline.yml.
+#
+# gcc.yml also calls this workflow with compiler: gcc to build with the
+# experimental ez80-gcc. Those jobs run inside the GCC workflow's run, so
+# await-build and Pipeline (which look for build.yml runs) never see them.
 
 on:
   workflow_dispatch:
@@ -14,12 +18,30 @@ on:
       - master
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+    inputs:
+      compiler:
+        description: C compiler for the library, clang or gcc.
+        type: string
+        default: clang
+      ez80-gcc-ref:
+        description: >-
+          cagscalclabs/gcc-ez80 release tag to install with compiler: gcc
+          (default EZ80_GCC_REF in .github/ci-versions.env).
+        type: string
+        default: ''
+    outputs:
+      ez80-gcc:
+        description: The installed ez80-gcc release and commit (compiler gcc).
+        value: ${{ jobs.build.outputs.ez80-gcc }}
 
 permissions:
   contents: read
 
+# The compiler is part of the group so a GCC build, which runs in its own
+# workflow run, never queues behind or displaces a normal build of the ref.
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ inputs.compiler || 'clang' }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -44,6 +66,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      ez80-gcc: ${{ steps.ez80_gcc.outputs.info }}
     steps:
       - name: Checkout lwIP-CE
         uses: actions/checkout@v4
@@ -60,8 +84,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y make tar curl unzip zip libxml2-utils unifdef python3 python3-clang libclang-dev
 
+      # Not with gcc: ez80-gcc is extracted over CEdev and patches its
+      # makefile, which must never end up in the shared toolchain cache.
       - name: Cache CEdev Toolchain
         id: cedev-cache
+        if: inputs.compiler != 'gcc'
         uses: actions/cache@v5
         with:
           path: ${{ github.workspace }}/CEdev
@@ -74,6 +101,30 @@ jobs:
 
       - name: Add CEdev to PATH
         run: echo "${{ github.workspace }}/CEdev/bin" >> "$GITHUB_PATH"
+
+      - name: Install ez80-gcc into CEdev
+        id: ez80_gcc
+        if: inputs.compiler == 'gcc'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EZ80_GCC_REF: ${{ inputs.ez80-gcc-ref || steps.ci_versions.outputs.EZ80_GCC_REF }}
+        run: |
+          set -euo pipefail
+          gh release download "$EZ80_GCC_REF" --repo cagscalclabs/gcc-ez80 \
+            --pattern 'ez80-gcc_linux_*.tar.gz' --dir "$RUNNER_TEMP/ez80-gcc"
+          # The archive is laid out as CEdev/..., to extract over CEdev.
+          tar -xzf "$RUNNER_TEMP"/ez80-gcc/ez80-gcc_linux_*.tar.gz -C "${{ github.workspace }}"
+          patch -p1 -d "$CEDEV" < "$CEDEV/share/ez80-gcc/makefile.mk.patch"
+          "$CEDEV_BIN/ez80-gcc" --version | head -n 1
+          commit=$(sed -n 's/^ez80-gcc commit: //p' "$CEDEV/share/ez80-gcc/source-info.txt")
+          echo "info=$EZ80_GCC_REF ($commit)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### ez80-gcc \`$EZ80_GCC_REF\`"
+            echo
+            echo '```'
+            cat "$CEDEV/share/ez80-gcc/source-info.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout fixed convbin branch
         uses: actions/checkout@v4
@@ -118,8 +169,13 @@ jobs:
             python3 tools/error_ids/error_ids.py check
           fi
 
+      # COMPILER selects the C compiler in the ez80-gcc makefile patch; the
+      # stock CEdev makefile doesn't read it. Only the library: the release
+      # examples below are always built with clang.
       - name: Build dylib release
         id: make_dylib
+        env:
+          COMPILER: ${{ inputs.compiler || 'clang' }}
         run: make dylib-release
 
       - name: Verify build outputs
