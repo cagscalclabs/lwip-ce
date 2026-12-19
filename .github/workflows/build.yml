@@ -77,7 +77,8 @@ jobs:
 
       - name: Load pinned CI dependency versions
         id: ci_versions
-        run: grep -E '^[A-Z_]+=' .github/ci-versions.env >> "$GITHUB_OUTPUT"
+        # Names may contain digits (EZ80_GCC_REF).
+        run: grep -E '^[A-Z][A-Z0-9_]*=' .github/ci-versions.env >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
         run: |
@@ -110,6 +111,12 @@ jobs:
           EZ80_GCC_REF: ${{ inputs.ez80-gcc-ref || steps.ci_versions.outputs.EZ80_GCC_REF }}
         run: |
           set -euo pipefail
+          # An empty tag would make gh download the repository's latest full
+          # release, which gcc-ez80 doesn't have (only the nightly prerelease).
+          if [ -z "$EZ80_GCC_REF" ]; then
+            echo "::error::No ez80-gcc release tag: set EZ80_GCC_REF in .github/ci-versions.env or the ez80-gcc-ref input"
+            exit 1
+          fi
           gh release download "$EZ80_GCC_REF" --repo cagscalclabs/gcc-ez80 \
             --pattern 'ez80-gcc_linux_*.tar.gz' --dir "$RUNNER_TEMP/ez80-gcc"
           # The archive is laid out as CEdev/..., to extract over CEdev.
