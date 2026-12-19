@@ -65,8 +65,12 @@ DESCRIPTION = '"lwIP-CE Network Stack"'
 APPLICATION_DESCRIPTION = '"lwIP-CE Network Stack"'
 COMPRESSED = "NO"
 ARCHIVED = "NO"
-LTO = "NO"
+LTO = "YES"
 CFLAGS = "-Wall -Wextra -Oz -I src/include"
+# LTO tuned for size, as KhiCAS does: merge identical functions and inline
+# almost nothing (-11 KB, same speed). The flags are ez80-clang's; ez80-gcc
+# builds (COMPILER=gcc, see .github/workflows/gcc.yml) use plain CFLAGS.
+LTOFLAGS = "$(CFLAGS) $(if $(filter gcc,$(COMPILER)),,-Xclang -fmerge-functions -mllvm -inline-threshold=-10)"
 CXXFLAGS = "-Wall -Wextra -Oz -I src/include"
 # Pending ez80-opts branch toolchain (codex/ez80-opts patches):
 # CFLAGS += "-Xclang -fmerge-functions -mllvm -inline-threshold=0 -mllvm -z80-machine-outliner-min-sequence-bytes=11 -mllvm -z80-internal-regargs-on-merged-ir"
