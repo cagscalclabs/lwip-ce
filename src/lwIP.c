@@ -643,9 +643,9 @@ static bool conn_event_pop(struct lwip_socket *conn,
         return false;
     }
 
-    for (uint8_t i = 0; i <= (uint8_t)CONN_PENDING_ERROR; i++)
+    uint16_t bit = 1u; /* stepped, not 1u << i: that is a library call */
+    for (uint8_t i = 0; i <= (uint8_t)CONN_PENDING_ERROR; i++, bit += bit)
     {
-        uint16_t bit = (uint16_t)(1u << i);
         if (conn->pending_events & bit)
         {
             conn->pending_events &= (uint16_t)~bit;

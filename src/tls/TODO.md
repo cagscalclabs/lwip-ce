@@ -14,11 +14,11 @@ handshake functionality:
 
 ### 1. Symmetric-path performance
 
-`_gf128_mul` in `src/tls/core/primitives/aes.s` is bit-serial: about 318
-CPU cycles per byte of GHASH (~0.2 s for a 4096-byte record on a 48 MHz
-eZ80), which dominates AEAD record processing. A 4-bit table (16 entries x
-16 bytes, built from H at `tls_aes_init`) should cut that by roughly 3x.
-Table indices are key-dependent, like the existing byte S-box.
+GHASH uses 4-bit tables built from H for each operation, and AES encryption
+uses the S-box plus an `xtime` table. A 4096-byte record costs about 150 ms to
+encrypt with AES-128-GCM and 73 ms to verify on a 48 MHz eZ80. Table indices
+are key-dependent, like the S-box; the eZ80 has no data cache. See
+`CONVERSION.md`.
 
 ### 2. Asymmetric primitives: what is left is algorithmic
 

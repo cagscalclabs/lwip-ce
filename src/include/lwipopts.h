@@ -22,6 +22,12 @@
 
 uint16_t lwip_ce_chksum(const void *dataptr, int len);
 #define LWIP_CHKSUM lwip_ce_chksum
+/* One's-complement add of two 16-bit sums (src/arch/chksum.s). */
+uint16_t lwip_ce_csum_add(uint16_t a, uint16_t b);
+#define LWIP_CSUM_ADD16 lwip_ce_csum_add
+/* Sum the finished IPv4 header with LWIP_CHKSUM; the inline version is a
+ * chain of 32-bit adds and shifts, all library calls on the eZ80. */
+#define LWIP_INLINE_IP_CHKSUM 0
 
 #define LWIP_IGMP LWIP_IPV4
 #define LWIP_ICMP LWIP_IPV4

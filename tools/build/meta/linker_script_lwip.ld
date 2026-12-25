@@ -232,6 +232,16 @@ SECTIONS
             KEEP(*(.aes.encrypt.reloc.*))
             _aes_encrypt_reloc_run_end = .;
         }
+        .ghash.reloc
+        {
+            /* GHASH column code (patches itself per block). Its two 256-byte
+             * tables are built at 0xE309FC by aes_prepare_ghash. */
+            _ghash_reloc_run_start = .;
+            _ghash_reloc_load_start = . + (LOADADDR(.ghash.reloc) - ADDR(.ghash.reloc));
+            KEEP(*(.ghash.reloc))
+            KEEP(*(.ghash.reloc.*))
+            _ghash_reloc_run_end = .;
+        }
         .aes.decrypt.reloc
         {
             _aes_decrypt_reloc_run_start = .;
@@ -410,6 +420,7 @@ SECTIONS
     /* Back-compat aliases for the AES copy loop in aes.s. */
     _aes_encrypt_reloc_len   = SIZEOF(.aes.encrypt.reloc);
     _aes_decrypt_reloc_len   = SIZEOF(.aes.decrypt.reloc);
+    _ghash_reloc_len         = SIZEOF(.ghash.reloc);
 
     /* Copy-loop symbols for the powmod trampoline in rsa.s (RSA modexp
      * relocated to writable RAM because it self-modifies). Shares the
@@ -476,7 +487,11 @@ SECTIONS
            "Error: X25519 scratch is not the end of .crypto_scratch.x25519 (X25519_STANDALONE set?)")
     ASSERT((_x25519_data_end & 0xFF) == 0xC0,
            "Error: X25519 scratch _a.._f do not share one 256-byte page")
-    ASSERT(SIZEOF(.aes.encrypt.reloc) <= 0x400,
+    ASSERT((ADDR(.ghash.reloc) & 0xFF) == 0,
+           "Error: .ghash.reloc must be page-aligned (its loops compare low bytes)")
+    ASSERT(SIZEOF(.ghash.reloc) <= 0x1FC,
+           "Error: .ghash.reloc overlaps its tables at window + 0x1FC")
+    ASSERT(SIZEOF(.aes.encrypt.reloc) <= 1020,
            "Error: .aes.encrypt.reloc exceeds safe-RAM overlay window")
     ASSERT(SIZEOF(.aes.decrypt.reloc) <= 0x400,
            "Error: .aes.decrypt.reloc exceeds safe-RAM overlay window")

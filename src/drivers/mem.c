@@ -19,6 +19,18 @@ enum mem_init_mode
     MEM_INIT_MODE_STATIC = 1
 };
 
+/* Small helpers on the per-packet path. The library is built with -Oz, which
+ * leaves them as calls; a call with a frame costs more than their bodies. */
+#define MEM_HOT static inline __attribute__((always_inline))
+
+/* n set bits starting at bit sh, sh + n <= 8 (variable shifts are library
+ * calls on the eZ80). */
+MEM_HOT uint8_t mem_bit_run(size_t sh, size_t n)
+{
+    static const uint8_t low[9] = {0x00, 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F, 0x7F, 0xFF};
+    return low[sh + n] ^ low[sh];
+}
+
 static size_t threshold_bytes(size_t cap, uint8_t pct)
 {
     return (cap * (size_t)pct) / 100u;
@@ -26,7 +38,7 @@ static size_t threshold_bytes(size_t cap, uint8_t pct)
 
 static void mem_buffer_notify_pressure(struct mem_buffer *rb, size_t requested, enum mem_pressure_level level);
 static bool mem_buffer_maybe_grow(struct mem_buffer *rb, size_t incoming_len);
-static bool mem_buffer_is_pool_type(const struct mem_buffer *rb);
+MEM_HOT bool mem_buffer_is_pool_type(const struct mem_buffer *rb);
 static enum mem_pressure_level mem_pressure_level_from_usage(uint8_t usage_pct);
 static void mem_global_pressure_update(void);
 static void mem_effective_pressure_update(void);
@@ -114,12 +126,12 @@ static size_t mem_static_used_bytes(void)
     return g_mem_static.size - free_payload;
 }
 
-static size_t mem_pbuf_pool_size(void)
+MEM_HOT size_t mem_pbuf_pool_size(void)
 {
     return g_lwip_pbuf_pool ? g_lwip_pbuf_pool->current_size : 0;
 }
 
-static size_t mem_pbuf_pool_used(void)
+MEM_HOT size_t mem_pbuf_pool_used(void)
 {
     if (!g_lwip_pbuf_pool)
     {
@@ -353,7 +365,7 @@ static bool mem_spill_grow(void)
     return g_mem_spill_provider() && g_mem_spill_active;
 }
 
-static bool mem_in_spill(const void *ptr)
+MEM_HOT bool mem_in_spill(const void *ptr)
 {
     const uint8_t *p = (const uint8_t *)ptr;
     return g_mem_spill_active && p >= g_mem_static.base &&
@@ -420,7 +432,7 @@ static void *mem_raw_realloc(void *ptr, size_t old_size, size_t new_size)
     return np;
 }
 
-static size_t mem_buffer_used_bytes(const struct mem_buffer *rb)
+MEM_HOT size_t mem_buffer_used_bytes(const struct mem_buffer *rb)
 {
     if (!rb)
     {
@@ -439,7 +451,8 @@ static size_t mem_buffer_used_bytes(const struct mem_buffer *rb)
 
 static enum mem_pressure_level mem_pressure_base(enum mem_pressure_level level)
 {
-    return (enum mem_pressure_level)((unsigned)level & ~MEM_PRESSURE_GLOBAL);
+    /* Every level fits a byte; the global flag (bit 23) is above it. */
+    return (enum mem_pressure_level)(uint8_t)level;
 }
 
 static enum mem_pressure_level mem_pressure_max(enum mem_pressure_level a,
@@ -462,6 +475,14 @@ static enum mem_pressure_level mem_effective_pressure_compute(void)
 
 static void mem_effective_pressure_update(void)
 {
+    /* Usual case first: nothing under pressure, and nothing changes. */
+    if (g_effective_pressure_level == MEM_PRESSURE_NONE &&
+        g_global_pressure_level == MEM_PRESSURE_NONE &&
+        (!g_lwip_pbuf_pool ||
+         g_lwip_pbuf_pool->last_pressure_level == MEM_PRESSURE_NONE))
+    {
+        return;
+    }
     enum mem_pressure_level level = mem_effective_pressure_compute();
     if (level == g_effective_pressure_level)
     {
@@ -472,6 +493,28 @@ static void mem_effective_pressure_update(void)
     {
         g_global_pressure_cb(level);
     }
+}
+
+/* Dynamic mode: set the global level from heap_used against limit
+ * (mem_nonpool_limit()). */
+static void mem_global_pressure_set(size_t limit)
+{
+    static size_t thr_limit;
+    static size_t thr[4];
+    static const uint8_t pct[4] = {MEM_PRESSURE_MILD_PCT, MEM_PRESSURE_HIGH_PCT,
+                                   MEM_PRESSURE_SEVERE_PCT, MEM_PRESSURE_CRITICAL_PCT};
+    if (limit != thr_limit)
+    {
+        for (uint8_t i = 0; i < 4; i++)
+            thr[i] = (size_t)(((uint32_t)limit * (pct[i] + 1u) + 99u) / 100u);
+        thr_limit = limit;
+    }
+    size_t used = g_mem_cfg.heap_used;
+    g_global_pressure_level = used < thr[0] ? MEM_PRESSURE_NONE :
+                              used >= thr[3] ? MEM_PRESSURE_CRITICAL :
+                              used >= thr[2] ? MEM_PRESSURE_SEVERE :
+                              used >= thr[1] ? MEM_PRESSURE_HIGH : MEM_PRESSURE_MILD;
+    mem_effective_pressure_update();
 }
 
 static void mem_global_pressure_update(void)
@@ -503,22 +546,7 @@ static void mem_global_pressure_update(void)
         mem_effective_pressure_update();
         return;
     }
-    static size_t thr_limit;
-    static size_t thr[4];
-    static const uint8_t pct[4] = {MEM_PRESSURE_MILD_PCT, MEM_PRESSURE_HIGH_PCT,
-                                   MEM_PRESSURE_SEVERE_PCT, MEM_PRESSURE_CRITICAL_PCT};
-    if (limit != thr_limit)
-    {
-        for (uint8_t i = 0; i < 4; i++)
-            thr[i] = (size_t)(((uint32_t)limit * (pct[i] + 1u) + 99u) / 100u);
-        thr_limit = limit;
-    }
-    size_t used = g_mem_cfg.heap_used;
-    g_global_pressure_level = used >= thr[3] ? MEM_PRESSURE_CRITICAL :
-                              used >= thr[2] ? MEM_PRESSURE_SEVERE :
-                              used >= thr[1] ? MEM_PRESSURE_HIGH :
-                              used >= thr[0] ? MEM_PRESSURE_MILD : MEM_PRESSURE_NONE;
-    mem_effective_pressure_update();
+    mem_global_pressure_set(limit);
 }
 
 static bool mem_buffer_charge_once(size_t bytes)
@@ -533,7 +561,14 @@ static bool mem_buffer_charge_once(size_t bytes)
         return false;
     }
     g_mem_cfg.heap_used += bytes;
-    mem_global_pressure_update();
+    if (g_mem_mode == MEM_INIT_MODE_STATIC || limit == 0)
+    {
+        mem_global_pressure_update();
+    }
+    else
+    {
+        mem_global_pressure_set(limit); /* limit is already known here */
+    }
     return true;
 }
 
@@ -703,6 +738,13 @@ static uint8_t mem_buffer_usage_pct(const struct mem_buffer *rb, size_t used_byt
     {
         used_bytes = limit;
     }
+    /* Common case, without the multiply and divide: at 50 % or less every
+     * level and relief threshold (the lowest is 70 - 10) gives the same
+     * answer as 0 %. */
+    if (used_bytes <= limit - used_bytes)
+    {
+        return 0;
+    }
     uint8_t buf_pct = (uint8_t)((used_bytes * 100u) / limit);
     return buf_pct;
 }
@@ -767,7 +809,7 @@ static enum mem_pressure_level mem_pressure_level_relief(enum mem_pressure_level
 }
 
 
-static bool mem_buffer_is_pool_type(const struct mem_buffer *rb)
+MEM_HOT bool mem_buffer_is_pool_type(const struct mem_buffer *rb)
 {
     return rb && (rb->type == MEM_BUFFER_POOL);
 }
@@ -1455,6 +1497,12 @@ static bool mem_buffer_maybe_grow(struct mem_buffer *rb, size_t incoming_len)
     {
         mem_buffer_notify_pressure(rb, needed, level);
     }
+    /* Below half of a buffer that grows at 50 % or later: no divide. */
+    if (rb->grow_threshold_pct >= 50u && needed < rb->current_size &&
+        needed + 1u < rb->current_size - needed)
+    {
+        return true;
+    }
     size_t grow_threshold = threshold_bytes(rb->current_size, rb->grow_threshold_pct);
     if (needed <= rb->current_size && needed < grow_threshold)
     {
@@ -1772,7 +1820,8 @@ void *mem_buffer_malloc(struct mem_buffer *rb, size_t size)
         }
     }
 
-    size_t blocks_needed = (needed + rb->u.pool.pool_block_size - 1) / rb->u.pool.pool_block_size;
+    size_t blocks_needed = needed <= rb->u.pool.pool_block_size ? 1u :
+        (needed + rb->u.pool.pool_block_size - 1) / rb->u.pool.pool_block_size;
     if (blocks_needed == 0 || blocks_needed > rb->u.pool.pool_block_count)
     {
         return NULL;
@@ -1841,7 +1890,7 @@ void *mem_buffer_malloc(struct mem_buffer *rb, size_t size)
         {
             n = left;
         }
-        rb->u.pool.pool_bitmap[idx >> 3] |= (uint8_t)(((1u << n) - 1u) << sh);
+        rb->u.pool.pool_bitmap[idx >> 3] |= mem_bit_run(sh, n);
         idx += n;
         left -= n;
     }
@@ -1896,12 +1945,12 @@ void mem_buffer_free(struct mem_buffer *rb, void *ptr)
         return;
     }
     size_t offset = (size_t)(base - rb->buf);
-    if ((offset % rb->u.pool.pool_block_size) != 0)
+    size_t start = offset / rb->u.pool.pool_block_size;
+    if (start * rb->u.pool.pool_block_size != offset)
     {
         ERROR(LWIP_E00F1);
         return;
     }
-    size_t start = offset / rb->u.pool.pool_block_size;
     uint16_t blocks = *(uint16_t *)base;
     if (blocks == 0 || start + blocks > rb->u.pool.pool_block_count)
     {
@@ -1922,7 +1971,7 @@ void mem_buffer_free(struct mem_buffer *rb, void *ptr)
         {
             n = left;
         }
-        rb->u.pool.pool_bitmap[idx >> 3] &= (uint8_t)~(((1u << n) - 1u) << sh);
+        rb->u.pool.pool_bitmap[idx >> 3] &= (uint8_t)~mem_bit_run(sh, n);
         idx += n;
         left -= n;
     }

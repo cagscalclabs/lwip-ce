@@ -1,6 +1,7 @@
 local lwip = require("lwip")
 
 local UNITS = {
+  {name = "asm_ref", program = "XASMREF", checks = 4},
   {name = "parsers_json", program = "XJSON", checks = 6},
   {name = "parsers_url", program = "XURL", checks = 6},
   {name = "parsers_xml", program = "XXML", checks = 14},
