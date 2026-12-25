@@ -36,10 +36,19 @@ void aes_key_schedule(uint8_t *round_keys, const uint8_t *key, size_t key_len);
 // Encrypts an AES block with the given initialized context.
 void aes_encrypt_block(const uint8_t *in, uint8_t *out, struct tls_aes_context *ks);
 
-// Must be called before gf128_mul. Loads code into fastmem, can co-exist with aes_prepare_encrypt functions.
-void aes_prepare_ghash(void);
-// Multiplies two 128-bit Galois field polynomials.
-void gf128_mul(uint8_t *a, const uint8_t *b, uint8_t *c);
+/* CTR over whole blocks (32-bit big-endian counter); blocks != 0. Needs
+ * aes_prepare_encrypt. */
+void aes_ctr_blocks(struct tls_aes_context *ctx, const uint8_t *in, uint8_t *out,
+                    size_t blocks, uint8_t *ctr, uint8_t *ks);
+
+/* Loads the GHASH code and builds its tables from H in fast RAM. It replaces
+ * the aes_prepare_encrypt code, and the other way round. The tables are key
+ * material: call aes_ghash_wipe after the last ghash(). */
+void aes_prepare_ghash(const uint8_t *h);
+void aes_ghash_wipe(void);
+
+/* acc = (acc ^ block) * H for each block; blocks != 0. */
+void ghash_blocks(uint8_t acc[16], const uint8_t *data, size_t blocks);
 
 // Must be called before aes_decrypt_block. Loads data and code into fastmem.
 void aes_prepare_decrypt(void);
@@ -209,6 +218,20 @@ static bool ccm_process_message(struct tls_aes_context *ctx, const uint8_t *inbu
         {
             aes_encrypt_block(ccm->ctr, ccm->last_block, ctx);
             increment_iv(ccm->ctr, AES_BLOCK_SIZE - ccm->L, ccm->L);
+            /* Whole aligned block: no byte queue. The MAC covers the
+             * plaintext, so it is taken before encrypting in place. */
+            if (in_len - offset >= AES_BLOCK_SIZE && ccm->msg_cache_len == 0)
+            {
+                uint8_t *dst = outbuf ? outbuf + offset : ccm->msg_cache;
+                if (encrypt && authenticate)
+                    ccm_mac_update_block(ctx, inbuf + offset);
+                memmove(dst, inbuf + offset, AES_BLOCK_SIZE);
+                aes_xor_buf(ccm->last_block, dst, AES_BLOCK_SIZE);
+                if (!encrypt && authenticate)
+                    ccm_mac_update_block(ctx, dst);
+                offset += AES_BLOCK_SIZE;
+                continue;
+            }
         }
         take = MIN((size_t)AES_BLOCK_SIZE - stream_pos, in_len - offset);
 
@@ -275,32 +298,28 @@ static void ghash(struct tls_aes_context *ctx, uint8_t *out_buf, const uint8_t *
         }
         else
         {
-            // if new aad is enough to fill a block, concat queue and rest of block from aad
-            // then update hash
-            aes_xor_buf(ctx->private.gcm.aad_cache, out_buf, cache_len);
-            aes_xor_buf(data, &out_buf[cache_len], data_offset);
-            gf128_mul(out_buf, ctx->private.gcm.ghash_key, out_buf);
+            // if new aad is enough to fill a block, complete the queued one
+            // and update hash
+            memcpy(&ctx->private.gcm.aad_cache[cache_len], data, data_offset);
+            ghash_blocks(out_buf, ctx->private.gcm.aad_cache, 1);
             ctx->private.gcm.aad_cache_len = 0;
         }
     }
 
-    // now process any remaining aad data
-    for (uint24_t idx = data_offset; idx < len; idx += AES_BLOCK_SIZE)
+    // whole blocks, then queue what is left
+    data += data_offset;
+    len -= data_offset;
+    if (len >= AES_BLOCK_SIZE)
     {
-        size_t bytes_copy = MIN(AES_BLOCK_SIZE, len - idx);
-        if (bytes_copy < AES_BLOCK_SIZE)
-        {
-            // if aad_len < block size, write bytes to queue.
-            // no return here because this condition should just exit out next loop
-            memcpy(ctx->private.gcm.aad_cache, &data[idx], bytes_copy);
-            ctx->private.gcm.aad_cache_len = bytes_copy;
-        }
-        else
-        {
-            // if aad_len >= block size, update hash for block
-            aes_xor_buf(&data[idx], out_buf, AES_BLOCK_SIZE);
-            gf128_mul(out_buf, ctx->private.gcm.ghash_key, out_buf);
-        }
+        size_t blocks = len / AES_BLOCK_SIZE;
+        ghash_blocks(out_buf, data, blocks);
+        data += blocks * AES_BLOCK_SIZE;
+        len %= AES_BLOCK_SIZE;
+    }
+    if (len)
+    {
+        memcpy(ctx->private.gcm.aad_cache, data, len);
+        ctx->private.gcm.aad_cache_len = len;
     }
 }
 
@@ -318,7 +337,7 @@ static void aes_gcm_prepare_iv(struct tls_aes_context *ctx, const uint8_t *iv, s
     }
     else
     {
-        aes_prepare_ghash();
+        aes_prepare_ghash(ctx->private.gcm.ghash_key);
         /*
          * SP 800-38D §5.2.1.1 (len(IV) != 96):
          *   s = 128 * ceil(len(IV)/128) - len(IV)
@@ -344,6 +363,7 @@ static void aes_gcm_prepare_iv(struct tls_aes_context *ctx, const uint8_t *iv, s
         uint8_t len_block[AES_BLOCK_SIZE] = {0};
         bytelen_to_bitlen(iv_len, &len_block[8]);
         ghash(ctx, ctx->iv, len_block, AES_BLOCK_SIZE);
+        aes_ghash_wipe();
     }
 }
 
@@ -522,8 +542,13 @@ static __attribute__((noinline)) bool aes_update_aad_impl(struct tls_aes_context
             aad_len > SIZE_MAX - ctx->private.gcm.aad_len)
             return false;
         // update the tag for full blocks of aad in input, cache any partial blocks
-        aes_prepare_ghash();
+        // (a TLS record header only gets queued, which needs no tables)
+        bool full_block = aad_len >= (size_t)(AES_BLOCK_SIZE - ctx->private.gcm.aad_cache_len);
+        if (full_block)
+            aes_prepare_ghash(ctx->private.gcm.ghash_key);
         ghash(ctx, ctx->private.gcm.auth_tag, aad, aad_len);
+        if (full_block)
+            aes_ghash_wipe();
         ctx->private.gcm.aad_len += aad_len;
         return true;
     }
@@ -555,8 +580,7 @@ static __attribute__((noinline)) bool aes_digest_impl(struct tls_aes_context *ct
     {
         if (ctx->private.gcm.lock >= LOCK_VERIFIED)
             return false;
-        aes_prepare_encrypt();
-        aes_prepare_ghash();
+        aes_prepare_ghash(ctx->private.gcm.ghash_key);
 
         ctx->private.gcm.lock = LOCK_ALLOW_NONE;
         uint8_t *tag = ctx->private.gcm.auth_tag;
@@ -577,8 +601,10 @@ static __attribute__((noinline)) bool aes_digest_impl(struct tls_aes_context *ct
         bytelen_to_bitlen(ctx->private.gcm.aad_len, tbuf);
         bytelen_to_bitlen(ctx->private.gcm.ct_len, &tbuf[8]);
         ghash(ctx, tag, tbuf, AES_BLOCK_SIZE);
+        aes_ghash_wipe();
 
         // encrypt auth tag with CTR0
+        aes_prepare_encrypt();
         aes_encrypt_block(ctx->private.gcm.auth_j0, digest, ctx);
         aes_xor_buf(tag, digest, AES_BLOCK_SIZE);
         tls_secure_memzero(tbuf, sizeof tbuf);
@@ -621,7 +647,7 @@ static bool aes_gcm_update_ciphertext(struct tls_aes_context *ctx,
         ct_len > SIZE_MAX - ctx->private.gcm.ct_len)
         return false;
 
-    aes_prepare_ghash();
+    aes_prepare_ghash(ctx->private.gcm.ghash_key);
 
     uint8_t *tag = ctx->private.gcm.auth_tag;
 
@@ -640,6 +666,7 @@ static bool aes_gcm_update_ciphertext(struct tls_aes_context *ctx,
 
     /* Update the hash over the provided ciphertext bytes */
     ghash(ctx, tag, ct, ct_len);
+    aes_ghash_wipe();
     ctx->private.gcm.ct_len += ct_len;
     return true;
 }
@@ -716,7 +743,16 @@ static void gcm_ctr_xor(struct tls_aes_context *ctx,
     }
 
     /* 2. Generate fresh keystream blocks for the remaining input. */
+    if (i == len)
+        return;
     aes_prepare_encrypt();
+    if (len - i >= AES_BLOCK_SIZE)
+    {
+        size_t blocks = (len - i) / AES_BLOCK_SIZE;
+        aes_ctr_blocks(ctx, in + i, out + i, blocks, ctx->iv, ks);
+        i += blocks * AES_BLOCK_SIZE;
+        ctx->private.gcm.last_block_len = 0;
+    }
     while (i < len)
     {
         size_t take = MIN((size_t)AES_BLOCK_SIZE, len - i);
@@ -767,9 +803,10 @@ static __attribute__((noinline)) bool aes_encrypt_impl(struct tls_aes_context *c
         if ((ctx->private.gcm.lock == LOCK_ALLOW_ALL) &&
             (ctx->private.gcm.aad_cache_len))
         {
-            aes_prepare_ghash();
+            aes_prepare_ghash(ctx->private.gcm.ghash_key);
             uint8_t buf[AES_BLOCK_SIZE] = {0};
             ghash(ctx, tag, buf, AES_BLOCK_SIZE - ctx->private.gcm.aad_cache_len);
+            aes_ghash_wipe();
         }
         ctx->private.gcm.lock = LOCK_ALLOW_ENCRYPT;
 

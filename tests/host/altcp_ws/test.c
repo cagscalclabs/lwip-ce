@@ -36,5 +36,22 @@ int main(void){
  p=make_conn(true);assert(feed(p,"\x80\x00",2)==ERR_ABRT);
  p=make_conn(true);assert(feed(p,"\x02\x01x\x80\x01y",6)==ERR_OK);assert(delivered==3);altcp_ws_close(p);
  p=make_conn(false);write_result=ERR_MEM;assert(altcp_ws_lower_connected(p,p->inner_conn,ERR_OK)==ERR_ABRT);write_result=0;
+ { /* altcp_ws_mask against the RFC 6455 definition, copying and in place */
+  uint8_t in[70],out[70],ref[70],m[4]={0x12,0xA5,0xFF,0x01};
+  for(unsigned n=0;n<=66;n++){
+   for(unsigned i=0;i<70;i++)in[i]=out[i]=ref[i]=(uint8_t)(i*37u+n);
+   for(unsigned i=0;i<n;i++)ref[i]^=m[i&3u];
+   altcp_ws_mask(out,in,m,(u16_t)n);assert(!memcmp(out,ref,70));
+   altcp_ws_mask(in,in,m,(u16_t)n);assert(!memcmp(in,ref,70));
+  }}
+ { /* Nagle is off only while a frame longer than the MSS (8192 here) goes out */
+  static uint8_t big[9000];
+  p=make_conn(true);
+  assert(altcp_ws_write(p,big,100,0)==ERR_OK && !sent_nodelay && !nodelay);
+  assert(altcp_ws_write(p,big,8184,0)==ERR_OK && !sent_nodelay && !nodelay);
+  assert(altcp_ws_write(p,big,8185,0)==ERR_OK && sent_nodelay && !nodelay);
+  write_result=ERR_MEM;assert(altcp_ws_write(p,big,9000,0)==ERR_MEM && !nodelay);write_result=0;
+  altcp_nagle_disable(p);assert(altcp_ws_write(p,big,9000,0)==ERR_OK && nodelay); /* the app's choice stays */
+  altcp_ws_close(p);}
  puts("WS callback/parser regressions passed (ASan + UBSan)");return 0;
 }

@@ -19,20 +19,25 @@ u32_t sys_jiffies(void)
  * 131072 instead of 2^32 and broke every lwIP timer. Accumulate modular elapsed
  * ticks and the fractional remainder instead. This spans the raw clock() wrap
  * and makes the returned millisecond count wrap at 2^32 as lwIP expects. */
-u32_t sys_now(void)
+struct sys_now_state
 {
-    static u32_t last_ticks;
-    static u32_t ms;
-    static u32_t remainder;
-    u32_t ticks = sys_jiffies();
-    u32_t elapsed = ticks - last_ticks;
+    u32_t last_ticks;
+    u32_t ms;
+    u32_t remainder; /* ticks * 1000 not yet counted, below 32768 */
+};
+struct sys_now_state sys_now_state;
 
-    last_ticks = ticks;
-    ms += elapsed / CLOCKS_PER_SEC * 1000;
-    remainder += elapsed % CLOCKS_PER_SEC * 1000;
-    ms += remainder / CLOCKS_PER_SEC;
-    remainder %= CLOCKS_PER_SEC;
-    return ms;
+/* sys_now.s: the usual case, less than 0.5 s since the last call, where
+ * elapsed * 1000 fits in 24 bits. Longer gaps come here. */
+u32_t sys_now_slow(u32_t elapsed)
+{
+    struct sys_now_state *s = &sys_now_state;
+
+    s->ms += elapsed / CLOCKS_PER_SEC * 1000;
+    s->remainder += elapsed % CLOCKS_PER_SEC * 1000;
+    s->ms += s->remainder / CLOCKS_PER_SEC;
+    s->remainder %= CLOCKS_PER_SEC;
+    return s->ms;
 }
 
 void sys_init(void)

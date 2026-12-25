@@ -64,7 +64,11 @@ static void altcp_arg(struct altcp_pcb *p,void *arg){p->arg=arg;}
 static void altcp_poll(struct altcp_pcb *p,err_t (*f)(void*,struct altcp_pcb*),u8_t i){p->poll=f;p->pollinterval=i;}
 static void altcp_recved(struct altcp_pcb *p,u16_t n){(void)p;(void)n;}
 static err_t altcp_write(struct altcp_pcb *p,const void *d,u16_t n,u8_t f){(void)p;(void)d;(void)n;(void)f;return write_result;}
-static err_t altcp_output(struct altcp_pcb *p){(void)p;return ERR_OK;}
+static bool nodelay,sent_nodelay;
+static err_t altcp_output(struct altcp_pcb *p){(void)p;sent_nodelay=nodelay;return ERR_OK;}
+static void altcp_nagle_disable(struct altcp_pcb *p){(void)p;nodelay=true;}
+static void altcp_nagle_enable(struct altcp_pcb *p){(void)p;nodelay=false;}
+static int altcp_nagle_disabled(struct altcp_pcb *p){(void)p;return nodelay;}
 static void altcp_ws_dealloc(struct altcp_pcb *p);
 static void altcp_free(struct altcp_pcb *p){altcp_ws_dealloc(p);free(p);}
 static void altcp_abort(struct altcp_pcb *p){altcp_err_fn fn=p->err;void *arg=p->arg;aborted++;free(p);if(fn)fn(arg,ERR_ABRT);}

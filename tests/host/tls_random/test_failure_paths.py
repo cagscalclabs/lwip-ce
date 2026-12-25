@@ -10,6 +10,7 @@ ASM_SOURCE = (ROOT / "src/tls/core/primitives/random.s").read_text()
 SHA_SOURCE = (ROOT / "src/tls/core/primitives/sha256.s").read_text()
 LOG_SOURCE = (ROOT / "src/core/log_file.c").read_text()
 SYS_SOURCE = (ROOT / "src/arch/sys_arch.c").read_text()
+SYS_ASM = (ROOT / "src/arch/sys_now.s").read_text()
 STATS_SOURCE = (ROOT / "tests/profiling/tls_rng_stats/src/main.c").read_text()
 
 
@@ -153,7 +154,8 @@ assert "ld bc,256" in transform_asm
 
 # sys_now must retain fractional ticks and span the raw 32-bit clock wrap.
 assert "#if CLOCKS_PER_SEC != 32768UL" in SYS_SOURCE
-assert "u32_t elapsed = ticks - last_ticks;" in SYS_SOURCE
+# elapsed = ticks - last_ticks, all 32 bits (tests/unit/asm_ref runs both wraps)
+assert "\tsbc\thl, bc\n\tld\ta, e\n\tsbc\ta, d\n" in SYS_ASM
 assert "remainder += elapsed % CLOCKS_PER_SEC * 1000;" in SYS_SOURCE
 
 clock_hz = 32768

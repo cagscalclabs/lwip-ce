@@ -65,6 +65,17 @@ u16_t lwip_standard_chksum(const void *dataptr, int len);
 # define LWIP_CHKSUM_ALGORITHM 0
 #endif
 
+/* 16-bit one's-complement add with end-around carry. 0 only if both are 0. */
+#ifndef LWIP_CSUM_ADD16
+static u16_t
+inet_csum_add16(u16_t a, u16_t b)
+{
+  u32_t acc = (u32_t)a + b;
+  return (u16_t)FOLD_U32T(acc);
+}
+#define LWIP_CSUM_ADD16 inet_csum_add16
+#endif
+
 #if (LWIP_CHKSUM_ALGORITHM == 1) /* Version #1 */
 /**
  * lwip checksum
@@ -257,40 +268,31 @@ lwip_standard_chksum(const void *dataptr, int len)
 
 /** Parts of the pseudo checksum which are common to IPv4 and IPv6 */
 static u16_t
-inet_cksum_pseudo_base(struct pbuf *p, u8_t proto, u16_t proto_len, u32_t acc)
+inet_cksum_pseudo_base(struct pbuf *p, u8_t proto, u16_t proto_len, u16_t acc)
 {
   struct pbuf *q;
-  int swapped = 0;
+  u8_t swapped = 0;
 
   /* iterate through all pbuf in chain */
   for (q = p; q != NULL; q = q->next) {
     LWIP_DEBUGF(INET_DEBUG, ("inet_chksum_pseudo(): checksumming pbuf %p (has next %p) \n",
                              (void *)q, (void *)q->next));
-    acc += LWIP_CHKSUM(q->payload, q->len);
-    /*LWIP_DEBUGF(INET_DEBUG, ("inet_chksum_pseudo(): unwrapped lwip_chksum()=%"X32_F" \n", acc));*/
-    /* just executing this next line is probably faster that the if statement needed
-       to check whether we really need to execute it, and does no harm */
-    acc = FOLD_U32T(acc);
+    acc = LWIP_CSUM_ADD16(acc, LWIP_CHKSUM(q->payload, q->len));
     if (q->len % 2 != 0) {
       swapped = !swapped;
-      acc = SWAP_BYTES_IN_WORD(acc);
+      acc = lwip_htons(acc);
     }
     /*LWIP_DEBUGF(INET_DEBUG, ("inet_chksum_pseudo(): wrapped lwip_chksum()=%"X32_F" \n", acc));*/
   }
 
   if (swapped) {
-    acc = SWAP_BYTES_IN_WORD(acc);
+    acc = lwip_htons(acc);
   }
 
-  acc += (u32_t)lwip_htons((u16_t)proto);
-  acc += (u32_t)lwip_htons(proto_len);
-
-  /* Fold 32-bit sum to 16 bits
-     calling this twice is probably faster than if statements... */
-  acc = FOLD_U32T(acc);
-  acc = FOLD_U32T(acc);
+  acc = LWIP_CSUM_ADD16(acc, lwip_htons((u16_t)proto));
+  acc = LWIP_CSUM_ADD16(acc, lwip_htons(proto_len));
   LWIP_DEBUGF(INET_DEBUG, ("inet_chksum_pseudo(): pbuf chain lwip_chksum()=%"X32_F"\n", acc));
-  return (u16_t)~(acc & 0xffffUL);
+  return (u16_t)~acc;
 }
 
 #if LWIP_IPV4
@@ -310,18 +312,9 @@ u16_t
 inet_chksum_pseudo(struct pbuf *p, u8_t proto, u16_t proto_len,
                    const ip4_addr_t *src, const ip4_addr_t *dest)
 {
-  u32_t acc;
-  u32_t addr;
-
-  addr = ip4_addr_get_u32(src);
-  acc = (addr & 0xffffUL);
-  acc = (u32_t)(acc + ((addr >> 16) & 0xffffUL));
-  addr = ip4_addr_get_u32(dest);
-  acc = (u32_t)(acc + (addr & 0xffffUL));
-  acc = (u32_t)(acc + ((addr >> 16) & 0xffffUL));
-  /* fold down to 16 bits */
-  acc = FOLD_U32T(acc);
-  acc = FOLD_U32T(acc);
+  /* Each address is two 16-bit words, already in network order. */
+  u16_t acc = LWIP_CSUM_ADD16(LWIP_CHKSUM(src, sizeof(*src)),
+                              LWIP_CHKSUM(dest, sizeof(*dest)));
 
   return inet_cksum_pseudo_base(p, proto, proto_len, acc);
 }

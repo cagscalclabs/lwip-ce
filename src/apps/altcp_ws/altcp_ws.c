@@ -158,6 +158,30 @@ static void ws_base64_encode16(const uint8_t *in, char out[25])
  * Lower-layer callback helpers
  * ---------------------------------------------------------------------- */
 
+/* XOR len bytes with the 4-byte masking key (RFC 6455 section 5.3), from the
+ * start of a payload. dst may equal src. */
+static void altcp_ws_mask(uint8_t *dst, const uint8_t *src,
+                          const uint8_t *mask, u16_t len)
+{
+    const uint8_t m0 = mask[0], m1 = mask[1], m2 = mask[2], m3 = mask[3];
+
+    for (; len >= 4u; len = (u16_t)(len - 4u))
+    {
+        dst[0] = src[0] ^ m0;
+        dst[1] = src[1] ^ m1;
+        dst[2] = src[2] ^ m2;
+        dst[3] = src[3] ^ m3;
+        dst += 4;
+        src += 4;
+    }
+    if (len > 0u)
+        dst[0] = src[0] ^ m0;
+    if (len > 1u)
+        dst[1] = src[1] ^ m1;
+    if (len > 2u)
+        dst[2] = src[2] ^ m2;
+}
+
 static void altcp_ws_setup_callbacks(struct altcp_pcb *conn,
                                      struct altcp_pcb *inner)
 {
@@ -299,9 +323,7 @@ static void altcp_ws_send_pong(struct altcp_pcb *conn,
     {
         /* Copy the ping payload into place, then mask it there. */
         pbuf_copy_partial(state->rx, frame + 6u, payload_len, hdr_size);
-        const uint8_t *mask = &frame[2];
-        for (u16_t i = 0; i < payload_len; i++)
-            frame[6u + i] ^= mask[i & 3u];
+        altcp_ws_mask(frame + 6u, frame + 6u, &frame[2], (u16_t)payload_len);
     }
 
     altcp_write(conn->inner_conn, frame, (u16_t)(6u + payload_len),
@@ -612,8 +634,7 @@ static err_t altcp_ws_lower_recv_process(struct altcp_pcb *conn,
                     uint8_t mask[4];
                     pbuf_copy_partial(p, mask, 4, (u16_t)(hdr_size - 4u));
                     uint8_t *d = (uint8_t *)pay->payload;
-                    for (u16_t i = 0u; i < (u16_t)payload_len; i++)
-                        d[i] ^= mask[i & 3u];
+                    altcp_ws_mask(d, d, mask, (u16_t)payload_len);
                 }
 
                 if (!state->rx_app)
@@ -944,12 +965,17 @@ static err_t altcp_ws_write(struct altcp_pcb *conn, const void *dataptr,
     }
 
     /* Masked payload */
-    const uint8_t *mask = &frame[hdr_end];
-    const uint8_t *src  = (const uint8_t *)dataptr;
-    uint8_t       *dst  = &frame[hdr_end + 4u];
-    for (u16_t i = 0u; i < len; i++)
-        dst[i] = src[i] ^ mask[i & 3u];
+    altcp_ws_mask(&frame[hdr_end + 4u], (const uint8_t *)dataptr,
+                  &frame[hdr_end], len);
 
+    /* Nagle would send the full segments of a longer frame and hold its tail
+     * until the peer's delayed ACK, tens of ms per message, so it is off while
+     * such a frame goes out. Shorter frames keep it: a burst of them is merged
+     * instead of using one queue entry each. */
+    const bool skip_nagle = frame_size > altcp_mss(conn->inner_conn) &&
+                            !altcp_nagle_disabled(conn->inner_conn);
+    if (skip_nagle)
+        altcp_nagle_disable(conn->inner_conn);
     e = altcp_write(conn->inner_conn, frame, frame_size, TCP_WRITE_FLAG_COPY);
     if (e == ERR_OK)
     {
@@ -957,6 +983,8 @@ static err_t altcp_ws_write(struct altcp_pcb *conn, const void *dataptr,
         /* Track overhead: we sent frame_size bytes, app sent len bytes */
         state->overhead_bytes_adjust += (int)frame_size - (int)len;
     }
+    if (skip_nagle)
+        altcp_nagle_enable(conn->inner_conn);
 
     mem_free(frame);
     return e;
