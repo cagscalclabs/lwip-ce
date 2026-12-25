@@ -693,15 +693,17 @@ static void cycle_timer_defaults(void)
     timer_IntAcknowledge = TIMER3_STATUS_BITS;
 }
 
-/* Every exit from main(): timer 3 back to defaults, then lwip_stop(). Safe
- * even when lwip_start() failed: after a failed load every export is a no-op
+/* Every exit from main(): timer 3 back to defaults, then lwip_stop(). Call it
+ * BEFORE the exit screen's key wait, never after: if the calculator powers
+ * down (APD) on that screen, TI-OS resumes at the home screen without
+ * returning to main(), and anything after the wait never runs. Safe even when
+ * lwip_start() failed: after a failed load every export is a no-op
  * (docs/developing.rst), and for a stack that never started lwip_stop()
  * does nothing. */
-static int timing_exit(int status)
+static void timing_shutdown(void)
 {
     cycle_timer_defaults();
     lwip_stop();
-    return status;
 }
 
 static void cycle_timer_reset(void)
@@ -2011,9 +2013,10 @@ int main(void)
                (unsigned int)lwip_get_start_errno(),
                start_error ? start_error : "unknown");
         printf("Runtime: %u\n", (unsigned int)lwip_start_last_error());
+        timing_shutdown();
         printf("Press any key");
         os_GetKey();
-        return timing_exit(1);
+        return 1;
     }
 
     /* This unattended hardware profile can run for well beyond TI-OS's APD
@@ -2053,9 +2056,10 @@ int main(void)
             os_EnableAPD();
             os_ClrHome();
             printf("Cycle counter stopped\n");
+            timing_shutdown();
             printf("Press any key");
             os_GetKey();
-            return timing_exit(1);
+            return 1;
         }
     }
 
@@ -2183,6 +2187,9 @@ int main(void)
     timing_logf("tls_timing,end\n");
     timing_log_end();
     os_EnableAPD();
+    /* Measurements are over and the log is closed: stop the stack before the
+     * summary screen, which may sit until APD (see timing_shutdown). */
+    timing_shutdown();
 
     {
         /* Holm across every test of the graded rows (two per class pair);
@@ -2222,10 +2229,10 @@ int main(void)
         if (control_seen)
             printf("\nControl: %s", control_ok ? "detected" : "NOT DETECTED");
         /* The run's only wait: this is its summary, and TLSTMLOG is already
-         * closed and archived. */
+         * closed and archived. The stack is stopped first (timing_shutdown). */
         printf("\nPress any key");
         os_GetKey();
     }
 
-    return timing_exit(0);
+    return 0;
 }
