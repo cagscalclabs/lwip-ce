@@ -653,14 +653,22 @@ static bool sntp_set(void *arg)
 
 static void test_sntp(void)
 {
-    char reply[32];
+    char reply[64] = "no answer";
     long skew;
-    lwip_request_services(LWIP_SOCKET_SVC_SNTP, 30000);
-    if (!check("sntp time set", pump(sntp_set, NULL, 40000))) return;
+    bool set, two_servers;
+    /* The host plays the NTP servers: the first request meets silence, the
+     * second only forged replies, later ones (30 s, 45 s) the genuine reply. */
+    if (!check("sntp local servers", host_call("sntp-lab", NULL, 0, 15000))) return;
+    lwip_request_services(LWIP_SOCKET_SVC_SNTP, 60000);
+    set = pump(sntp_set, NULL, 60000);
+    two_servers = host_call("sntp-lab-result", reply, sizeof(reply), 10000);
+    note("  sntp %s", reply);
+    if (!check("sntp time set", set)) return;
+    check("sntp moves on from a silent server", two_servers);
     if (!host_call("time", reply, sizeof(reply), 5000)) return;
     skew = (long)lwip_sntp_get_unix_time() - atol(reply);
     note("  sntp skew %ld s", skew);
-    check("sntp clock within 5 minutes of host", skew > -300 && skew < 300);
+    check("sntp ignores forged replies, clock within 5 minutes of host", skew > -300 && skew < 300);
 }
 
 int main(void)

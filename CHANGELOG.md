@@ -245,3 +245,13 @@ Fixes from a Claude Mythos/Opus audit of the TLS stack:
 - `tls_cipher_decrypt` validates blob IV/tag lengths for the algorithm.
 - Signing runs inside the crypto guard; ML-KEM keygen no longer uses 1.2 KB of stack.
 - Optimized X25519, P-256, and P-384 assembly using faster field arithmetic, shared multiplication and squaring kernels, precomputed tables, and improved fast-RAM utilization, reducing X25519 ECDH runtime by ~42%, P-256 verification by ~18%, and P-384 verification by ~24%, while preserving constant-time execution for secret-bearing operations. Optimizations by Claude Mythos/Opus workflows, and GPT 6.3 Astra. Constant time profiling, ACVP testing, and unit tests remain green.
+
+
+## v4.0.5
+- (Fix) Time sync no longer depends on one NTP server answering. lwIP-CE uses `0.pool.ntp.org` through `3.pool.ntp.org`, moves to the next one after 15 seconds of silence, and backs off once all of them have failed (RFC 4330). Previously one unresponsive server could leave the clock unset, and TLS connections waiting for it failed.
+- (Fix) Security: NTP replies must echo a random 64-bit value from the request. Forged, replayed and late replies are ignored, including forged Kiss-o'-Death packets, as are replies from servers that report an unsynchronized clock.
+- (Fix) A DNS answer that arrives after SNTP has stopped no longer restarts it.
+- Faster networking, measured in emulation: TCP download 26 to 36 KiB/s, TCP upload 27 to 33 KiB/s, TLS download 6 to 13 KiB/s with AES-GCM and 5 to 9 KiB/s with AES-CCM. TLS handshake times are unchanged.
+- Faster AES: AES-128-GCM encryption is 2.9x faster, GCM verification 3.8x, and CBC encryption 1.5x. Details in `CONVERSION.md`.
+- WebSocket frames longer than one TCP segment are sent without Nagle delays.
+- The library is now built with link-time optimization.

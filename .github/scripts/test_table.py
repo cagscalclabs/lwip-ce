@@ -140,7 +140,7 @@ NET_GUARD_ROWS = {
     "half-close connect", "hold connect", "igmp join",
     "ipv6 link-local preferred", "keyupdate session", "loopback listen",
     "loopback perf listen", "pbuf_alloc pool chain", "raw tcp download connect",
-    "raw_new ICMP", "server listen", "sntp time set", "tcp download connect",
+    "raw_new ICMP", "server listen", "sntp local servers", "sntp time set", "tcp download connect",
     "tcp upload connect", "tls bulk session", "tls upload session",
     "udp blast bind", "udp connect", "udp_new + bind",
     "ws throughput session",

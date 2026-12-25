@@ -1371,7 +1371,7 @@ static lwip_error_t apply_service_flags(struct netif *n, uint8_t svc_flags)
 #endif
 #if LWIP_DNS
         /* Wait for DNS to be configured (populated by DHCP) before starting
-         * SNTP — otherwise the pool.ntp.org hostname lookup fails silently. */
+         * SNTP — otherwise the NTP server name lookup fails silently. */
         if (!dns_has_configured_server())
         {
             return LWIP_OK;

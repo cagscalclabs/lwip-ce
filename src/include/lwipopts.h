@@ -46,7 +46,11 @@ uint16_t lwip_ce_csum_add(uint16_t a, uint16_t b);
 #define LWIP_DHCP_GET_NTP_SRV 1
 #define SNTP_GET_SERVERS_FROM_DHCP 1
 #define SNTP_SERVER_DNS LWIP_DNS
-#define SNTP_SERVER_ADDRESS "pool.ntp.org"
+/* Each name resolves to different servers, so one that never answers costs a
+ * single receive timeout instead of the whole time sync. */
+#define SNTP_MAX_SERVERS 4
+#define SNTP_SERVER_ADDRESSES \
+    {"0.pool.ntp.org", "1.pool.ntp.org", "2.pool.ntp.org", "3.pool.ntp.org"}
 #define SNTP_STARTUP_DELAY 0
 
 #define LWIP_NUM_NETIF_CLIENT_DATA (LWIP_MDNS_RESPONDER)
@@ -378,5 +382,17 @@ uint32_t lwip_ce_rand(void);
 /* Use the wrapper function that applies timezone and DST offsets */
 extern void lwip_sntp_set_time(uint32_t seconds);
 #define SNTP_SET_SYSTEM_TIME(sec) lwip_sntp_set_time((uint32_t)(sec))
+
+/* Accept only a reply that echoes the request's transmit timestamp. The server
+ * never interprets that field, so it carries 64 random bits: a sender that
+ * cannot see the request cannot forge a reply, and the RTC is not disclosed. */
+#define SNTP_CHECK_RESPONSE 3
+void lwip_ce_sntp_nonce(uint32_t nonce[2]);
+#define SNTP_GET_SYSTEM_TIME_NTP(sec, frac) do { \
+        uint32_t nonce_[2]; \
+        lwip_ce_sntp_nonce(nonce_); \
+        (sec) = (int32_t)nonce_[0]; \
+        (frac) = nonce_[1]; \
+    } while (0)
 
 #endif // LWIP_LWIPOPTS_H

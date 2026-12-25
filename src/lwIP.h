@@ -54,7 +54,7 @@ extern "C" {
 #define LWIP_CE_VERSION_MAJOR 4
 #define LWIP_CE_VERSION_MINOR 0
 #define LWIP_CE_VERSION_PATCH 4
-#define LWIP_CE_VERSION_STRING "4.0.4"
+#define LWIP_CE_VERSION_STRING "4.0.5"
 
 struct netif;
 struct tcp_pcb;

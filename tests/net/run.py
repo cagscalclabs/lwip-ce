@@ -16,6 +16,7 @@ exist with 192.168.84.1/24, as .github/scripts/run_nettests.py sets it up.
 from __future__ import annotations
 
 import argparse
+import atexit
 import base64
 import hashlib
 import http.client
@@ -1028,6 +1029,72 @@ class Control:
                 return hits[-1]
             time.sleep(0.2)
         return f"ERR no {kind} {what} seen ({len(self.sniffed)} captured)"
+
+    def cmd_sntp_lab(self) -> str:
+        """Answer the calc's NTP requests, and the DNS lookups that lead to
+        them, here instead of letting them out.
+
+        The first request meets silence, the second only forged replies, and
+        every later one the genuine reply. A client that accepts a forgery is
+        satisfied for an hour, so its clock stays a year ahead."""
+        from scapy.all import AsyncSniffer
+        self.sntp_requests: list[str] = []
+        atexit.register(self.sntp_lab_stop)
+        for port in ("53", "123"):
+            subprocess.run(["iptables", "-t", "raw", "-I", "PREROUTING", *self.SNTP_DROP, port], check=True)
+        ready = threading.Event()
+        self.sntp_sniffer = AsyncSniffer(iface=IFACE, prn=self.sntp_answer, store=False,
+                                         filter=f"src host {CALC} and udp and (dst port 53 or dst port 123)",
+                                         started_callback=ready.set)
+        self.sntp_sniffer.start()
+        return "OK" if ready.wait(10) else "ERR sniffer did not start"
+
+    SNTP_DROP = ["-i", IFACE, "-p", "udp", "-j", "DROP", "--dport"]
+
+    def sntp_answer(self, pkt):
+        from scapy.all import DNS, DNSRR, IP, UDP, Ether, Raw, sendp
+        if DNS in pkt:
+            # N.pool.ntp.org lives at 198.18.0.N, any other name at .255.
+            name = pkt[DNS].qd[0].qname
+            host = int(name[:1]) if name[:1].isdigit() else 255
+            answer = DNS(id=pkt[DNS].id, qr=1, rd=1, ra=1, qd=pkt[DNS].qd,
+                         an=DNSRR(rrname=name, ttl=300, rdata=f"198.18.0.{host}"))
+            sendp(Ether(src=pkt[Ether].dst, dst=pkt[Ether].src) / IP(src=pkt[IP].dst, dst=CALC) /
+                  UDP(sport=53, dport=pkt[UDP].sport) / answer, iface=IFACE, verbose=False)
+            return
+        self.sntp_requests.append(pkt[IP].dst)
+        count = len(self.sntp_requests)
+        if count == 1:
+            return
+        nonce = bytes(pkt[UDP].payload)[40:48]
+        other = bytes([nonce[0] ^ 1]) + nonce[1:]
+        ntp_now = int(time.time()) + 2208988800
+        wrong = ntp_now + 365 * 86400
+
+        def reply(when: int, echo: bytes = nonce, flags: int = 0x24, stratum: int = 2,
+                  src: str = pkt[IP].dst, sport: int = 123):
+            body = struct.pack("!BBbbIII8x8sII4s4x", flags, stratum, 6, -20, 0, 0, 0, echo,
+                               when & 0xFFFFFFFF, 0, struct.pack("!I", when & 0xFFFFFFFF))
+            return (Ether(src=pkt[Ether].dst, dst=pkt[Ether].src) / IP(src=src, dst=CALC) /
+                    UDP(sport=sport, dport=pkt[UDP].sport) / Raw(body))
+
+        forged = [
+            reply(wrong, echo=other), reply(wrong, echo=bytes(8)),
+            reply(wrong, echo=other, stratum=0),  # Kiss-o'-Death
+            reply(wrong, src="198.51.100.7"), reply(wrong, sport=124),
+            reply(wrong, flags=0xE4)]             # server not synchronized
+        sendp(forged if count == 2 else reply(ntp_now), iface=IFACE, verbose=False)
+
+    def sntp_lab_stop(self):
+        atexit.unregister(self.sntp_lab_stop)
+        for port in ("53", "123"):
+            subprocess.run(["iptables", "-t", "raw", "-D", "PREROUTING", *self.SNTP_DROP, port], check=False)
+
+    def cmd_sntp_lab_result(self) -> str:
+        self.sntp_lab_stop()
+        self.sntp_sniffer.stop()
+        servers = " ".join(self.sntp_requests)
+        return ("OK " if len(set(self.sntp_requests)) >= 2 else "ERR ") + f"asked {servers or 'nobody'}"
 
     def cmd_acd_claim(self, ip: str) -> str:
         self.claimed.add(ip)

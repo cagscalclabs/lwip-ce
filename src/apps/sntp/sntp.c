@@ -108,6 +108,7 @@
 
 #define SNTP_OFFSET_STRATUM         1
 #define SNTP_STRATUM_KOD            0x00
+#define SNTP_STRATUM_MAX            15 /* 16 and above: not synchronized */
 
 #define SNTP_OFFSET_ORIGINATE_TIME  24
 #define SNTP_OFFSET_RECEIVE_TIME    32
@@ -249,6 +250,8 @@ static u8_t sntp_set_servers_from_dhcp;
 #if SNTP_SUPPORT_MULTIPLE_SERVERS
 /** The currently used server (initialized to 0) */
 static u8_t sntp_current_server;
+/** Servers tried back to back since the last valid response */
+static u8_t sntp_quick_switches;
 #else /* SNTP_SUPPORT_MULTIPLE_SERVERS */
 #define sntp_current_server 0
 #endif /* SNTP_SUPPORT_MULTIPLE_SERVERS */
@@ -400,6 +403,8 @@ sntp_retry(void *arg)
  * If Kiss-of-Death is received (or another packet parsing error),
  * try the next server or retry the current server and increase the retry
  * timeout if only one server is available.
+ * Once every server had its turn without a valid response, the network is the
+ * likely culprit: keep rotating, but back off as RFC 4330 section 10 asks.
  * (implicitly, SNTP_MAX_SERVERS > 1)
  *
  * @param arg is unused (only necessary to conform to sys_timeout)
@@ -409,6 +414,9 @@ sntp_try_next_server(void *arg)
 {
   u8_t old_server, i;
   LWIP_UNUSED_ARG(arg);
+
+  /* after a Kiss-of-Death the receive timeout is still pending */
+  sys_untimeout(sntp_try_next_server, NULL);
 
   old_server = sntp_current_server;
   for (i = 0; i < SNTP_MAX_SERVERS - 1; i++) {
@@ -425,17 +433,21 @@ sntp_try_next_server(void *arg)
         || (sntp_servers[sntp_current_server].name != NULL)
 #endif
        ) {
+      if (sntp_quick_switches >= SNTP_MAX_SERVERS - 1) {
+        break;
+      }
+      sntp_quick_switches++;
       LWIP_DEBUGF(SNTP_DEBUG_STATE, ("sntp_try_next_server: Sending request to server %"U16_F"\n",
                                      (u16_t)sntp_current_server));
-      /* new server: reset retry timeout */
-      SNTP_RESET_RETRY_TIMEOUT();
       /* instantly send a request to the next server */
       sntp_request(NULL);
       return;
     }
   }
-  /* no other valid server found */
-  sntp_current_server = old_server;
+  if (i == SNTP_MAX_SERVERS - 1) {
+    /* no other valid server found */
+    sntp_current_server = old_server;
+  }
   sntp_retry(NULL);
 }
 
@@ -481,22 +493,34 @@ sntp_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr,
       if (((sntp_opmode == SNTP_OPMODE_POLL)       && (mode == SNTP_MODE_SERVER)) ||
           ((sntp_opmode == SNTP_OPMODE_LISTENONLY) && (mode == SNTP_MODE_BROADCAST))) {
         stratum = pbuf_get_at(p, SNTP_OFFSET_STRATUM);
+        pbuf_copy_partial(p, &timestamps, sizeof(timestamps), SNTP_OFFSET_TIMESTAMPS);
 
+#if SNTP_CHECK_RESPONSE >= 2
+        /* check originate_timetamp against sntp_last_timestamp_sent, before
+         * anything else in the packet is believed, Kiss-of-Death included */
+        if ((sntp_opmode == SNTP_OPMODE_POLL) &&
+            (((sntp_last_timestamp_sent.sec == 0) && (sntp_last_timestamp_sent.frac == 0)) ||
+             timestamps.orig.sec != sntp_last_timestamp_sent.sec ||
+             timestamps.orig.frac != sntp_last_timestamp_sent.frac)) {
+          LWIP_DEBUGF(SNTP_DEBUG_WARN,
+                      ("sntp_recv: Invalid originate timestamp in response\n"));
+        } else
+#endif /* SNTP_CHECK_RESPONSE >= 2 */
         if (stratum == SNTP_STRATUM_KOD) {
           /* Kiss-of-death packet. Use another server or increase UPDATE_DELAY. */
           err = SNTP_ERR_KOD;
           LWIP_DEBUGF(SNTP_DEBUG_STATE, ("sntp_recv: Received Kiss-of-Death\n"));
         } else {
-          pbuf_copy_partial(p, &timestamps, sizeof(timestamps), SNTP_OFFSET_TIMESTAMPS);
-#if SNTP_CHECK_RESPONSE >= 2
-          /* check originate_timetamp against sntp_last_timestamp_sent */
-          if (timestamps.orig.sec != sntp_last_timestamp_sent.sec ||
-              timestamps.orig.frac != sntp_last_timestamp_sent.frac) {
-            LWIP_DEBUGF(SNTP_DEBUG_WARN,
-                        ("sntp_recv: Invalid originate timestamp in response\n"));
+#if SNTP_CHECK_RESPONSE >= 3
+          u8_t li_vn_mode = pbuf_get_at(p, SNTP_OFFSET_LI_VN_MODE);
+          if (((li_vn_mode & SNTP_LI_MASK) == SNTP_LI_ALARM_CONDITION) ||
+              ((li_vn_mode & SNTP_VERSION_MASK) == 0) ||
+              (stratum > SNTP_STRATUM_MAX) ||
+              ((timestamps.xmit.sec == 0) && (timestamps.xmit.frac == 0))) {
+            LWIP_DEBUGF(SNTP_DEBUG_WARN, ("sntp_recv: Server is not synchronized\n"));
           } else
-#endif /* SNTP_CHECK_RESPONSE >= 2 */
-            /* @todo: add code for SNTP_CHECK_RESPONSE >= 3 and >= 4 here */
+#endif /* SNTP_CHECK_RESPONSE >= 3 */
+            /* @todo: add code for SNTP_CHECK_RESPONSE >= 4 here */
           {
             /* correct answer */
             err = ERR_OK;
@@ -520,6 +544,13 @@ sntp_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr,
 
   pbuf_free(p);
 
+#if SNTP_CHECK_RESPONSE >= 2
+  if ((err == ERR_OK) || (err == SNTP_ERR_KOD)) {
+    /* each request is answered once, a duplicate must not match again */
+    memset(&sntp_last_timestamp_sent, 0, sizeof(sntp_last_timestamp_sent));
+  }
+#endif /* SNTP_CHECK_RESPONSE >= 2 */
+
   if (err == ERR_OK) {
     /* correct packet received: process it it */
     sntp_process(&timestamps);
@@ -536,6 +567,9 @@ sntp_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr,
 
       /* Correct response, reset retry timeout */
       SNTP_RESET_RETRY_TIMEOUT();
+#if SNTP_SUPPORT_MULTIPLE_SERVERS
+      sntp_quick_switches = 0;
+#endif /* SNTP_SUPPORT_MULTIPLE_SERVERS */
 
       sntp_update_delay = (u32_t)SNTP_UPDATE_DELAY;
       sys_timeout(sntp_update_delay, sntp_request, NULL);
@@ -603,6 +637,11 @@ sntp_dns_found(const char *hostname, const ip_addr_t *ipaddr, void *arg)
 {
   LWIP_UNUSED_ARG(hostname);
   LWIP_UNUSED_ARG(arg);
+
+  if (sntp_pcb == NULL) {
+    /* stopped while the name was being resolved */
+    return;
+  }
 
   if (ipaddr != NULL) {
     /* Address resolved, send request */
@@ -674,7 +713,19 @@ sntp_init(void)
   /* LWIP_ASSERT_CORE_LOCKED(); is checked by udp_new() */
   LWIP_DEBUGF(SNTP_DEBUG_TRACE, ("sntp_init: SNTP initialised\n"));
 
-#ifdef SNTP_SERVER_ADDRESS
+#ifdef SNTP_SERVER_ADDRESSES
+#if SNTP_SERVER_DNS
+  {
+    static const char *const names[] = SNTP_SERVER_ADDRESSES;
+    u8_t i;
+    for (i = 0; i < LWIP_ARRAYSIZE(names); i++) {
+      sntp_setservername(i, names[i]);
+    }
+  }
+#else
+#error SNTP_SERVER_ADDRESSES strings not supported SNTP_SERVER_DNS==0
+#endif
+#elif defined(SNTP_SERVER_ADDRESS)
 #if SNTP_SERVER_DNS
   sntp_setservername(0, SNTP_SERVER_ADDRESS);
 #else
@@ -690,6 +741,9 @@ sntp_init(void)
 
       if (sntp_opmode == SNTP_OPMODE_POLL) {
         SNTP_RESET_RETRY_TIMEOUT();
+#if SNTP_SUPPORT_MULTIPLE_SERVERS
+        sntp_quick_switches = 0;
+#endif /* SNTP_SUPPORT_MULTIPLE_SERVERS */
 #if SNTP_STARTUP_DELAY
         sys_timeout((u32_t)SNTP_STARTUP_DELAY_FUNC, sntp_request, NULL);
 #else

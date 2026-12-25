@@ -124,6 +124,9 @@ def kill_namespace_processes(ns: NetworkNamespace) -> list[str]:
     # source port; every boot from the snapshot reuses that port, so a rule
     # left behind silently drops every later case. Setup never uses INPUT.
     command(["ip", "netns", "exec", ns.name, "iptables", "-F", "INPUT"], check=False, capture=True)
+    # Likewise the raw suite's local NTP server keeps requests from leaving.
+    command(["ip", "netns", "exec", ns.name, "iptables", "-t", "raw", "-F", "PREROUTING"],
+            check=False, capture=True)
     return pids
 
 

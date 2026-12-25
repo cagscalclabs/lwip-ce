@@ -76,6 +76,8 @@
 /** Set this to 1 to support DNS names (or IP address strings) to set sntp servers
  * One server address/name can be defined as default if SNTP_SERVER_DNS == 1:
  * \#define SNTP_SERVER_ADDRESS "pool.ntp.org"
+ * Several defaults, at most SNTP_MAX_SERVERS, are given as an initializer:
+ * \#define SNTP_SERVER_ADDRESSES {"0.pool.ntp.org", "1.pool.ntp.org"}
  */
 #if !defined SNTP_SERVER_DNS || defined __DOXYGEN__
 #define SNTP_SERVER_DNS            0
@@ -100,8 +102,8 @@
  *        response comes from the server we sent the request to.
  * - >= 2 to check returned Originate Timestamp against Transmit Timestamp
  *        sent to the server (to ensure response to older request).
- * - >= 3 @todo: discard reply if any of the VN, Stratum, or Transmit Timestamp
- *        fields is 0 or the Mode field is not 4 (unicast) or 5 (broadcast).
+ * - >= 3 to discard a reply whose server is not synchronized (LI is 3 or the
+ *        Stratum is above 15) or whose VN or Transmit Timestamp is 0.
  * - >= 4 @todo: to check that the Root Delay and Root Dispersion fields are each
  *        greater than or equal to 0 and less than infinity, where infinity is
  *        currently a cozy number like one second. This check avoids using a

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <usbdrvce.h>
+#include "../tls/includes/random.h"
 
 #if CLOCKS_PER_SEC != 32768UL
 #error "sys_now requires the CE 32768 Hz monotonic clock"
@@ -49,4 +50,18 @@ void sys_init(void)
 u32_t lwip_ce_rand(void)
 {
     return (u32_t)random();
+}
+
+/* 64 unpredictable bits, never all zero: zero marks "no request outstanding"
+ * in sntp.c. The clock is often set before the TLS generator has gathered its
+ * entropy, hence the fallback. */
+void lwip_ce_sntp_nonce(uint32_t nonce[2])
+{
+    if (tls_random_bytes(nonce, 2 * sizeof(nonce[0])) == NULL)
+    {
+        /* random() returns 31 bits */
+        nonce[0] = lwip_ce_rand() ^ (lwip_ce_rand() << 16);
+        nonce[1] = lwip_ce_rand() ^ (lwip_ce_rand() << 16);
+    }
+    nonce[1] |= 1;
 }
