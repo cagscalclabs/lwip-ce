@@ -1147,8 +1147,12 @@ class UtunHost:
         import subprocess
 
         net, uplink = self.net, self.uplink
-        main_rules = privileged("pfctl", "-sn").stdout
-        anchor = f"{select_pf_nat_anchor(main_rules)}-{secrets.token_hex(8)}"
+        # Create and configure the utun BEFORE reading PF rules.  Bringing
+        # an interface up fires a network-change notification; firewalls like
+        # Murus react by reloading their PF ruleset, which silently removes
+        # any nat-anchor line that was injected before this point.  By doing
+        # the interface work first we can re-read the rules afterwards and
+        # repair them if necessary.
         try:
             self.tun, tun_name = open_utun()
         except PermissionError:
@@ -1188,6 +1192,20 @@ class UtunHost:
             raise RuntimeError(f"route to {client_ip} uses "
                                f"{current_route or 'no interface'}, "
                                f"expected {tun_name}")
+
+        # Give any firewall that reacts to the interface-up event 300 ms to
+        # finish reloading before we read and patch the NAT ruleset.
+        time.sleep(0.3)
+        main_rules = privileged("pfctl", "-sn").stdout
+        if not any('"com.apple/*"' in line
+                   for line in main_rules.splitlines()
+                   if line.strip().startswith("nat-anchor ")):
+            LOG.info('nat-anchor "com.apple/*" absent after interface setup '
+                     '(firewall reloaded); re-injecting')
+            new_nat = main_rules.rstrip('\n') + '\nnat-anchor "com.apple/*"\n'
+            privileged("pfctl", "-N", "-f", "-", input=new_nat)
+            main_rules = privileged("pfctl", "-sn").stdout
+        anchor = f"{select_pf_nat_anchor(main_rules)}-{secrets.token_hex(8)}"
 
         rule = f"nat on {uplink} from {client_ip} to any -> ({uplink})\n"
         LOG.info("Interface %s: %s -> %s; route via %s; uplink %s",

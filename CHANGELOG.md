@@ -247,6 +247,11 @@ Fixes from a Claude Mythos/Opus audit of the TLS stack:
 - Optimized X25519, P-256, and P-384 assembly using faster field arithmetic, shared multiplication and squaring kernels, precomputed tables, and improved fast-RAM utilization, reducing X25519 ECDH runtime by ~42%, P-256 verification by ~18%, and P-384 verification by ~24%, while preserving constant-time execution for secret-bearing operations. Optimizations by Claude Mythos/Opus workflows, and GPT 6.3 Astra. Constant time profiling, ACVP testing, and unit tests remain green.
 
 
+## v4.0.6
+- The ACM bridge no longer calls `tcdrain()` after each frame write. Frames are written non-blocking with a partial-write loop; a 2-second deadline raises an error only if the serial output buffer stays full for the entire window. This eliminates per-frame write serialization and significantly improves throughput to the calculator.
+- The ACM bridge no longer clamps TCP MSS to 360 bytes. Full-MTU TCP frames work now that the calculator reassembles them from the byte stream using the length-prefix framing added in v4.0.4.
+
+
 ## v4.0.5
 - (Fix) Time sync no longer depends on one NTP server answering. lwIP-CE uses `0.pool.ntp.org` through `3.pool.ntp.org`, moves to the next one after 15 seconds of silence, and backs off once all of them have failed (RFC 4330). Previously one unresponsive server could leave the clock unset, and TLS connections waiting for it failed.
 - (Fix) Security: NTP replies must echo a random 64-bit value from the request. Forged, replayed and late replies are ignored, including forged Kiss-o'-Death packets, as are replies from servers that report an unsynchronized clock.
