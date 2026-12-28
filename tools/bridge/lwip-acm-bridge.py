@@ -297,27 +297,30 @@ def frame_wire(frame: bytes) -> bytes:
 
 
 def write_frame(fd: int, frame: bytes) -> None:
-    """Send a whole frame and drain it before queuing the next frame."""
+    """Write a length-prefixed frame to the serial fd without blocking.
+
+    The calculator reassembles frames from the byte stream using the
+    2-byte length prefix, so a frame may safely span multiple USB transfers.
+    We loop on partial writes (non-blocking fd) and do NOT call tcdrain():
+    draining per-frame was needed when each transfer boundary was a frame
+    boundary, but with reassembly in place it only serialises writes
+    unnecessarily and kills throughput.
+    """
     wire = frame_wire(frame)
     n = len(frame)
-
+    sent = 0
     deadline = time.monotonic() + 2.0
-    while True:
+    while sent < len(wire):
         try:
-            written = os.write(fd, wire)
-            break
+            written = os.write(fd, wire[sent:])
+            sent += written
         except BlockingIOError:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise SerialFrameWriteError(
                     f"serial output stayed full for 2s while sending "
-                    f"a {n}-byte frame") from None
+                    f"a {n}-byte frame ({sent}/{len(wire)} bytes sent)") from None
             select.select([], [fd], [], min(remaining, 0.2))
-    if written != len(wire):
-        raise SerialFrameWriteError(
-            f"short serial write: {written}/{len(wire)} bytes; "
-            "the calculator may have received a partial Ethernet frame")
-    termios.tcdrain(fd)
 
 
 class TtyLink:
@@ -1074,61 +1077,6 @@ def utun_read(sock) -> bytes | None:
     return data[4:] if len(data) > 4 else None
 
 
-ACM_SAFE_MSS = 360
-
-
-def clamp_tcp_mss(frame: bytes, limit: int = ACM_SAFE_MSS) -> tuple[bytes, int | None]:
-    """Limit the calculator's SYN MSS so inbound ACM frames stay below 512 B.
-
-    macOS's serial driver may split a larger write into USB transfers. The
-    calculator currently treats each completed transfer as one Ethernet
-    frame, so a server's 512-byte TCP payload (566-byte Ethernet frame) can
-    be lost at this link. A 360-byte MSS leaves room even for maximal IPv4
-    and TCP option headers within a 512-byte Ethernet frame.
-    """
-    if len(frame) < 14 + 20 + 20 or frame[12:14] != b"\x08\x00" or \
-            frame[14] >> 4 != 4 or frame[23] != 6:
-        return frame, None
-    ihl = (frame[14] & 15) * 4
-    total = (frame[16] << 8) | frame[17]
-    tcp_at = 14 + ihl
-    if (ihl < 20 or total < ihl + 20 or len(frame) < 14 + total or
-            frame[20] & 0x3f or frame[21] or len(frame) < tcp_at + 20 or
-            not frame[tcp_at + 13] & 0x02):
-        return frame, None
-    tcp_header = (frame[tcp_at + 12] >> 4) * 4
-    if tcp_header < 20 or tcp_header > total - ihl:
-        return frame, None
-
-    pos = tcp_at + 20
-    end = tcp_at + tcp_header
-    while pos < end:
-        kind = frame[pos]
-        if kind == 0:              # end of options
-            break
-        if kind == 1:              # NOP
-            pos += 1
-            continue
-        if pos + 2 > end:
-            break
-        length = frame[pos + 1]
-        if length < 2 or pos + length > end:
-            break
-        if kind == 2 and length == 4:
-            old = (frame[pos + 2] << 8) | frame[pos + 3]
-            if old <= limit:
-                return frame, None
-            changed = bytearray(frame)
-            changed[pos + 2:pos + 4] = limit.to_bytes(2, "big")
-            changed[tcp_at + 16:tcp_at + 18] = b"\x00\x00"
-            checksum = MiniNet._l4_checksum(changed[26:30], changed[30:34], 6,
-                                            changed[tcp_at:14 + total])
-            changed[tcp_at + 16:tcp_at + 18] = checksum.to_bytes(2, "big")
-            return bytes(changed), old
-        pos += length
-    return frame, None
-
-
 @contextmanager
 def temporary_ipv4_forwarding():
     """Enable forwarding for a bridge run, then restore its prior value."""
@@ -1680,8 +1628,6 @@ def run_bridge(link, net: "MiniNet", host, seconds: float,
                             LOG.debug("-> local frame bytes=%d", len(reply))
                         continue
                     if et in host.forwards:
-                        if et == 0x0800:
-                            frame, _ = clamp_tcp_mss(frame)
                         host.send(frame)
                         tx += 1
                         if debug:
