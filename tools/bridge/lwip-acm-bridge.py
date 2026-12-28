@@ -1707,13 +1707,20 @@ def run_bridge(link, net: "MiniNet", host, seconds: float,
                         if debug:
                             LOG.debug("out frame bytes=%d", len(frame))
                         if tx == 1 and debug and hasattr(host, "_anchor"):
-                            # First forwarded packet: snapshot PF state table so
-                            # we can see whether a NAT entry was created.
-                            import subprocess as _sp
-                            st = _sp.run(["pfctl", "-s", "state"],
-                                         capture_output=True, text=True).stdout
+                            # First forwarded packet: snapshot PF state table
+                            # (privileged: pfctl -s state needs root on macOS).
+                            import time as _t
+                            _t.sleep(0.05)   # brief wait for kernel to commit
+                            st = privileged("pfctl", "-s", "state",
+                                            check=False).stdout
                             LOG.debug("PF state after first forward:\n%s",
                                       st.strip() or "(empty)")
+                            # Also check if the shell-script filter anchor exists.
+                            fa = privileged("pfctl", "-a",
+                                            "com.apple/lwip-ce-bridge-filter",
+                                            "-s", "rules", check=False).stdout
+                            LOG.debug("shell-script filter anchor:\n%s",
+                                      fa.strip() or "(empty)")
 
             # kernel -> calculator
             frame = host.recv()
