@@ -210,5 +210,124 @@ class HostNetworkingTest(unittest.TestCase):
                                  os.path.join(home, ".local", "state", tail))
 
 
+class UtunWatchdogTest(unittest.TestCase):
+    """Unit tests for UtunHost.watchdog() — PF anchor re-injection on Murus reload."""
+
+    def _make_host(self):
+        host = bridge.UtunHost.__new__(bridge.UtunHost)
+        host._anchor = "com.apple/lwip-ce-bridge-deadbeef"
+        host._pf_rule = "nat on en0 from 10.84.0.10 to any -> (en0)\npass in quick from 10.84.0.10 to any keep state\n"
+        host.stack = ExitStack()
+        return host
+
+    def _ok(self, stdout=""):
+        return subprocess.CompletedProcess([], 0, stdout=stdout)
+
+    def test_watchdog_does_nothing_when_anchor_has_nat_rules(self):
+        host = self._make_host()
+        nat_present = "nat on en0 inet from 10.84.0.10 to any -> (en0) round-robin"
+        with patch.object(bridge, "privileged", return_value=self._ok(nat_present)) as priv:
+            host.watchdog()
+        priv.assert_called_once()
+        self.assertIn("-s", priv.call_args.args)
+        self.assertIn("nat", priv.call_args.args)
+
+    def test_watchdog_reinjects_when_anchor_is_empty(self):
+        host = self._make_host()
+        main_with_anchor = 'nat-anchor "com.apple/*" all\n'
+        calls = []
+
+        def fake_privileged(*args, **kwargs):
+            calls.append(args)
+            if "-s" in args and "nat" in args:
+                return self._ok("")           # anchor empty → trigger re-inject
+            if "-sn" in args:
+                return self._ok(main_with_anchor)
+            return self._ok("ok")
+
+        with patch.object(bridge, "privileged", side_effect=fake_privileged), \
+                self.assertLogs(bridge.LOG, level="WARNING") as logs:
+            host.watchdog()
+
+        self.assertTrue(any("cleared" in msg for msg in logs.output))
+        inject_calls = [c for c in calls if "-f" in c]
+        self.assertEqual(len(inject_calls), 1)
+        self.assertIn(host._anchor, inject_calls[0])
+
+    def test_watchdog_reinjects_main_nat_anchor_when_missing(self):
+        host = self._make_host()
+        main_without_anchor = "nat on en0 from any to any -> (en0)\n"
+        calls = []
+
+        def fake_privileged(*args, **kwargs):
+            calls.append(args)
+            if "-s" in args and "nat" in args:
+                return self._ok("")
+            if "-sn" in args:
+                return self._ok(main_without_anchor)
+            if "-N" in args:
+                return self._ok("")
+            return self._ok("")
+
+        with patch.object(bridge, "privileged", side_effect=fake_privileged), \
+                self.assertLogs(bridge.LOG, level="WARNING") as logs:
+            host.watchdog()
+
+        self.assertTrue(any("com.apple" in msg for msg in logs.output))
+        self.assertEqual(len([c for c in calls if "-N" in c]), 1)
+
+    def test_watchdog_skips_when_anchor_not_set(self):
+        host = bridge.UtunHost.__new__(bridge.UtunHost)
+        host._anchor = ""
+        host._pf_rule = ""
+        with patch.object(bridge, "privileged") as priv:
+            host.watchdog()
+        priv.assert_not_called()
+
+    def test_run_bridge_calls_watchdog_on_utun_host(self):
+        """run_bridge() should call host.watchdog() at startup and periodically."""
+        watchdog_calls = []
+
+        class FakeUtunHost:
+            forwards = (0x0800,)
+
+            def send(self, _frame):
+                pass
+
+            def recv(self):
+                return None
+
+            def watchdog(self):
+                watchdog_calls.append(1)
+
+        class Link:
+            def read(self):
+                return b""
+
+        bridge.run_bridge(Link(), bridge.MiniNet(), FakeUtunHost(),
+                          0.001, quiet=True)
+        self.assertGreater(len(watchdog_calls), 0,
+                           "watchdog should be called at least once at startup")
+
+    def test_run_bridge_works_without_watchdog_method(self):
+        """run_bridge() must not break for TapHost which has no watchdog."""
+
+        class FakeTapHost:
+            forwards = (0x0800,)
+
+            def send(self, _frame):
+                pass
+
+            def recv(self):
+                return None
+
+        class Link:
+            def read(self):
+                return b""
+
+        bridge.run_bridge(Link(), bridge.MiniNet(), FakeTapHost(),
+                          0.001, quiet=True)
+
+
 if __name__ == "__main__":
     unittest.main()
