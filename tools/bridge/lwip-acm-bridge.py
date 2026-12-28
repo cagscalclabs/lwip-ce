@@ -1148,27 +1148,33 @@ class UtunHost:
     @staticmethod
     def _scrub_stale_utuns(client_ip: str) -> None:
         """Remove any leftover utun interfaces and routes from prior bridge runs."""
+        import re
         import subprocess
-        # Find utun interfaces that still have our client IP as their remote end.
         try:
             out = subprocess.run(["ifconfig", "-a"], capture_output=True,
                                  text=True).stdout
         except FileNotFoundError:
             return
+        # macOS ifconfig format:
+        #   utun7: flags=8051<...> mtu 1500
+        #           inet 10.84.0.1 --> 10.84.0.10 netmask 0xffffff00
+        iface_re = re.compile(r"^(utun\d+):")
+        inet_re  = re.compile(r"inet \S+ --> (\S+)")
         current_iface = None
         for line in out.splitlines():
-            line = line.strip()
-            if line.startswith("utun") and line.endswith(":"):
-                current_iface = line.rstrip(":")
-            elif current_iface and f"-> {client_ip}" in line:
-                LOG.info("Removing stale utun %s with client IP %s",
-                         current_iface, client_ip)
-                # Drop the host route first; ifconfig down removes the iface.
-                subprocess.run(["sudo", "route", "-q", "-n", "delete",
-                                 "-host", client_ip],
-                                capture_output=True)
-                subprocess.run(["sudo", "ifconfig", current_iface, "down"],
-                                capture_output=True)
+            m = iface_re.match(line.strip())
+            if m:
+                current_iface = m.group(1)
+                continue
+            if current_iface:
+                m2 = inet_re.search(line)
+                if m2 and m2.group(1) == client_ip:
+                    LOG.info("Removing stale utun %s (holds client IP %s)",
+                             current_iface, client_ip)
+                    subprocess.run(["sudo", "route", "-q", "-n", "delete",
+                                     "-host", client_ip], capture_output=True)
+                    subprocess.run(["sudo", "ifconfig", current_iface, "down"],
+                                    capture_output=True)
                 current_iface = None
 
     def _setup(self) -> None:
@@ -1217,11 +1223,17 @@ class UtunHost:
                 "delete", "-host", client_ip))
             current_route = route_interface(client_ip)
         elif current_route != tun_name:
-            # Keep the old route intact. A conflicting route needs operator
-            # attention; deleting it would change unrelated host networking.
-            raise RuntimeError(f"route to {client_ip} uses "
-                               f"{current_route}, expected "
-                               f"{tun_name}; choose another --client-ip")
+            # Stale route from a prior session (e.g. bridge suspended with
+            # Ctrl+Z).  Remove it and let ifconfig add the correct one.
+            LOG.warning("route to %s uses %s, expected %s; removing stale route",
+                        client_ip, current_route, tun_name)
+            privileged("route", "-q", "-n", "delete", "-host", client_ip)
+            self.stack.callback(lambda: cleanup_command(
+                f"host route to {client_ip}", "route", "-q", "-n",
+                "delete", "-host", client_ip))
+            privileged("route", "-q", "-n", "add", "-host", client_ip,
+                       "-interface", tun_name)
+            current_route = route_interface(client_ip)
         if current_route != tun_name:
             raise RuntimeError(f"route to {client_ip} uses "
                                f"{current_route or 'no interface'}, "
