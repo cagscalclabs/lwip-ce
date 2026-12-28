@@ -1145,10 +1145,44 @@ class UtunHost:
     def __exit__(self, *exc) -> None:
         self.stack.close()
 
+    @staticmethod
+    def _scrub_stale_utuns(client_ip: str) -> None:
+        """Remove any leftover utun interfaces and routes from prior bridge runs."""
+        import subprocess
+        # Find utun interfaces that still have our client IP as their remote end.
+        try:
+            out = subprocess.run(["ifconfig", "-a"], capture_output=True,
+                                 text=True).stdout
+        except FileNotFoundError:
+            return
+        current_iface = None
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith("utun") and line.endswith(":"):
+                current_iface = line.rstrip(":")
+            elif current_iface and f"-> {client_ip}" in line:
+                LOG.info("Removing stale utun %s with client IP %s",
+                         current_iface, client_ip)
+                # Drop the host route first; ifconfig down removes the iface.
+                subprocess.run(["sudo", "route", "-q", "-n", "delete",
+                                 "-host", client_ip],
+                                capture_output=True)
+                subprocess.run(["sudo", "ifconfig", current_iface, "down"],
+                                capture_output=True)
+                current_iface = None
+
     def _setup(self) -> None:
         import subprocess
 
         net, uplink = self.net, self.uplink
+        client_ip = ".".join(str(b) for b in net.client_ip)
+
+        # Tear down any utun left over from a crashed or unclean prior run
+        # before creating a new one.  Stale interfaces hold the host route and
+        # can intercept kernel-routed replies before this session's utun gets
+        # a chance to see them.
+        self._scrub_stale_utuns(client_ip)
+
         # Create and configure the utun BEFORE reading PF rules.  Bringing
         # an interface up fires a network-change notification; firewalls like
         # Murus react by reloading their PF ruleset, which silently removes
@@ -1162,8 +1196,6 @@ class UtunHost:
             self.tun, tun_name = open_privileged_utun()
         self.stack.callback(self.tun.close)
         host_ip = ".".join(str(b) for b in net.host_ip)
-        client_ip = ".".join(str(b) for b in net.client_ip)
-
         netmask = ".".join(str(b) for b in net.netmask)
         # Without an explicit netmask ifconfig defaults a 10.x utun to /8,
         # which makes the kernel treat all of 10.0.0.0/8 as on-link.
