@@ -1256,12 +1256,25 @@ class UtunHost:
         LOG.info("PF filter rules: %s", flt_shown or "(none)")
 
     def send(self, frame: bytes) -> None:
-        utun_write(self.tun, frame[14:])
+        pkt = frame[14:]
+        if LOG.isEnabledFor(logging.DEBUG) and len(pkt) >= 20:
+            proto = pkt[9]
+            src = ".".join(str(b) for b in pkt[12:16])
+            dst = ".".join(str(b) for b in pkt[16:20])
+            LOG.debug("utun_write: src=%s dst=%s proto=%d len=%d",
+                      src, dst, proto, len(pkt))
+        utun_write(self.tun, pkt)
 
     def recv(self) -> bytes | None:
         pkt = utun_read(self.tun)
         if not pkt:
             return None
+        if LOG.isEnabledFor(logging.DEBUG) and len(pkt) >= 20:
+            proto = pkt[9]
+            src = ".".join(str(b) for b in pkt[12:16])
+            dst = ".".join(str(b) for b in pkt[16:20])
+            LOG.debug("utun_read: src=%s dst=%s proto=%d len=%d",
+                      src, dst, proto, len(pkt))
         dst_mac = self.net.leased_to or (b"\xff" * 6)
         return dst_mac + self.net.host_mac + b"\x08\x00" + pkt
 
@@ -1693,6 +1706,14 @@ def run_bridge(link, net: "MiniNet", host, seconds: float,
                         tx += 1
                         if debug:
                             LOG.debug("out frame bytes=%d", len(frame))
+                        if tx == 1 and debug and hasattr(host, "_anchor"):
+                            # First forwarded packet: snapshot PF state table so
+                            # we can see whether a NAT entry was created.
+                            import subprocess as _sp
+                            st = _sp.run(["pfctl", "-s", "state"],
+                                         capture_output=True, text=True).stdout
+                            LOG.debug("PF state after first forward:\n%s",
+                                      st.strip() or "(empty)")
 
             # kernel -> calculator
             frame = host.recv()
