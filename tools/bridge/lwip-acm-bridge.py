@@ -1130,6 +1130,8 @@ class UtunHost:
         self.net = net
         self.uplink = uplink
         self.stack = ExitStack()
+        self._anchor: str = ""
+        self._pf_rule: str = ""   # nat rule + pass rule, re-injected on watchdog
 
     def __enter__(self) -> "UtunHost":
         try:
@@ -1207,10 +1209,17 @@ class UtunHost:
             main_rules = privileged("pfctl", "-sn").stdout
         anchor = f"{select_pf_nat_anchor(main_rules)}-{secrets.token_hex(8)}"
 
-        rule = f"nat on {uplink} from {client_ip} to any -> ({uplink})\n"
+        nat_rule = f"nat on {uplink} from {client_ip} to any -> ({uplink})\n"
+        # pass in quick must come before murus.inbound's "block drop in all";
+        # the com.apple/* anchor is evaluated first, so this keeps state and
+        # lets the reply through the inbound block automatically.
+        pass_rule = f"pass in quick from {client_ip} to any keep state\n"
+        rule = nat_rule + pass_rule
+        self._anchor = anchor
+        self._pf_rule = rule
         LOG.info("Interface %s: %s -> %s; route via %s; uplink %s",
                  tun_name, host_ip, client_ip, current_route, uplink)
-        LOG.info("Loading PF NAT rule: %s", rule.strip())
+        LOG.info("Loading PF rules: %s", (nat_rule + pass_rule).strip())
 
         # The anchor needs an active NAT anchor point and a PF enable
         # reference. -E/-X avoids globally disabling PF if another service
@@ -1240,10 +1249,11 @@ class UtunHost:
         status = privileged("pfctl", "-s", "info").stdout
         if "Status: Enabled" not in status:
             raise RuntimeError("PF did not enable after pfctl -E")
-        LOG.info("PF enabled; NAT anchor %s loaded", anchor)
-        # Show what pf thinks it has, so a silent mismatch is visible.
-        shown = privileged("pfctl", "-a", anchor, "-s", "nat").stdout.strip()
-        LOG.info("PF NAT rules: %s", shown or "(none; NAT is not active)")
+        LOG.info("PF enabled; anchor %s loaded", anchor)
+        nat_shown = privileged("pfctl", "-a", anchor, "-s", "nat").stdout.strip()
+        flt_shown = privileged("pfctl", "-a", anchor, "-s", "rules").stdout.strip()
+        LOG.info("PF NAT rules: %s", nat_shown or "(none)")
+        LOG.info("PF filter rules: %s", flt_shown or "(none)")
 
     def send(self, frame: bytes) -> None:
         utun_write(self.tun, frame[14:])
@@ -1254,6 +1264,34 @@ class UtunHost:
             return None
         dst_mac = self.net.leased_to or (b"\xff" * 6)
         return dst_mac + self.net.host_mac + b"\x08\x00" + pkt
+
+    def watchdog(self) -> None:
+        """Re-inject PF rules if a firewall reload (e.g. Murus) cleared them."""
+        if not self._anchor or not self._pf_rule:
+            return
+        # Check if our anchor still has content by querying its NAT rules.
+        nat_check = privileged("pfctl", "-a", self._anchor, "-s", "nat",
+                               check=False).stdout.strip()
+        if not nat_check:
+            LOG.warning("PF anchor %s was cleared (firewall reloaded); "
+                        "re-injecting rules", self._anchor)
+            # Also ensure nat-anchor "com.apple/*" is still in main rules.
+            main_rules = privileged("pfctl", "-sn").stdout
+            if not any('"com.apple/*"' in line
+                       for line in main_rules.splitlines()
+                       if line.strip().startswith("nat-anchor ")):
+                LOG.warning('nat-anchor "com.apple/*" missing from main rules; '
+                            're-injecting')
+                new_nat = main_rules.rstrip('\n') + '\nnat-anchor "com.apple/*"\n'
+                privileged("pfctl", "-N", "-f", "-", input=new_nat)
+            privileged("pfctl", "-a", self._anchor, "-f", "-",
+                       input=self._pf_rule)
+            nat_shown = privileged("pfctl", "-a", self._anchor, "-s",
+                                   "nat").stdout.strip()
+            flt_shown = privileged("pfctl", "-a", self._anchor, "-s",
+                                   "rules").stdout.strip()
+            LOG.info("Re-injected PF NAT rules: %s", nat_shown or "(none)")
+            LOG.info("Re-injected PF filter rules: %s", flt_shown or "(none)")
 
 
 # -- Linux ------------------------------------------------------------------
@@ -1615,7 +1653,12 @@ def run_bridge(link, net: "MiniNet", host, seconds: float,
     asm = LengthPrefixReassembler()
     start = time.time()
     last_tick = start
+    last_watchdog = start
     tx = rx = 0
+    # Run a watchdog pass immediately so any firewall reload that happened
+    # between _setup() and the first packet is caught before traffic flows.
+    if hasattr(host, "watchdog"):
+        host.watchdog()
     LOG.info("Bridge started")
     try:
         while seconds <= 0 or time.time() - start < seconds:
@@ -1663,9 +1706,17 @@ def run_bridge(link, net: "MiniNet", host, seconds: float,
             if not moved:
                 time.sleep(0.005)
 
+            now = time.time()
+            # Firewalls like Murus reload PF on network events and can clear
+            # our anchor. Re-inject rules every 5 seconds if they disappeared.
+            if now - last_watchdog >= 5.0:
+                last_watchdog = now
+                if hasattr(host, "watchdog"):
+                    host.watchdog()
+
             # A silent terminal should still show whether anything is moving.
-            if not quiet and time.time() - last_tick >= 2.0:
-                last_tick = time.time()
+            if not quiet and now - last_tick >= 2.0:
+                last_tick = now
                 LOG.info("Forwarded counters: out=%d in=%d", tx, rx)
     except KeyboardInterrupt:
         LOG.info("Bridge interrupted")
