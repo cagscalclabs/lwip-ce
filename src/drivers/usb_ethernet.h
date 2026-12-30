@@ -23,6 +23,10 @@
 #define ECM_RX_SIZE 1536
 #define ETHERNET_IP_MTU 1500
 
+/* Device mode (ACM) sends each frame behind a 2-byte big-endian length. A frame
+ * that leaves this much headroom in front of its payload is sent without a copy. */
+#define ETH_ACM_PREFIX_LEN 2
+
 /* Interrupt buffer size */
 #define INTERRUPT_RX_MAX 64
 

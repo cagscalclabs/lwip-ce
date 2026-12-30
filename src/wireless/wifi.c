@@ -160,9 +160,10 @@ struct pbuf *lwip_wifi_frame(uint8_t op, uint16_t body_len, uint8_t *seq)
 
     if (!netif)
         return NULL;
-    p = pbuf_alloc(PBUF_RAW, (u16_t)(CTL_HEADER + body_len), PBUF_RAM);
+    p = pbuf_alloc(PBUF_RAW, (u16_t)(ETH_ACM_PREFIX_LEN + CTL_HEADER + body_len), PBUF_RAM);
     if (!p)
         return NULL;
+    pbuf_remove_header(p, ETH_ACM_PREFIX_LEN);
 
     frame = p->payload;
     memset(frame, 0xFF, 6);
@@ -182,7 +183,10 @@ err_t lwip_wifi_frame_send(struct pbuf *p)
     struct netif *netif = eth_device_netif();
     err_t err = netif ? netif->linkoutput(netif, p) : ERR_IF;
 
-    tls_secure_memzero((uint8_t *)p->payload + CTL_HEADER, p->len - CTL_HEADER);
+    /* A driver that sends the frame in place holds a reference and wipes it
+     * at TX completion; wiping here would corrupt the transfer in flight. */
+    if (p->ref == 1)
+        tls_secure_memzero(p->payload, p->len);
     pbuf_free(p);
     return err;
 }
