@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "lwip/app_config.h"
+#include "lwip/mem.h"
 #include "lwip/pbuf.h"
 #include "lwip/sys.h"
 #include "lwip/timeouts.h"
@@ -8,6 +9,7 @@
 #include "../tls/includes/bytes.h"
 #include "../tls/includes/random.h"
 #include "../tls/includes/scratch.h"
+#include "armaccel/armaccel.h"
 #include "wireless/crypto.h"
 #include "wireless/wifi_hook.h"
 #include "wireless/wifi_proto.h"
@@ -17,22 +19,24 @@
 #define CRYPTO_TICK_MS 250
 #define CRYPTO_INSTANTIATE_BYTES 48
 #define CRYPTO_RESEED_BYTES 24
+#define ACCEL_TICK_MS 10
 
 enum
 {
     JOB_FREE,
     JOB_SENT,
+    JOB_ACCEL, /* at the coprocessor, not the bridge */
     JOB_DONE
 };
 
 typedef struct
 {
     lwip_crypto_job_t id;
-    uint8_t state;
+    uint8_t state : 4;
+    uint8_t status : 4; /* lwip_crypto_status_t */
     uint8_t op;
     uint8_t seq;
-    uint8_t status;
-    uint32_t sent;
+    unsigned int sent; /* low 24 bits of sys_now() */
     uint8_t *out; /* result; the owner cancels the job before freeing it */
     uint8_t out_len;
 } job_t;
@@ -44,8 +48,20 @@ static uint8_t g_info_seq;
 static uint8_t g_random_seq;
 static uint8_t g_random_len;
 static bool g_trng;
+
 static bool g_tick_armed;
 static bool g_ready_armed;
+
+/* X25519 on the ARM coprocessor of Python models, through the ARMACCEL library. It runs one job at a time; a second
+ * one goes to the bridge or to local code. */
+typedef struct
+{
+    job_t *job;
+    uint8_t ticket;    /* the coprocessor took the input */
+    uint8_t input[64]; /* scalar and point until then */
+} accel_job_t;
+
+static accel_job_t *g_accel_job; /* on the heap: .bss has no room */
 
 static void ready(void *arg)
 {
@@ -75,7 +91,7 @@ static void tick(void *arg)
     {
         if (g_jobs[i].state != JOB_SENT)
             continue;
-        if (sys_now() - g_jobs[i].sent >= CRYPTO_TIMEOUT_MS)
+        if ((unsigned int)sys_now() - g_jobs[i].sent >= CRYPTO_TIMEOUT_MS)
             finish(&g_jobs[i], LWIP_CRYPTO_FAILED);
         else
             waiting = true;
@@ -88,26 +104,34 @@ static void tick(void *arg)
 }
 
 /* Claims a slot and a frame; the caller fills the body and calls send(). */
-static job_t *start(uint8_t cap, uint8_t op, uint16_t body_len, struct pbuf **p)
+static job_t *allocate_job(void)
 {
-    if (!(g_caps & cap))
-        return NULL;
     for (uint8_t i = 0; i < CRYPTO_JOBS; i++)
     {
         job_t *job = &g_jobs[i];
 
         if (job->state != JOB_FREE)
             continue;
-        *p = lwip_wifi_frame(op, body_len, &job->seq);
-        if (!*p)
-            return NULL;
         if (++g_next_id == 0)
             g_next_id = 1;
         job->id = g_next_id;
-        job->op = op;
         return job;
     }
     return NULL;
+}
+
+static job_t *start(uint8_t cap, uint8_t op, uint16_t body_len, struct pbuf **p)
+{
+    if (!(g_caps & cap))
+        return NULL;
+    job_t *job = allocate_job();
+    if (!job)
+        return NULL;
+    *p = lwip_wifi_frame(op, body_len, &job->seq);
+    if (!*p)
+        return NULL;
+    job->op = op;
+    return job;
 }
 
 static lwip_crypto_job_t send(job_t *job, struct pbuf *p)
@@ -115,7 +139,7 @@ static lwip_crypto_job_t send(job_t *job, struct pbuf *p)
     if (lwip_wifi_frame_send(p) != ERR_OK)
         return 0;
     job->state = JOB_SENT;
-    job->sent = sys_now();
+    job->sent = (unsigned int)sys_now();
     if (!g_tick_armed)
     {
         g_tick_armed = true;
@@ -134,16 +158,118 @@ static job_t *find(lwip_crypto_job_t id)
     return NULL;
 }
 
+static void accel_tick(void *arg);
+
+static void accel_forget(void)
+{
+    sys_untimeout(accel_tick, NULL);
+    tls_secure_memzero(g_accel_job, sizeof *g_accel_job);
+    mem_free(g_accel_job);
+    g_accel_job = NULL;
+}
+
 static void release(job_t *job)
 {
+    if (g_accel_job && job == g_accel_job->job)
+        accel_forget();
     tls_secure_memzero(job, sizeof *job);
+}
+
+static void accel_finish(uint8_t status)
+{
+    job_t *job = g_accel_job->job;
+
+    accel_forget();
+    finish(job, status);
+}
+
+static void accel_poll(void)
+{
+    job_t *job = g_accel_job->job;
+
+    if (!g_accel_job->ticket)
+    {
+        const lwip_armaccel_input_t input = {g_accel_job->input, sizeof g_accel_job->input};
+
+        /* Refused while the program's own work is running on the chip: ask again. */
+        g_accel_job->ticket = lwip_armaccel_start(ARMACCEL_X25519, &input, 1);
+        if (g_accel_job->ticket)
+            tls_secure_memzero(g_accel_job->input, sizeof g_accel_job->input);
+    }
+    else
+    {
+        const lwip_armaccel_output_t output = {job->out, job->out_len};
+        uint8_t status = lwip_armaccel_take(g_accel_job->ticket, &output, 1);
+
+        if (status != ARMACCEL_JOB_NONE)
+        {
+            accel_finish(status == ARMACCEL_JOB_OK ? LWIP_CRYPTO_OK
+                         : status == ARMACCEL_JOB_REJECTED ? LWIP_CRYPTO_REJECTED
+                                                           : LWIP_CRYPTO_FAILED);
+            return;
+        }
+    }
+    if (((unsigned int)sys_now() - job->sent) >= CRYPTO_TIMEOUT_MS)
+        accel_finish(LWIP_CRYPTO_FAILED);
+}
+
+static void accel_tick(void *arg)
+{
+    (void)arg;
+    if (!g_accel_job)
+        return;
+    accel_poll();
+    if (g_accel_job)
+        sys_timeout(ACCEL_TICK_MS, accel_tick, NULL);
+}
+
+void lwip_crypto_accel_settle(void)
+{
+    while (g_accel_job)
+        accel_poll();
+}
+
+void lwip_crypto_accel_drop(void)
+{
+    if (g_accel_job)
+        accel_finish(LWIP_CRYPTO_FAILED);
+}
+
+static lwip_crypto_job_t accel_x25519(const uint8_t scalar[32], const uint8_t *point, uint8_t out[32])
+{
+    if (!lwip_armaccel_active() || g_accel_job)
+        return 0;
+    job_t *job = allocate_job();
+    if (!job)
+        return 0;
+    g_accel_job = mem_malloc(sizeof *g_accel_job);
+    if (!g_accel_job)
+        return 0;
+    memset(g_accel_job, 0, sizeof *g_accel_job);
+    g_accel_job->job = job;
+    memcpy(g_accel_job->input, scalar, 32);
+    if (point)
+        memcpy(g_accel_job->input + 32, point, 32);
+    else
+        g_accel_job->input[32] = 9;
+    job->state = JOB_ACCEL;
+    job->sent = (unsigned int)sys_now();
+    job->out = out;
+    job->out_len = 32;
+    sys_timeout(0, accel_tick, NULL);
+    return job->id;
 }
 
 lwip_crypto_job_t lwip_crypto_x25519(const uint8_t scalar[32], const uint8_t *point, uint8_t out[32])
 {
+    lwip_crypto_job_t accel = accel_x25519(scalar, point, out);
+
+    if (accel)
+        return accel;
+
     struct pbuf *p;
-    job_t *job = start(CTL_CAP_X25519, CTL_OP_X25519, 64, &p);
     uint8_t *body;
+    job_t *job = start(CTL_CAP_X25519, CTL_OP_X25519, 64, &p);
 
     if (!job)
         return 0;
@@ -361,7 +487,7 @@ lwip_crypto_status_t lwip_crypto_take(lwip_crypto_job_t id)
 
     if (!job)
         return LWIP_CRYPTO_FAILED;
-    if (job->state == JOB_SENT)
+    if (job->state == JOB_SENT || job->state == JOB_ACCEL)
         return LWIP_CRYPTO_PENDING;
     status = (lwip_crypto_status_t)job->status;
     release(job);
@@ -509,6 +635,8 @@ void lwip_crypto_link(bool up)
 void lwip_crypto_reset(void)
 {
     forget();
+    g_accel_job = NULL; /* the heap belonged to the program that is gone, and so did ARMACCEL */
+    lwip_armaccel_forget();
     tls_secure_memzero(g_jobs, sizeof g_jobs);
     g_tick_armed = false;
     g_ready_armed = false;

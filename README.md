@@ -41,7 +41,7 @@ Special thanks to:
 - jacobly (RSA-2048)
 - _PT (X25519 ECDHE)
 - calc84maniac (AES optimization, assembly rewrite)
-- alessiodam (WiFi drivers and hardware - custom PCB and firmware)
+- alessiodam ([ARMAccel-CE](https://github.com/alessiodam/ARMAccel-CE), WiFi drivers, custom PCB and firmware)
 - TIny_Hacker (fasmg to GAS conversion help)
 - Zeroko (entropy analysis)
 - acagliano (CDC Ethernet driver, memory subsystem, TLS implementation, RFC compliance)

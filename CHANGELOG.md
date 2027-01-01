@@ -255,3 +255,7 @@ Fixes from a Claude Mythos/Opus audit of the TLS stack:
 - Faster AES: AES-128-GCM encryption is 2.9x faster, GCM verification 3.8x, and CBC encryption 1.5x. Details in `CONVERSION.md`.
 - WebSocket frames longer than one TCP segment are sent without Nagle delays.
 - The library is now built with link-time optimization.
+
+## v4.1.0
+
+- On TI-84 Plus CE Python models with ARMAccel installed, the built-in ARM coprocessor now computes AES, SHA-2, SHA-3, PBKDF2, RSA, X25519, P-256, P-384, ML-KEM and ML-DSA. lwIP-CE looks for it when the network starts; nothing changes on other models. Random numbers still come from the calculator, and short messages stay on the main processor. The configuration wizard has an *ARMAccel* setting, and programs can call `lwip_use_armaccel()`.

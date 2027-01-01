@@ -41,6 +41,16 @@ void *mem_buffer_custom_malloc(size_t size)
     return p;
 }
 
+int heap_shim_accel_loaded;   /* the coprocessor's library is on the heap */
+
+bool lwip_armaccel_give_up_heap(void)
+{
+    bool loaded = heap_shim_accel_loaded;
+
+    heap_shim_accel_loaded = 0;
+    return loaded;
+}
+
 void mem_buffer_custom_free(void *ptr)
 {
     if (ptr) {

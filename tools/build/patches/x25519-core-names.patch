@@ -1,0 +1,37 @@
+diff --git a/src/x25519.s b/src/x25519.s
+index e451ee2..e4df07a 100644
+--- a/src/x25519.s
++++ b/src/x25519.s
+@@ -23,10 +23,10 @@
+
+ .equ ti.cursorImage, 0E30800h
+
+-    .global _tls_x25519_secret
+-    .type   _tls_x25519_secret, @function
+-    .global _tls_x25519_publickey
+-    .type   _tls_x25519_publickey, @function
++    .global _tls_x25519_secret_core
++    .type   _tls_x25519_secret_core, @function
++    .global _tls_x25519_publickey_core
++    .type   _tls_x25519_publickey_core, @function
+     .global _x25519_product_end         ; linker script layout ASSERTs only (not part of the API)
+     .global _x25519_scratch_end         ; linker script layout ASSERTs only (not part of the API)
+
+@@ -38,7 +38,7 @@
+ .equ sparg2, 9
+ .equ sparg3, 12
+
+-_tls_x25519_publickey:
++_tls_x25519_publickey_core:
+ ; Inputs:
+ ;   arg1 = public_key
+ ;   arg2 = private_key
+@@ -59,7 +59,7 @@ _tls_x25519_publickey:
+ .endr
+     ret
+
+-_tls_x25519_secret:
++_tls_x25519_secret_core:
+ ; Inputs:
+ ;   arg1 = shared_secret (out)
+ ;   arg2 = my_private (scalar)

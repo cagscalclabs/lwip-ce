@@ -688,7 +688,7 @@ _tls_entropy_gather192:
     ld hl, _sprng_entropy_pool
     push hl
     push bc
-    call _tls_sha256_update
+    call _tls_sha256_update_core
     pop bc
     pop hl
     pop hl
@@ -1578,7 +1578,7 @@ _tls_random_health_epoch:
 
 
 extern _tls_sha256_init
-extern _tls_sha256_update
+extern _tls_sha256_update_core
 extern _tls_sha256_digest
 extern _tls_secure_memzero
 extern __frameset

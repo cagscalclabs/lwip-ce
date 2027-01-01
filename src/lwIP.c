@@ -55,6 +55,7 @@
 #include "tls/includes/base64.h"
 #include "tls/includes/bytes.h"
 #include "tls/includes/tls.h"
+#include "armaccel/armaccel.h"
 #include "wireless/wifi_hook.h"
 #include "tls/includes/random.h"
 #include "tls/includes/crypto_guard.h"
@@ -188,8 +189,8 @@ struct lwip_socket_proxy
  * NOT a substitute for SNTP: it only rules out "clock reads before this
  * library was released," not "clock is accurate." Bump this manually each
  * release; do not try to keep it in sync with the actual build date
- * automatically. Currently: 2026-10-04T00:00:00Z. */
-#define LWIP_MIN_PLAUSIBLE_CLOCK_UNIX 1791086400u
+ * automatically. Currently: 2027-01-01T00:00:00Z. */
+#define LWIP_MIN_PLAUSIBLE_CLOCK_UNIX 1798761600u
 
 /* lwip_init_runtime_internal() clears the library BSS on every program load,
  * so this cannot remain stale across callers even though the library itself
@@ -320,14 +321,15 @@ static bool lwip_usermem_spill(void)
 bool lwip_stack_init(void)
 {
     lwip_sntp_clamp_rtc_floor(LWIP_MIN_PLAUSIBLE_CLOCK_UNIX);
-    /* Same reason: a program that died inside a Wi-Fi call leaves the
-     * request marked as waiting, and every later call would return busy. */
-    lwip_wifi_reset();
-
     if (g_lwip_stack_started)
     {
         return true;
     }
+
+    /* A program that died inside a Wi-Fi call leaves the request marked as
+     * waiting, and every later call would return busy. Only on a fresh start:
+     * a running stack can have a job on the coprocessor. */
+    lwip_wifi_reset();
 
     lwip_app_config_load(&g_lwip_cfg);
     lwip_set_log_verbosity((lwip_log_verbosity_t)g_lwip_cfg.log_verbosity);
@@ -391,6 +393,7 @@ bool lwip_network_up(void)
     }
 
     g_lwip_started = true;
+    lwip_armaccel_open();
     return true;
 }
 
@@ -1320,6 +1323,7 @@ static void lwip_stack_teardown(void)
  * clock) once the program exits. */
 static void lwip_stack_cleanup(void)
 {
+    lwip_armaccel_close();
     lwip_stack_teardown();
     tls_crypto_guard_cleanup();
 }

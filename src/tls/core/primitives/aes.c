@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdio.h>
 
+#include "../../includes/accel.h"
 #include "../../includes/aes.h"
 #include "../../includes/bytes.h"
 #include "../../includes/crypto_guard.h"
@@ -13,6 +14,7 @@
 #include "lwip/logging.h"
 
 #define MIN(x, y) ((x) < (y)) ? (x) : (y)
+#include "../../../armaccel/armaccel_proto.h"
 #define KE_ROTWORD(x) (((x) << 8) | ((x) >> 24))
 
 void bytelen_to_bitlen(size_t val, uint8_t *dst);
@@ -61,7 +63,8 @@ enum _aes_op_assoc
 {
     AES_OP_NONE,
     AES_OP_ENCRYPT,
-    AES_OP_DECRYPT
+    AES_OP_DECRYPT,
+    AES_OP_FAILED /* output was lost halfway: the same counter must not run again */
 };
 enum GCM_OPS_ALLOWED
 {
@@ -197,6 +200,15 @@ static void ccm_prepare_counter(struct tls_aes_context *ctx, uint32_t counter)
     ccm_store_len_be(&ctx->private.ccm.ctr[counter_start], counter, L);
 }
 
+static bool offload(struct tls_aes_context *ctx, const tls_accel_aes_t *accel, const uint8_t *in, uint8_t *out,
+                    size_t len, size_t *done)
+{
+    if (tls_accel_aes(accel, in, out, len, done))
+        return true;
+    ctx->op_assoc = AES_OP_FAILED;
+    return false;
+}
+
 static bool ccm_process_message(struct tls_aes_context *ctx, const uint8_t *inbuf, size_t in_len,
                                 uint8_t *outbuf, bool encrypt)
 {
@@ -214,6 +226,20 @@ static bool ccm_process_message(struct tls_aes_context *ctx, const uint8_t *inbu
         size_t stream_pos = ccm->last_block_len;
         size_t take;
 
+        if (stream_pos == 0 && (!authenticate || (ccm->msg_cache_len == 0 && (encrypt || !outbuf))))
+        {
+            const tls_accel_aes_t accel = {
+                .mode = !authenticate ? ARMACCEL_AES_CTR : encrypt ? ARMACCEL_AES_CCM_ENCRYPT : ARMACCEL_AES_CCM_VERIFY,
+                .key_len = ctx->keysize >> 3, .key = (const uint8_t *)ctx->round_keys,
+                .iv = ccm->ctr, .mac = authenticate ? ccm->mac : NULL};
+            size_t done;
+
+            if (!offload(ctx, &accel, inbuf + offset, outbuf ? outbuf + offset : NULL, in_len - offset, &done))
+                return false;
+            offset += done;
+            if (offset == in_len)
+                break;
+        }
         if (stream_pos == 0)
         {
             aes_encrypt_block(ccm->ctr, ccm->last_block, ctx);
@@ -309,6 +335,15 @@ static void ghash(struct tls_aes_context *ctx, uint8_t *out_buf, const uint8_t *
     // whole blocks, then queue what is left
     data += data_offset;
     len -= data_offset;
+
+    const tls_accel_aes_t accel = {
+        .mode = ARMACCEL_AES_GHASH, .key_len = ctx->keysize >> 3, .key = (const uint8_t *)ctx->round_keys,
+        .hash_key = ctx->private.gcm.ghash_key, .mac = out_buf};
+    size_t done;
+    tls_accel_aes(&accel, data, NULL, len, &done);
+    data += done;
+    len -= done;
+
     if (len >= AES_BLOCK_SIZE)
     {
         size_t blocks = len / AES_BLOCK_SIZE;
@@ -676,7 +711,7 @@ static __attribute__((noinline)) bool aes_update_ciphertext_impl(
 {
     /* Internal streaming-authentication path for the TLS record layer.
      * Encryption hashes its own output through the private helper. */
-    if (ctx != NULL && ctx->op_assoc == AES_OP_ENCRYPT)
+    if (ctx != NULL && (ctx->op_assoc == AES_OP_ENCRYPT || ctx->op_assoc == AES_OP_FAILED))
         return false;
     return aes_gcm_update_ciphertext(ctx, ct, ct_len);
 }
@@ -714,7 +749,7 @@ bool tls_aes_update_ciphertext(struct tls_aes_context *ctx,
  * as a freeze right after the multi-chunk Certificate record was "decrypted"
  * into garbage).
  */
-static void gcm_ctr_xor(struct tls_aes_context *ctx,
+static bool gcm_ctr_xor(struct tls_aes_context *ctx,
                         const uint8_t *in, uint8_t *out, size_t len)
 {
     uint8_t *ks = ctx->private.gcm.last_block;
@@ -738,13 +773,21 @@ static void gcm_ctr_xor(struct tls_aes_context *ctx,
         if (consumed != 0)
         {
             /* Ran out of input mid-block; leftover keystream stays cached. */
-            return;
+            return true;
         }
     }
 
+    const tls_accel_aes_t accel = {
+        .mode = ARMACCEL_AES_CTR, .key_len = ctx->keysize >> 3, .key = (const uint8_t *)ctx->round_keys,
+        .iv = ctx->iv};
+    size_t done;
+    if (!offload(ctx, &accel, in + i, out + i, len - i, &done))
+        return false;
+    i += done;
+
     /* 2. Generate fresh keystream blocks for the remaining input. */
     if (i == len)
-        return;
+        return true;
     aes_prepare_encrypt();
     if (len - i >= AES_BLOCK_SIZE)
     {
@@ -771,6 +814,7 @@ static void gcm_ctr_xor(struct tls_aes_context *ctx,
         ctx->private.gcm.last_block_len =
             (take == AES_BLOCK_SIZE) ? 0 : (uint8_t)take;
     }
+    return true;
 }
 
 // CRYPTO_FN
@@ -784,7 +828,7 @@ static __attribute__((noinline)) bool aes_encrypt_impl(struct tls_aes_context *c
         return false;
     if ((in_len == 0) && !(ctx && (ctx->mode == TLS_AES_CCM) && (ctx->private.ccm.msg_len == 0)))
         return false;
-    if (ctx->op_assoc == AES_OP_DECRYPT)
+    if (ctx->op_assoc >= AES_OP_DECRYPT)
         goto cleanup;
     if ((ctx->mode == TLS_AES_GCM && ctx->private.gcm.lock > LOCK_ALLOW_ENCRYPT) ||
         (ctx->mode == TLS_AES_CCM && ctx->private.ccm.lock > LOCK_ALLOW_ENCRYPT))
@@ -812,7 +856,23 @@ static __attribute__((noinline)) bool aes_encrypt_impl(struct tls_aes_context *c
 
         /* CTR-encrypt this chunk (correctly continues a partial keystream block
          * left over from a previous chunk), then GHASH the produced ciphertext. */
-        gcm_ctr_xor(ctx, inbuf, outbuf, in_len);
+        if (ctx->private.gcm.last_block_len == 0 && in_len <= SIZE_MAX - ctx->private.gcm.ct_len)
+        {
+            const tls_accel_aes_t accel = {
+                .mode = ARMACCEL_AES_GCM_ENCRYPT, .key_len = ctx->keysize >> 3,
+                .key = (const uint8_t *)ctx->round_keys, .iv = iv,
+                .hash_key = ctx->private.gcm.ghash_key, .mac = tag};
+            size_t done;
+
+            if (!offload(ctx, &accel, inbuf, outbuf, in_len, &done))
+                goto cleanup;
+            ctx->private.gcm.ct_len += done;
+            inbuf += done;
+            outbuf += done;
+            in_len -= done;
+        }
+        if (!gcm_ctr_xor(ctx, inbuf, outbuf, in_len))
+            goto cleanup;
 
         if (!aes_gcm_update_ciphertext(ctx, outbuf, in_len))
             goto cleanup;
@@ -822,6 +882,15 @@ static __attribute__((noinline)) bool aes_encrypt_impl(struct tls_aes_context *c
     {
         if (in_len % AES_BLOCK_SIZE != 0)
             goto cleanup;
+        const tls_accel_aes_t accel = {
+            .mode = ARMACCEL_AES_CBC_ENCRYPT, .key_len = ctx->keysize >> 3,
+            .key = (const uint8_t *)ctx->round_keys, .iv = iv};
+        size_t done;
+        if (!offload(ctx, &accel, inbuf, outbuf, in_len, &done))
+            goto cleanup;
+        inbuf += done;
+        outbuf += done;
+        in_len -= done;
         aes_prepare_encrypt();
         size_t blocks = in_len / AES_BLOCK_SIZE;
         for (size_t idx = 0; idx < blocks; idx++)
@@ -868,7 +937,7 @@ static __attribute__((noinline)) bool aes_decrypt_impl(struct tls_aes_context *c
         return false;
     bool ok = false;
 
-    if (ctx->op_assoc == AES_OP_ENCRYPT)
+    if ((ctx->op_assoc == AES_OP_ENCRYPT || ctx->op_assoc == AES_OP_FAILED))
         goto cleanup;
     if (ctx->mode == TLS_AES_GCM)
     {
@@ -892,7 +961,8 @@ static __attribute__((noinline)) bool aes_decrypt_impl(struct tls_aes_context *c
         if (outbuf)
         {
             /* The verified context is pristine, so CTR starts at J0 + 1. */
-            gcm_ctr_xor(ctx, inbuf, outbuf, in_len);
+            if (!gcm_ctr_xor(ctx, inbuf, outbuf, in_len))
+                goto cleanup;
         }
         else if (!aes_update_ciphertext_impl(ctx, inbuf, in_len))
         {
@@ -904,6 +974,15 @@ static __attribute__((noinline)) bool aes_decrypt_impl(struct tls_aes_context *c
     {
         if ((in_len % AES_BLOCK_SIZE) != 0)
             goto cleanup;
+        const tls_accel_aes_t accel = {
+            .mode = ARMACCEL_AES_CBC_DECRYPT, .key_len = ctx->keysize >> 3,
+            .key = (const uint8_t *)ctx->round_keys, .iv = iv};
+        size_t done;
+        if (!offload(ctx, &accel, inbuf, outbuf, in_len, &done))
+            goto cleanup;
+        inbuf += done;
+        outbuf += done;
+        in_len -= done;
 
         aes_prepare_decrypt();
 
@@ -977,7 +1056,7 @@ static __attribute__((noinline)) bool aes_verify_tag_impl(struct tls_aes_context
     uint8_t digest[AES_BLOCK_SIZE];
     bool ok = false;
 
-    if (!ctx || !tag || ctx->op_assoc == AES_OP_ENCRYPT ||
+    if (!ctx || !tag || (ctx->op_assoc == AES_OP_ENCRYPT || ctx->op_assoc == AES_OP_FAILED) ||
         (ctx->mode != TLS_AES_GCM && ctx->mode != TLS_AES_CCM))
         return false;
     if ((ctx->mode == TLS_AES_GCM && ctx->private.gcm.lock >= LOCK_VERIFIED) ||
