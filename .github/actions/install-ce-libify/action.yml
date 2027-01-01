@@ -1,7 +1,7 @@
 name: Install ce-libify
 description: >-
-  Clone, test and install ce-libify. CE_TOOLCHAIN_REF pins its
-  CE-Programming/toolchain include fetches to the revision this build pins.
+  Clone, test and install ce-libify. CE_TOOLCHAIN_REF pins the
+  CE-Programming/toolchain revision its fasmg includes are fetched from.
 
 inputs:
   ce-libify-ref:
@@ -10,7 +10,7 @@ inputs:
   toolchain-ref:
     description: >-
       CE-Programming/toolchain revision the includes must come from
-      (TOOLCHAIN_REF).
+      (CE_LIBIFY_TOOLCHAIN_REF: the last one that still has them).
     required: true
   cedev:
     description: CEDEV directory to install into.

@@ -156,7 +156,7 @@ jobs:
         uses: ./.github/actions/install-ce-libify
         with:
           ce-libify-ref: ${{ steps.ci_versions.outputs.CE_LIBIFY_REF }}
-          toolchain-ref: ${{ steps.ci_versions.outputs.TOOLCHAIN_REF }}
+          toolchain-ref: ${{ steps.ci_versions.outputs.CE_LIBIFY_TOOLCHAIN_REF }}
           cedev: ${{ env.CEDEV }}
 
       - name: Audit fatal error logging

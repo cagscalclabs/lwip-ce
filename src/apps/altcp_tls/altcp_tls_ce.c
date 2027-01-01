@@ -2508,7 +2508,7 @@ static err_t altcp_tls_ce_server_process(struct altcp_pcb *conn, altcp_tls_ce_st
             }
             if (settled != ERR_OK)
             {
-                ALTCP_TLS_CE_ERROR_ABORT(LWIP_E0022, conn);
+                ALTCP_TLS_CE_ERROR_ABORT(LWIP_E032A, conn);
                 return ERR_ABRT;
             }
             hello = (uint8_t *)mem_malloc(rec_len);
