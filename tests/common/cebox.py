@@ -101,7 +101,7 @@ class Calculator:
         if self.installed:
             return
         self.send(release_files(common))
-        self.call("launch", program="INSTALL")
+        self.call("launch", program="LWIPINST")
         found = self.call("wait_for_text", text="Successfully installed", frames=60 * FRAMES_PER_SECOND)
         if not found["found"]:
             raise CeboxError("lwIP installer did not finish: " + " | ".join(found["lines"]))

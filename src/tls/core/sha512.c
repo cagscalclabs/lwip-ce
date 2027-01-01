@@ -10,6 +10,7 @@
 
 #include <string.h>
 #include "../includes/hash.h"
+#include "../includes/accel.h"
 #include "../includes/bytes.h"
 #include "sha512_internal.h"
 
@@ -67,6 +68,12 @@ void tls_sha512_core_update(void *vctx, const uint8_t *data, size_t len)
 
     while (len > 0)
     {
+        if (ctx->datalen == 0)
+        {
+            size_t done = tls_accel_sha512(ctx->state, data, len);
+            data += done;
+            len -= done;
+        }
         size_t space = (size_t)TLS_SHA512_BLOCK_LEN - (size_t)ctx->datalen;
         size_t take = (len < space) ? len : space;
         memcpy(ctx->data + ctx->datalen, data, take);

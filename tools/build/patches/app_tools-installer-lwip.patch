@@ -1,3 +1,14 @@
+diff --git a/installer/makefile b/installer/makefile
+--- a/installer/makefile
++++ b/installer/makefile
+@@ -17,3 +17,7 @@
+ # ----------------------------
+ 
+ include $(shell cedev-config --makefile)
++
++# The name on the calculator; TI-OS cannot start programs with lowercase names.
++# ce-libify expects the file to stay INSTALL.8xp.
++CONVBINFLAGS += -n LWIPINST
 diff --git a/installer/src/main.c b/installer/src/main.c
 --- a/installer/src/main.c
 +++ b/installer/src/main.c

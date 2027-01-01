@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include "../includes/accel.h"
 #include "../includes/hmac.h"
 #include "../includes/passwords.h"
 #include "../includes/bytes.h"
@@ -79,7 +80,9 @@ bool tls_pbkdf2(const char* password, size_t passlen,
         t->state.update(&t->state, c, sizeof c);
         t->state.digest(&t->state, t->hash_buffer);
         memcpy(t->hash_composite, t->hash_buffer, hash_len);
-        for(size_t ic=1; ic<rounds; ic++){
+        size_t done = 1 + tls_accel_pbkdf2(algorithm, (const uint8_t *)password, passlen, t->hash_buffer,
+                                           t->hash_composite, hash_len, rounds - 1);
+        for(size_t ic=done; ic<rounds; ic++){
             memcpy(&t->state, &t->initial, sizeof t->state);
             t->state.update(&t->state, t->hash_buffer, hash_len);
             t->state.digest(&t->state, t->hash_buffer);

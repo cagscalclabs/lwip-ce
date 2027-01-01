@@ -50,8 +50,8 @@ first visit; this is expected.
    <script type="module" src="_static/installer.js"></script>
 
 On OS 5.5 and newer, TI blocks assembly programs, so the page sends the files
-but cannot start ``prgmINSTALL``. Jailbreak the calculator with
-`arTIfiCE <https://yvantt.github.io/arTIfiCE/>`_ and run ``prgmINSTALL`` from
+but cannot start ``prgmLWIPINST``. Jailbreak the calculator with
+`arTIfiCE <https://yvantt.github.io/arTIfiCE/>`_ and run ``prgmLWIPINST`` from
 there.
 
 The transfers use `tilibs <https://github.com/debrouxl/tilibs>`_, the
@@ -170,12 +170,12 @@ developers (see :doc:`developing`):
    ├── lwIPCERT.8xv              # root certificate store, needed for TLS
    ├── TRUSTSTORE.txt            # when the bundled certificate store was made
    ├── appinst/
-   │   ├── lwIPINST.8xp          # installer program (prgmINSTALL, run once)
+   │   ├── lwIPINST.8xp          # installer program (prgmLWIPINST, run once)
    │   └── LWIP.0.8xv ... LWIP.N.8xv  # the Application, split into AppVars
    ├── tools/                    # host tools, e.g. the ACM bridge (see below)
    └── lwip.h, lwip/, ...        # developer files: headers, lwip.lib, examples
 
-``appinst/`` contains the lwIP-CE installer: a set of AppVars and the installer program. Send the entire contents of that directory and ``lwip.8xv`` to your TI-84+ CE, then run ``prgmINSTALL`` (the file ``lwIPINST.8xp``). This installs lwIP-CE as a TI Flash Application.
+``appinst/`` contains the lwIP-CE installer: a set of AppVars and the installer program. Send the entire contents of that directory and ``lwip.8xv`` to your TI-84+ CE, then run ``prgmLWIPINST``. This installs lwIP-CE as a TI Flash Application.
 
 For TLS (HTTPS and other secure connections), also send ``lwIPCERT.8xv``, the root certificate store bundled with the release. Without it, TLS connections fail certificate validation. ``TRUSTSTORE.txt`` in the release records when the bundled store was created. Newer root sets are published at the `truststore-latest <https://github.com/cagscalclabs/lwip-ce/releases/tag/truststore-latest>`_ release; send a newer ``lwIPCERT.8xv`` to replace the bundled one. If a newer store uses a format your lwIP-CE version doesn't support, TLS reports a truststore version mismatch; update lwIP-CE as well.
 

@@ -65,7 +65,7 @@ unpacks to:
    ├── lwIPCERT.8xv              # root certificate store (calculator file)
    ├── TRUSTSTORE.txt            # when the bundled certificate store was made
    ├── appinst/
-   │   ├── lwIPINST.8xp          # installer program (calculator file, run once)
+   │   ├── lwIPINST.8xp          # installer program (prgmLWIPINST, run once)
    │   └── LWIP.0.8xv ... LWIP.N.8xv  # split Application AppVars (calculator files)
    ├── README.md
    ├── CHANGELOG.md

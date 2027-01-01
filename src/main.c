@@ -41,6 +41,7 @@ enum
     ROW_OCSP_ENABLED,
     ROW_PQ_ENABLED,
     ROW_PURE_PQ_ENABLED,
+    ROW_ARMACCEL,
     ROW_CRYPTO_OFFLOAD,
     ROW_BRIDGE_RNG,
     ROW_PCAP_ENABLED,
@@ -512,7 +513,9 @@ static int build_menu(ui_item_t *items, uint8_t *roles, char *tz, size_t tz_size
         g_cfg.pq_enabled != 0, 0);
     ADD(ROW_PURE_PQ_ENABLED, UI_ITEM_TOGGLE, "Enable Pure ML-KEM/DSA", "Post-Quantum KEX and Signing", NULL,
         lwip_app_config_pure_pq(&g_cfg), 0);
-    ADD(ROW_CRYPTO_OFFLOAD, UI_ITEM_TOGGLE, "Crypto offload", "Bridge does TLS key math", NULL,
+    ADD(ROW_ARMACCEL, UI_ITEM_TOGGLE, "ARMAccel", "Built-in chip does the crypto", NULL,
+        !(g_cfg.flags & LWIP_CFG_NO_ARMACCEL), 0);
+    ADD(ROW_CRYPTO_OFFLOAD, UI_ITEM_TOGGLE, "Bridge crypto", "Bridge does TLS key math", NULL,
         g_cfg.crypto_offload != 0, 0);
     ADD(ROW_BRIDGE_RNG, UI_ITEM_TOGGLE, "Bridge TRNG", "Bridge supplies all randomness", NULL,
         g_cfg.bridge_rng != 0, 0);
@@ -637,6 +640,12 @@ int main(void)
             if (enter || left || right)
                 g_cfg.mlkem_groups = (right || (!left && !lwip_app_config_pure_pq(&g_cfg)))
                     ? (uint8_t)LWIP_CFG_PURE_PQ : 0u;
+            break;
+        case ROW_ARMACCEL:
+            if (right || (enter && (g_cfg.flags & LWIP_CFG_NO_ARMACCEL)))
+                g_cfg.flags &= (uint8_t)~LWIP_CFG_NO_ARMACCEL;
+            else if (enter || left)
+                g_cfg.flags |= LWIP_CFG_NO_ARMACCEL;
             break;
         case ROW_CRYPTO_OFFLOAD:
             if (enter || left || right)

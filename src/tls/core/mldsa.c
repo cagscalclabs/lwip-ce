@@ -55,6 +55,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include "../includes/accel.h"
 #include "../includes/mldsa.h"
 #include "../includes/sha3.h"
 #include "../includes/bytes.h"
@@ -126,7 +127,6 @@ struct mldsa_ws {
     uint8_t cpos[MLDSA_TAU];         /* positions of c's non-zeros */
     int8_t csgn[MLDSA_TAU];          /* their signs */
     struct tls_sha3_context xof;     /* RejNTTPoly, SampleInBall, ExpandMask, RejBoundedPoly */
-    uint8_t mu[64];                  /* message representative */
     uint8_t rhopp[64];               /* rho'' (sign) / rho' (keygen) */
     uint8_t seed[66];                /* rho||s||r, rho''||kappa, rho'||r */
     uint8_t ctilde2[MLDSA_CTILDE_BYTES];  /* recomputed c~' */
@@ -708,8 +708,8 @@ static bool decode_zhat(const uint8_t *zbytes)
 }
 
 /* Algorithm 8, steps 1-13, given mu. h is scratch for H(mu || w1Encode). */
-static bool verify_core(const uint8_t *pk, const uint8_t *sig, const uint8_t mu[64],
-                        struct tls_sha3_context *h)
+static bool verify_ws(const uint8_t *pk, const uint8_t *sig, const uint8_t mu[64],
+                      struct tls_sha3_context *h)
 {
     const uint8_t *rho = pk;                      /* pkDecode (Algorithm 23) */
     const uint8_t *t1 = pk + 32;
@@ -822,17 +822,31 @@ bool tls_mldsa44_verify_update(struct tls_mldsa44_verify_ctx *ctx,
     return true;
 }
 
+/* The coprocessor needs no workspace, so it goes first. */
+static bool verify_core(const uint8_t *pk, const uint8_t *sig, const uint8_t mu[64],
+                        struct tls_sha3_context *h)
+{
+    tls_accel_t accel = tls_accel_mldsa44_verify(pk, sig, mu);
+    if (accel != TLS_ACCEL_UNAVAILABLE)
+        return accel == TLS_ACCEL_OK;
+    if (!ws_acquire(MLDSA_WS_SMALL))
+        return false;
+    bool ok = verify_ws(pk, sig, mu, h);
+    ws_release(MLDSA_WS_SMALL);
+    return ok;
+}
+
 bool tls_mldsa44_verify_final(struct tls_mldsa44_verify_ctx *ctx,
                               const uint8_t *sig, size_t sig_len)
 {
-    bool ok = false, held = false;
+    uint8_t mu[64];
+    bool ok = false;
     if (!ctx)
         return false;
     if (ctx->state == MLDSA_CTX_ABSORBING && ctx->pk && sig && sig_len == TLS_MLDSA44_SIG_LEN &&
-        (held = ws_acquire(MLDSA_WS_SMALL)) && tls_shake256_squeeze(&ctx->mu, ws.mu, sizeof(ws.mu)))
-        ok = verify_core(ctx->pk, sig, ws.mu, &ctx->mu);
-    if (held)
-        ws_release(MLDSA_WS_SMALL);
+        tls_shake256_squeeze(&ctx->mu, mu, sizeof(mu)))
+        ok = verify_core(ctx->pk, sig, mu, &ctx->mu);
+    tls_secure_memzero(mu, sizeof(mu));
     tls_secure_memzero(ctx, sizeof(*ctx));
     return ok;
 }
@@ -885,7 +899,7 @@ static bool rej_bounded_poly(mldsa_coeff a[MLDSA_N], bool accumulate, uint8_t *p
 #define SK_T0(sk, i) ((sk) + 128 + (size_t)(MLDSA_L + MLDSA_K) * MLDSA_POLY_ETA_BYTES + \
                       (size_t)(i) * MLDSA_POLY_T0_BYTES)
 
-static bool keygen_core(uint8_t *pk, uint8_t *sk, const uint8_t *xi)
+static bool keygen_ws(uint8_t *pk, uint8_t *sk, const uint8_t *xi)
 {
     struct tls_sha3_context *h = &ws.xof;
     mldsa_coeff *acc = ws.w[0];
@@ -924,17 +938,25 @@ static bool keygen_core(uint8_t *pk, uint8_t *sk, const uint8_t *xi)
            tls_shake256_squeeze(h, sk + 64, 64);
 }
 
+static bool keygen_core(uint8_t *pk, uint8_t *sk, const uint8_t *xi)
+{
+    tls_accel_t accel = tls_accel_mldsa44_keygen(pk, sk, xi);
+    if (accel != TLS_ACCEL_UNAVAILABLE)
+        return accel == TLS_ACCEL_OK;
+    if (!ws_acquire(MLDSA_WS_SMALL))
+        return false;
+    bool ok = keygen_ws(pk, sk, xi);
+    ws_release(MLDSA_WS_SMALL);
+    return ok;
+}
+
 bool tls_mldsa44_keygen_internal(uint8_t pk[TLS_MLDSA44_PK_LEN],
                                  uint8_t sk[TLS_MLDSA44_SK_LEN],
                                  const uint8_t xi[TLS_MLDSA44_SEED_LEN])
 {
     if (!pk || !sk || !xi)
         return false;
-    bool ok = ws_acquire(MLDSA_WS_SMALL);
-    if (ok) {
-        ok = keygen_core(pk, sk, xi);
-        ws_release(MLDSA_WS_SMALL);
-    }
+    bool ok = keygen_core(pk, sk, xi);
     if (!ok) {
         tls_secure_memzero(pk, TLS_MLDSA44_PK_LEN);
         tls_secure_memzero(sk, TLS_MLDSA44_SK_LEN);
@@ -1004,8 +1026,8 @@ static void c_times_packed(mldsa_coeff out[MLDSA_N], mldsa_coeff tmp[MLDSA_N],
 
 /* Algorithm 7 given mu and rnd. h is scratch for H(mu || w1Encode(w1)).
  * sig is also the storage for c~, z and h while an attempt is built. */
-static bool sign_core(uint8_t *sig, const uint8_t *sk, const uint8_t mu[64], const uint8_t rnd[32],
-                      struct tls_sha3_context *h)
+static bool sign_ws(uint8_t *sig, const uint8_t *sk, const uint8_t mu[64], const uint8_t rnd[32],
+                    struct tls_sha3_context *h)
 {
     const uint8_t *rho = sk, *key = sk + 32;
     uint8_t *ctilde = sig, *zout = sig + MLDSA_SIG_Z_OFF, *hout = sig + MLDSA_SIG_H_OFF;
@@ -1142,25 +1164,37 @@ bool tls_mldsa44_sign_update(struct tls_mldsa44_sign_ctx *ctx, const uint8_t *ms
     return true;
 }
 
+static bool sign_core(uint8_t *sig, const uint8_t *sk, const uint8_t mu[64], const uint8_t rnd[32],
+                      struct tls_sha3_context *h)
+{
+    tls_accel_t accel = tls_accel_mldsa44_sign(sig, sk, mu, rnd);
+    if (accel != TLS_ACCEL_UNAVAILABLE)
+        return accel == TLS_ACCEL_OK;
+    if (!ws_acquire(MLDSA_WS_FULL))
+        return false;
+    bool ok = sign_ws(sig, sk, mu, rnd, h);
+    ws_release(MLDSA_WS_FULL);
+    return ok;
+}
+
 /* deterministic: rnd = 0^32 (FIPS 204 Algorithm 2, deterministic variant). */
 static bool sign_final_rnd(struct tls_mldsa44_sign_ctx *ctx, uint8_t sig[TLS_MLDSA44_SIG_LEN],
                            bool deterministic)
 {
-    uint8_t rnd[32];
-    bool ok = false, held = false;
+    uint8_t rnd[32], mu[64];
+    bool ok = false;
     if (!ctx)
         return false;
     tls_secure_memzero(rnd, sizeof(rnd));
-    if (ctx->state == MLDSA_CTX_SIGNING && ctx->sk && sig && (held = ws_acquire(MLDSA_WS_FULL)) &&
-        tls_shake256_squeeze(&ctx->mu, ws.mu, sizeof(ws.mu)) &&
+    if (ctx->state == MLDSA_CTX_SIGNING && ctx->sk && sig &&
+        tls_shake256_squeeze(&ctx->mu, mu, sizeof(mu)) &&
         (deterministic ||
          tls_random_bytes_ex(rnd, sizeof(rnd), TLS_RNG_STRENGTH_128) != NULL))   /* hedged */
-        ok = sign_core(sig, ctx->sk, ws.mu, rnd, &ctx->mu);
+        ok = sign_core(sig, ctx->sk, mu, rnd, &ctx->mu);
     if (!ok && sig)
         tls_secure_memzero(sig, TLS_MLDSA44_SIG_LEN);
     tls_secure_memzero(rnd, sizeof(rnd));
-    if (held)
-        ws_release(MLDSA_WS_FULL);
+    tls_secure_memzero(mu, sizeof(mu));
     tls_secure_memzero(ctx, sizeof(*ctx));
     return ok;
 }
@@ -1227,11 +1261,8 @@ bool tls_mldsa44_verify_mu(const uint8_t *pk, size_t pk_len,
                            const uint8_t mu[64])
 {
     struct tls_sha3_context h;
-    bool held = false;
     bool ok = pk && pk_len == TLS_MLDSA44_PK_LEN && sig && sig_len == TLS_MLDSA44_SIG_LEN && mu &&
-              (held = ws_acquire(MLDSA_WS_SMALL)) && verify_core(pk, sig, mu, &h);
-    if (held)
-        ws_release(MLDSA_WS_SMALL);
+              verify_core(pk, sig, mu, &h);
     tls_secure_memzero(&h, sizeof(h));
     return ok;
 }
@@ -1241,12 +1272,9 @@ bool tls_mldsa44_sign_mu(uint8_t sig[TLS_MLDSA44_SIG_LEN],
                          const uint8_t mu[64], const uint8_t rnd[32])
 {
     struct tls_sha3_context h;
-    bool held = false;
-    bool ok = sig && sk && mu && rnd && (held = ws_acquire(MLDSA_WS_FULL)) && sign_core(sig, sk, mu, rnd, &h);
+    bool ok = sig && sk && mu && rnd && sign_core(sig, sk, mu, rnd, &h);
     if (!ok && sig)
         tls_secure_memzero(sig, TLS_MLDSA44_SIG_LEN);
-    if (held)
-        ws_release(MLDSA_WS_FULL);
     tls_secure_memzero(&h, sizeof(h));
     return ok;
 }

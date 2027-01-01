@@ -1,7 +1,9 @@
 CE_LIBIFY ?= ce-libify
 CEDEV_TOOLCHAIN ?= $(if $(CEDEV),$(CEDEV),$(shell cedev-config --prefix))
+X25519_DIR := src/tls/contrib/x25519
+X25519_PATCH := tools/build/patches/x25519-core-names.patch
 
-.PHONY: all build check-app-version run-tests
+.PHONY: all build prepare-x25519 check-app-version run-tests
 all: dylib
 
 # Reproduce the locally runnable CI workflow. A calculator ROM must be
@@ -24,11 +26,25 @@ run-tests:
 		--work-dir "$(LOCAL_TEST_ROOT)" \
 		--fuzz-seconds "$(FUZZ_SECONDS)"
 
+# The patch renames the X25519 submodule's entry points, so that core/x25519.c
+# can try the ARM coprocessor first. It is a checked-in patch because edits in a
+# submodule worktree are not carried by this repository.
+prepare-x25519:
+	@if git -C "$(X25519_DIR)" apply --reverse --check "$(CURDIR)/$(X25519_PATCH)" >/dev/null 2>&1; then \
+		:; \
+	elif git -C "$(X25519_DIR)" apply --check "$(CURDIR)/$(X25519_PATCH)"; then \
+		echo "[x25519] applying core names patch"; \
+		git -C "$(X25519_DIR)" apply "$(CURDIR)/$(X25519_PATCH)"; \
+	else \
+		echo "[x25519] core names patch does not apply cleanly" >&2; \
+		exit 1; \
+	fi
+
 # The X25519 submodule's default (X25519_STANDALONE = 0) layout already emits
 # its working buffer as the uninitialized .crypto_scratch.x25519 section that
 # the lwIP linker script overlays with the other TLS scratch regions; only its
 # own demo Makefile assembles with --defsym X25519_STANDALONE=1.
-build: check-app-version
+build: prepare-x25519 check-app-version
 	$(CE_LIBIFY) build
 
 check-app-version:

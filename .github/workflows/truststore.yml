@@ -15,6 +15,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 env:
   # Registry of key types this truststore generator accepts for root certs.
@@ -651,6 +653,11 @@ jobs:
             -verify "$PUB_KEY" \
             -signature truststore_out/lwIPCERT.sig \
             truststore_out/lwIPCERT.data >/dev/null
+
+      - name: Attest truststore
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: truststore_out/lwIPCERT.8xv
 
       - name: Upload truststore release asset
         uses: softprops/action-gh-release@v2

@@ -230,6 +230,8 @@ jobs:
     if: needs.changes.outputs.whitepaper == 'true'
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     # Pinned: ubuntu-26.04's TeX Live ships minted v3, whose bundled
     # latexminted 0.6.0 crashes under Python 3.14 argparse ("unexpected
     # keyword argument 'color'"). 24.04 ships minted v2.9 + pygmentize.
@@ -303,6 +305,12 @@ jobs:
       - name: Build PDF
         run: latexmk -pdf -shell-escape -interaction=nonstopmode -file-line-error whitepaper.tex
         working-directory: docs/whitepaper
+
+      - name: Attest whitepaper
+        if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: docs/whitepaper/whitepaper.pdf
 
       - name: Publish latest whitepaper release
         if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/')

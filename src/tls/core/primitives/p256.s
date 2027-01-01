@@ -2459,7 +2459,7 @@ _tls_p256_verify_core:
     .section .text.__p256_sign,"ax",@progbits
 
     extern  _tls_sha256_init
-    extern  _tls_sha256_update
+    extern  _tls_sha256_update_core
     extern  _tls_sha256_digest
     extern  _tls_crypto_guard_enable
     extern  _tls_crypto_guard_disable
@@ -2491,7 +2491,7 @@ p256_hmac:
     ld      hl, DK_CTX
     call    p256_wsh
     push    hl
-    call    _tls_sha256_update          ;   ... || msg)
+    call    _tls_sha256_update_core          ;   ... || msg)
     pop     hl
     pop     hl
     pop     hl
@@ -2515,7 +2515,7 @@ p256_hmac:
     ld      hl, DK_CTX
     call    p256_wsh
     push    hl
-    call    _tls_sha256_update          ;   ... || inner)
+    call    _tls_sha256_update_core          ;   ... || inner)
     pop     hl
     pop     hl
     pop     hl
@@ -2587,7 +2587,7 @@ p256_hmac:
     ld      hl, DK_CTX
     call    p256_wsh
     push    hl
-    call    _tls_sha256_update
+    call    _tls_sha256_update_core
     pop     hl
     pop     hl
     pop     hl
