@@ -68,6 +68,8 @@ jobs:
     if: github.ref == 'refs/heads/master'
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tested commit
@@ -88,6 +90,11 @@ jobs:
           unzip -Z1 "$zip" > "$RUNNER_TEMP/files.txt"
           grep -Fx 'lwip/lwip.8xv' "$RUNNER_TEMP/files.txt"
           grep -Fx 'lwip/lwip.lib' "$RUNNER_TEMP/files.txt"
+
+      - name: Attest release archive
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/tested-release/lwip.zip
 
       - name: Publish gcc prerelease
         env:

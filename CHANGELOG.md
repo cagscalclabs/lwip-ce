@@ -259,3 +259,4 @@ Fixes from a Claude Mythos/Opus audit of the TLS stack:
 ## v4.1.0
 
 - On TI-84 Plus CE Python models with ARMAccel installed, the built-in ARM coprocessor now computes AES, SHA-2, SHA-3, PBKDF2, RSA, X25519, P-256, P-384, ML-KEM and ML-DSA. lwIP-CE looks for it when the network starts; nothing changes on other models. Random numbers still come from the calculator, and short messages stay on the main processor. The configuration wizard has an *ARMAccel* setting, and programs can call `lwip_use_armaccel()`.
+- The installer program is now called `LWIPINST` on the calculator instead of `INSTALL`. The file is still `lwIPINST.8xp`. Scripts that start `prgmINSTALL` need the new name.

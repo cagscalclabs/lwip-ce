@@ -13,7 +13,7 @@ neither a draft nor a pre-release, downloads its lwip.zip, and writes every
 
     {"tag": "v3.3.0", "files": [{"file": "files/LWIP0.8xv", "name": "LWIP0",
       "type": 21, "archived": true, "size": 65276}, ...],
-     "run": {"name": "INSTALL", "type": 6}}
+     "run": {"name": "LWIPINST", "type": 6}}
 
 Programs are listed last so every AppVar is on the calculator before the
 installer runs. Set GITHUB_TOKEN to avoid the anonymous API rate limit.
