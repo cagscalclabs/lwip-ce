@@ -58,21 +58,22 @@ typedef enum
     TLS_STORE_SIG_INVALID
 } tls_truststore_status_t;
 
+/* aligned(2): CEdev v16 would otherwise lay this out differently from v15. */
 struct tls_truststore_state
 {
     tls_truststore_status_t status;
-    uint16_t size;
-    uint16_t entry_count;
-    uint16_t version;
+    uint16_t size __attribute__((aligned(2)));
+    uint16_t entry_count __attribute__((aligned(2)));
+    uint16_t version __attribute__((aligned(2)));
     uint32_t created_timestamp;
 };
 
 struct tls_truststore_header
 {
     uint8_t sig[256];           /* RSA-2048 signature over header fields + indexes + metadata */
-    uint16_t version;           /* Truststore format version */
+    uint16_t version __attribute__((aligned(2)));           /* Truststore format version */
     uint32_t created_timestamp; /* Unix timestamp when truststore was generated */
-    uint16_t entry_count;       /* Number of entries in truststore */
+    uint16_t entry_count __attribute__((aligned(2)));       /* Number of entries in truststore */
 };
 #define TLS_TRUSTSTORE_HEADER_LEN sizeof(struct tls_truststore_header)
 

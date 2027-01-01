@@ -2,13 +2,14 @@
 
 #include "lwip/app_config.h"
 #include "lwip/mem.h"
+#include "drivers/usermem.h"
 #include "lwIP.h"
 #include "lwip-imports.h"
 #include "armaccel.h"
 #include "wireless/crypto.h"
 
-/* ARMACCEL's functions, NULL when it is not in use. On the heap, followed by the library itself when lwIP-CE had to
- * load it. */
+/* ARMACCEL's functions, NULL when it is not in use. The library is the program's copy, or one that
+ * lwIP-CE loaded into user RAM. */
 typedef struct
 {
     uint8_t (*init)(void);
@@ -17,9 +18,10 @@ typedef struct
     uint8_t (*take)(uint8_t ticket, const lwip_armaccel_output_t *outputs, uint8_t count);
     uint8_t (*call)(uint8_t function, const lwip_armaccel_input_t *inputs, uint8_t input_count,
                     const lwip_armaccel_output_t *outputs, uint8_t output_count);
-    bool on_heap; /* code holds the library */
-    uint8_t code[];
+    uint8_t *own; /* the user RAM it is in, or NULL when it is the program's copy */
 } accel_lib_t;
+
+bool lwip_stack_running(void); /* lwIP.c */
 
 static accel_lib_t *g_accel;
 static bool g_program_off; /* the program opted out; lwip_network_up() must not undo that */
@@ -81,9 +83,12 @@ static uint8_t *accel_loaded(const uint8_t *code, size_t size, const uint8_t *re
 
 static void accel_free(accel_lib_t *lib)
 {
-    /* accel_loaded() also searches memory lwIP's heap can be in: leave no copy there to be found. */
-    if (lib->on_heap)
-        memset(lib->code, 0, 3); /* the least accel_load() accepts */
+    if (lib->own)
+    {
+        /* accel_loaded() searches there too: leave no copy to be found. */
+        memset(lib->own, 0, 3); /* the least accel_load() accepts */
+        usermem_release(lib->own);
+    }
     mem_free(lib);
 }
 
@@ -113,18 +118,27 @@ static accel_lib_t *accel_load(uint8_t h)
             return NULL;
 
     base = accel_loaded(code, get(file + 3 + 2 * ACCEL_CALL, 2), relocs, relocs_end);
-    lib = mem_malloc(sizeof *lib + (base ? 0 : code_size));
+    lib = mem_malloc(sizeof *lib);
     if (!lib)
         return NULL;
-    /* A full heap claims user RAM, which moves variables that are not archived. */
+    lib->own = NULL;
+    if (!base)
+    {
+        /* About 9 KB. Never from the heap: the network needs that more. */
+        lib->own = base = usermem_claim(code_size, code_size, &size);
+        if (!base)
+        {
+            mem_free(lib);
+            return NULL;
+        }
+    }
+    /* Claiming user RAM, which a full heap also does, moves variables that are not archived. */
     file = file_fn.ti_getdataptr(h);
     code = file + start;
     relocs = code + code_size;
-    relocs_end = file + size - 6;
-    lib->on_heap = !base;
-    if (!base)
+    relocs_end = file + file_fn.ti_getsize(h) - 6;
+    if (lib->own)
     {
-        base = lib->code;
         memcpy(base, code, code_size);
         for (; relocs + 2 <= relocs_end; relocs += 2)
         {
@@ -183,26 +197,13 @@ void lwip_armaccel_close(void)
     g_accel = NULL;
 }
 
-bool lwip_armaccel_give_up_heap(void)
-{
-    if (!g_accel || !g_accel->on_heap)
-        return false;
-    lwip_crypto_accel_settle();
-    lwip_armaccel_close();
-    return true;
-}
-
-void lwip_armaccel_forget(void)
-{
-    g_accel = NULL;
-}
-
 bool lwip_use_armaccel(bool on)
 {
     g_program_off = !on;
     /* The user's setting is final: a program can only opt out. */
     if (on && !(lwip_app_config_get()->flags & LWIP_CFG_NO_ARMACCEL))
-        return open_library();
+        /* While stopped, only remember it: lwip_start() clears our variables, and the library's RAM would be lost. */
+        return lwip_stack_running() && open_library();
     lwip_armaccel_close();
     return false;
 }

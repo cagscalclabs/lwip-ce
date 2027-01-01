@@ -26,10 +26,6 @@ typedef struct
  * fails and the caller does the work itself. */
 void lwip_armaccel_open(void);
 void lwip_armaccel_close(void);
-/* Drops the library without touching its memory: the heap belonged to a program that is gone. */
-void lwip_armaccel_forget(void);
-/* For when the heap is full: stops using the coprocessor if that frees the library's memory. */
-bool lwip_armaccel_give_up_heap(void);
 bool lwip_armaccel_active(void);
 
 /* Start and take do not wait; call does. Start returns a ticket for take, or 0. The others return an ARMACCEL_JOB_*

@@ -140,7 +140,6 @@ static void sha3_misuse(void)
 /* The workspace is a one-shot heap allocation (heap_shim.c counts them). */
 extern size_t heap_shim_live, heap_shim_peak_request, heap_shim_calls, heap_shim_tls_used;
 extern int heap_shim_fail_next;
-extern int heap_shim_accel_loaded;
 
 static bool all_zero(const uint8_t *p, size_t n)
 {
@@ -187,9 +186,7 @@ static void reserved_ws_checks(void)
     CHECK(heap_shim_tls_used == 0, "TLS accounting not zero before reserve");
     heap_shim_fail_next = 1;
     CHECK(!tls_crypto_ws_reserve(cap) && heap_shim_live == 0, "failed reserve left something behind");
-    heap_shim_fail_next = 1;
-    heap_shim_accel_loaded = 1;
-    CHECK(tls_crypto_ws_reserve(cap) && !heap_shim_accel_loaded, "reserve did not take the library's memory");
+    CHECK(tls_crypto_ws_reserve(cap), "first reservation");
     CHECK(tls_crypto_ws_reserve(cap), "second reservation");
     CHECK(heap_shim_live == 1 && heap_shim_tls_used == cap, "reserve: %zu live, T %zu", heap_shim_live, heap_shim_tls_used);
 

@@ -51,6 +51,7 @@ struct mem_file_slot
     size_t size;
 };
 
+/* aligned(2): CEdev v16 would otherwise lay this out differently from v15. */
 /* Ring buffer or pool allocator instance. */
 struct mem_buffer
 {
@@ -64,11 +65,11 @@ struct mem_buffer
     size_t step;
     uint8_t grow_threshold_pct;
     uint8_t shrink_threshold_pct;
-    uint16_t shrink_hold_count;
-    uint16_t shrink_hold_base;
-    uint16_t shrink_hold_next;
+    uint16_t shrink_hold_count __attribute__((aligned(2)));
+    uint16_t shrink_hold_base __attribute__((aligned(2)));
+    uint16_t shrink_hold_next __attribute__((aligned(2)));
     uint8_t shrink_stage;
-    uint16_t shrink_hits;
+    uint16_t shrink_hits __attribute__((aligned(2)));
     mem_pressure_cb pressure_cb;
     struct mem_buffer *stats_next;
     union

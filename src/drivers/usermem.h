@@ -5,8 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Spare user RAM for the allocator, claimed the first time the heap is
- * full (see lwip_usermem_spill in lwIP.c).
+/* Spare user RAM, for two things: the allocator, the first time the heap is
+ * full (see lwip_usermem_spill in lwIP.c), and the ARM coprocessor's library
+ * (see armaccel.c).
  *
  * TI-OS keeps the running program at userMem, sized by asm_prgm_size, with
  * variable data above it growing upward and the VAT growing down from the
@@ -27,14 +28,16 @@
 /* Not worth claiming less than this. */
 #define USERMEM_MIN_BYTES     (2u * 1024u)
 
-/* Claim up to `want` bytes (less if free RAM is short). Returns the bytes
- * claimed, 0 if none; the block is then at usermem_base(). */
-size_t usermem_claim(size_t want);
-void *usermem_base(void);
+#define USERMEM_BLOCKS        2u
 
-/* Give the block back to the OS. Only possible while it is still the last
- * thing in the program's area; returns false otherwise, and the OS frees it
- * when the program exits instead. */
-bool usermem_release(void);
+/* Claim `want` bytes, or as many as free RAM allows but at least `least`.
+ * Returns the block and its size, or NULL. InsertMem moves the variables in
+ * RAM, so every pointer into one is stale after this. */
+void *usermem_claim(size_t least, size_t want, size_t *got);
+
+/* Done with a block. It goes back to the OS as soon as nothing is after it
+ * in the program's area. Until then a new claim can have it, and the OS
+ * frees it when the program exits. */
+void usermem_release(void *block);
 
 #endif

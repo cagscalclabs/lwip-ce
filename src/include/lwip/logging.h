@@ -138,6 +138,7 @@ typedef enum lwip_tcp_retry_reason
     LWIP_TCP_GIVEUP_KEEPALIVE   /* keepalive probes unanswered             */
 } lwip_tcp_retry_reason_t;
 
+/* aligned(2): CEdev v16 would otherwise lay this out differently from v15. */
 /**
  * TCP retry/give-up detail. seq/len/flags describe the segment being
  * retransmitted (or, on give-up, the oldest one still outstanding), so the
@@ -147,9 +148,9 @@ typedef enum lwip_tcp_retry_reason
 struct lwip_event_tcp
 {
     uint32_t seq;          /* sequence number, host order                 */
-    uint16_t len;          /* TCP payload length of that segment          */
-    uint16_t local_port;
-    uint16_t remote_port;
+    uint16_t len __attribute__((aligned(2)));          /* TCP payload length of that segment          */
+    uint16_t local_port __attribute__((aligned(2)));
+    uint16_t remote_port __attribute__((aligned(2)));
     uint8_t  flags;        /* TCP header flags (FIN 0x01 SYN 0x02 RST 0x04 PSH 0x08 ACK 0x10) */
     uint8_t  count;        /* retransmissions so far (probes, for PERSIST/KEEPALIVE) */
     uint8_t  reason;       /* lwip_tcp_retry_reason_t                     */
@@ -1111,19 +1112,19 @@ struct lwip_event
 {
     uint8_t module;  /* lwip_debug_module_t */
     uint8_t kind;    /* lwip_event_kind_t   */
-    uint16_t eid;    /* lwip_error_id_t for WARN / ERROR / ERROR_MSG / TCP_*, else 0 */
+    uint16_t eid __attribute__((aligned(2)));    /* lwip_error_id_t for WARN / ERROR / ERROR_MSG / TCP_*, else 0 */
     union
     {
         const char *msg;        /* INFO / ERROR_MSG: message           */
         struct
         {
             uint32_t loc;        /* LWIP_EVENT_CODE(file_id, line)      */
-            uint16_t extra;      /* 0 for bare ERROR()/WARN()/DEBUG()    */
+            uint16_t extra __attribute__((aligned(2)));      /* 0 for bare ERROR()/WARN()/DEBUG()    */
         } code;                  /* DEBUG / WARN / ERROR                 */
         struct
         {
             void    *owner;       /* object whose state changed          */
-            uint16_t change_event; /* lwip_state_change_t                */
+            uint16_t change_event __attribute__((aligned(2))); /* lwip_state_change_t                */
         } state;                 /* STATE_CHG                            */
         struct
         {
@@ -1160,12 +1161,12 @@ struct lwip_traceback_entry
     uint8_t  kind;         /* lwip_event_kind_t */
     uint8_t  file;         /* lwip_debug_file_id_t */
     uint32_t line;         /* source line, or 0 for socket entries */
-    uint16_t extra;        /* ERROR_CODE/WARN_CODE extra */
-    uint16_t component;    /* lwip_socket_error_component_t, or 0 */
-    uint16_t operation;    /* lwip_socket_error_operation_t, or 0 */
+    uint16_t extra __attribute__((aligned(2)));        /* ERROR_CODE/WARN_CODE extra */
+    uint16_t component __attribute__((aligned(2)));    /* lwip_socket_error_component_t, or 0 */
+    uint16_t operation __attribute__((aligned(2)));    /* lwip_socket_error_operation_t, or 0 */
     int      raw_error;    /* raw err_t/module code, or 0 */
-    uint16_t mapped_error; /* lwip_error_t, or 0 */
-    uint16_t status;       /* lwip_status_t, or 0 */
+    uint16_t mapped_error __attribute__((aligned(2))); /* lwip_error_t, or 0 */
+    uint16_t status __attribute__((aligned(2)));       /* lwip_status_t, or 0 */
 };
 
 /** The shared event callback. */

@@ -106,7 +106,6 @@ def main() -> None:
         f"format version: {version}\n"
         f"roots:          {count}\n"
         f"store created:  {utc(created)}\n"
-        f"bundled:        {utc(dt.datetime.now(dt.timezone.utc).timestamp())}\n"
         f"source:         {args.source}\n"
         f"sha256:         {hashlib.sha256(raw).hexdigest()}\n"
     )

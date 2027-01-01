@@ -267,6 +267,8 @@ Fixes from a Claude Mythos/Opus audit of the TLS stack:
 ## v4.1.0
 
 - On TI-84 Plus CE Python models with ARMAccel installed, the built-in ARM coprocessor now computes AES, SHA-2, SHA-3, PBKDF2, RSA, X25519, P-256, P-384, ML-KEM and ML-DSA. lwIP-CE looks for it when the network starts; nothing changes on other models. Random numbers still come from the calculator, and short messages stay on the main processor. The configuration wizard has an *ARMAccel* setting, and programs can opt out with `lwip_use_armaccel(false)`. They cannot turn it on when the user has switched the setting off.
+- ARMAccel no longer takes memory from the network. Its 9 KB library went into lwIP's heap, which could leave too little for the USB link, DHCP, sockets or TLS. It now goes into spare user RAM, whether or not *Enable swap* is on. At least twice its size has to be free there; otherwise the calculator does the crypto itself. Loading it moves the variables in RAM, so programs must fetch pointers into them (`ti_GetDataPtr()`) again after `lwip_network_up()` or `lwip_use_armaccel(true)`. It also starts before USB, so that waiting for the chip does not hold up the link.
+- (Fix) A TLS server no longer drops a client whose first message arrives while the server's key is still being computed by the ARM coprocessor or the Wi-Fi bridge.
 - The installer program is now called `LWIPINST` on the calculator instead of `INSTALL`. The file is still `lwIPINST.8xp`. Scripts that start `prgmINSTALL` need the new name.
 - The ACM bridge sends the calculator fewer, fuller packets: acknowledgments wait up to 40 ms to travel with data, and a nearly full receive window is no longer filled a few bytes at a time. It also wakes as soon as traffic arrives instead of checking on a timer.
 - (Fix) The macOS ACM bridge finds the calculator's serial port again when macOS leaves it out of the short USB device listing.
@@ -280,5 +282,8 @@ Fixes from a Claude Mythos/Opus audit of the TLS stack:
   - IPv6: neighbor discovery options are length-checked, and a "packet too big" message can no longer force the packet size below 1280 bytes.
   - DHCP: an option spread over several buffers is no longer read out of bounds.
   - The bundled lwIP apps that are not part of the library (HTTP, MQTT, SMTP, TFTP, SNMP, mDNS and others) have their upstream fixes in the source tree.
+- Built with CEdev v16.0, which makes the app 27 KB smaller. The build now checks the compiled code for a compiler bug (in v15.0 and v16.0) that can read memory again after it has changed.
+- (Fix) Programs built with CEdev v16.0 agree with the library on the layout of `struct netif`, `struct tcp_pcb` and other structures. With earlier lwIP-CE headers, v16.0 places some fields at the wrong offset, so rebuild those programs with the 4.1.0 headers.
 - The library version is now 8. Programs built for 4.1.0 ask for 4.1.0 or newer; existing programs keep working.
+- `make dylib-release` is reproducible: the same source, CEdev version and root certificate store always give the same `lwip.zip`.
 - In the release, the ACM bridge is now documented in its `tools/bridge/` folder, where v4.0.7 moved it.

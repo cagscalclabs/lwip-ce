@@ -236,7 +236,9 @@ static void ref_ghash(const uint8_t *h, uint8_t *y, const uint8_t *p, size_t n)
             if (y[i >> 3] & (0x80 >> (i & 7)))
                 for (uint8_t j = 0; j < 16; j++)
                     z[j] ^= v[j];
-            uint8_t low = v[15] & 1;
+            /* volatile: ez80-clang v16.0 would otherwise read v[15] again after the
+             * loop has changed it (see tools/build/scripts/check_codegen.py). */
+            volatile uint8_t low = v[15] & 1;
             for (uint8_t j = 15; j; j--)
                 v[j] = (uint8_t)((v[j] >> 1) | (v[j - 1] << 7));
             v[0] = (uint8_t)((v[0] >> 1) ^ (low ? 0xE1 : 0));

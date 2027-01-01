@@ -124,8 +124,15 @@
 #endif
 typedef uint8_t   u8_t;
 typedef int8_t    s8_t;
+#if defined(__TICE__) && defined(__clang__)
+/* lwIP-CE: CEdev v16's clang aligns 16-bit integers to 1 byte, v15 and ez80-gcc
+ * to 2. Pin it, so programs and the library agree on struct layouts. */
+typedef uint16_t  u16_t __attribute__((aligned(2)));
+typedef int16_t   s16_t __attribute__((aligned(2)));
+#else
 typedef uint16_t  u16_t;
 typedef int16_t   s16_t;
+#endif
 typedef uint32_t  u32_t;
 typedef int32_t   s32_t;
 #if LWIP_HAVE_INT64

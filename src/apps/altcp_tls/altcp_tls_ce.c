@@ -2498,8 +2498,20 @@ static err_t altcp_tls_ce_server_process(struct altcp_pcb *conn, altcp_tls_ce_st
         if ((ctx->state == TLS_STATE_INIT || ctx->state == TLS_STATE_HRR_RECEIVED) &&
             header[0] == TLS_CONTENT_TYPE_HANDSHAKE)
         {
-            uint8_t *hello = (uint8_t *)mem_malloc(rec_len);
+            uint8_t *hello;
             bool ok;
+            /* Our key share can still be on the coprocessor or the bridge. */
+            err_t settled = altcp_tls_ce_settle(state);
+            if (settled == ERR_INPROGRESS)
+            {
+                return ERR_OK; /* altcp_tls_ce_offload_ready() resumes us */
+            }
+            if (settled != ERR_OK)
+            {
+                ALTCP_TLS_CE_ERROR_ABORT(LWIP_E0022, conn);
+                return ERR_ABRT;
+            }
+            hello = (uint8_t *)mem_malloc(rec_len);
             if (hello == NULL)
             {
                 return ERR_OK; /* retry once memory frees up */

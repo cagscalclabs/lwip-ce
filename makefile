@@ -55,14 +55,16 @@ prepare-installer:
 # its working buffer as the uninitialized .crypto_scratch.x25519 section that
 # the lwIP linker script overlays with the other TLS scratch regions; only its
 # own demo Makefile assembles with --defsym X25519_STANDALONE=1.
+# COMMENT replaces CEdev's default file comment, which holds the build time.
 build: prepare-x25519 prepare-installer check-app-version
-	$(CE_LIBIFY) build
+	COMMENT="lwIP-CE, CEdev $$(cedev-config --version)" $(CE_LIBIFY) build
 
 check-app-version:
 	python3 tools/build/scripts/check_ce_version.py
 
 .PHONY: dylib
 dylib: build
+	$(if $(filter gcc,$(COMPILER)),,python3 tools/build/scripts/check_codegen.py)
 	mkdir -p build/appinst
 	rm -f build/appinst/LWIP.*.8xv
 	cp bin/LWIP.8xv build/lwip.8xv
@@ -110,9 +112,7 @@ fetch-truststore:
 		"$(TRUSTSTORE_STAGE)/lwIPCERT.8xv" src/tls/includes/truststore.h \
 		--source "$$source" --out "$(TRUSTSTORE_STAGE)/TRUSTSTORE.txt"
 
-# Releases use the toolchain CI tests with. CEdev v16.0 (clang 22) can test a
-# saved bit after the memory it came from has changed: wrong code, no warning.
-# ANY_TOOLCHAIN=1 skips the check.
+# Releases use the toolchain CI tests with. ANY_TOOLCHAIN=1 skips the check.
 .PHONY: check-toolchain
 check-toolchain:
 	@want=$$(sed -n 's/^TOOLCHAIN_REF=//p' .github/ci-versions.env); \
@@ -121,6 +121,10 @@ check-toolchain:
 		echo "CEdev $$have is active, releases need $$want (ANY_TOOLCHAIN=1 to override)" >&2; \
 		exit 1; \
 	fi
+
+# Every file in lwip.zip gets the release date from lwIP.c and a fixed order, so
+# the same source, toolchain and root store always give the same zip.
+RELEASE_EPOCH = $(shell sed -n 's/^.define LWIP_MIN_PLAUSIBLE_CLOCK_UNIX \([0-9]*\)u.*/\1/p' src/lwIP.c)
 
 .PHONY: release
 release: check-toolchain fetch-truststore
@@ -141,7 +145,8 @@ release: check-toolchain fetch-truststore
 	cp $(RELEASE_TOOLS) "$$release_stage/lwip/tools/"; \
 	cp -R tools/bridge "$$release_stage/lwip/tools/"; \
 	cd "$$release_stage"; \
-	zip -r "$(CURDIR)/lwip.zip" lwip/ \
+	find lwip -type f -exec python3 -c 'import os, sys; [os.utime(f, (int(sys.argv[1]),) * 2) for f in sys.argv[2:]]' "$(RELEASE_EPOCH)" {} +; \
+	find lwip -type f | LC_ALL=C sort | TZ=UTC zip -X "$(CURDIR)/lwip.zip" -@ \
 	    -x "*/obj/*" \
 	    -x "*/bin/*" \
 	    -x "*/__pycache__/*" \

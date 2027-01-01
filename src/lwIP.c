@@ -199,6 +199,11 @@ struct lwip_socket_proxy
  * must not initialize the same pools, timeout lists, and callbacks again. */
 static bool g_lwip_stack_started = false;
 
+bool lwip_stack_running(void) /* for armaccel.c */
+{
+    return g_lwip_stack_started;
+}
+
 /* Same-run network readiness flag: true once lwip_network_up() has actually
  * brought USB up, false again once lwip_stop()/cleanup begins. */
 static bool g_lwip_started = false;
@@ -298,15 +303,21 @@ const char *lwip_version_string(void)
  * allocation. InsertMem shifts RAM variables up, so pointers into them
  * (ti_GetDataPtr, os_GetAppVarData) go stale, as they already can across an
  * lwIP call that flushes a PCAP or log appvar. lwIP keeps none. */
+static void *g_lwip_spill;
+
 static bool lwip_usermem_spill(void)
 {
-    size_t got = usermem_claim((size_t)g_lwip_cfg.usermem_max_kb * 1024u);
+    size_t got;
+    void *block = usermem_claim(USERMEM_MIN_BYTES, (size_t)g_lwip_cfg.usermem_max_kb * 1024u, &got);
 
-    if (!got)
+    if (!block)
         return false;
-    if (mem_attach_spill(usermem_base(), got))
+    if (mem_attach_spill(block, got))
+    {
+        g_lwip_spill = block;
         return true;
-    usermem_release();
+    }
+    usermem_release(block);
     return false;
 }
 
@@ -379,6 +390,10 @@ bool lwip_network_up(void)
     if (!lwip_stack_init())
         return false;
 
+    /* Before USB: starting the coprocessor can block for seconds, and once
+     * usb_Init returns the other end expects its requests to be answered. */
+    lwip_armaccel_open();
+
     /* USB init via usb_fn so the libload build resolves through
      * include_library '../usbdrvce/usbdrvce.asm' without a special case. If this
      * fails we must roll back lwip_init's side effects — leaving
@@ -393,7 +408,6 @@ bool lwip_network_up(void)
     }
 
     g_lwip_started = true;
-    lwip_armaccel_open();
     return true;
 }
 
@@ -1306,7 +1320,10 @@ static void lwip_stack_teardown(void)
     /* Return the spare user RAM, unless the app still holds a mem_request()
      * block in it; the OS then frees it when the program exits. */
     if (mem_detach_spill())
-        usermem_release();
+    {
+        usermem_release(g_lwip_spill);
+        g_lwip_spill = NULL;
+    }
     mem_set_spill_provider(NULL);
 
     lwip_log_file_stop();

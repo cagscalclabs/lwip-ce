@@ -635,8 +635,7 @@ void lwip_crypto_link(bool up)
 void lwip_crypto_reset(void)
 {
     forget();
-    g_accel_job = NULL; /* the heap belonged to the program that is gone, and so did ARMACCEL */
-    lwip_armaccel_forget();
+    lwip_armaccel_close();
     tls_secure_memzero(g_jobs, sizeof g_jobs);
     g_tick_armed = false;
     g_ready_armed = false;

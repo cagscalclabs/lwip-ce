@@ -51,7 +51,7 @@ struct pcap
     char ifname[2];
     uint8_t ifnum;
     uint8_t direction;
-    uint16_t len;
+    u16_t len;
 };
 
 struct pcap_reader_ctx {

@@ -182,8 +182,8 @@ typedef enum
 /** ev_data for LWIP_SOCKET_EV_ERROR events. */
 typedef struct
 {
-    uint16_t      component;   /**< lwip_socket_error_component_t */
-    uint16_t      operation;   /**< lwip_socket_error_operation_t */
+    u16_t      component;   /**< lwip_socket_error_component_t */
+    u16_t      operation;   /**< lwip_socket_error_operation_t */
     int           raw_error;   /**< raw err_t / module code */
     lwip_error_t  err;         /**< mapped app-facing result */
     lwip_status_t status;      /**< socket status at time of error */
@@ -201,7 +201,7 @@ typedef struct
 {
     uint8_t  flags;    /**< lwip_socket_io_flags_t bitmap */
     size_t   readable; /**< bytes in ring for lwip_socket_read */
-    uint16_t written;  /**< bytes peer ACKed (WRITABLE flag set) */
+    u16_t written;  /**< bytes peer ACKed (WRITABLE flag set) */
 } lwip_socket_io_data_t;
 
 /** Single typed event callback.
@@ -292,7 +292,10 @@ bool lwip_set_heap_size(size_t heap_bytes);
 /** Turns the ARM coprocessor of Python models off for this program, or back
  *  on. It cannot be turned on when the user has switched the ARMAccel setting
  *  off. Returns true when it is in use: the setting is on and the calculator
- *  has one, with ARMAccel's firmware and library installed. */
+ *  has one, with ARMAccel's firmware and library installed. While lwIP is
+ *  stopped it returns false, and lwip_network_up() turns it on. The library goes
+ *  into spare user RAM, here or in lwip_network_up(). That moves the variables
+ *  in RAM: fetch pointers into them (ti_GetDataPtr()) again afterwards. */
 bool lwip_use_armaccel(bool on);
 /** Returns the NUL-terminated lwIP-CE release version string. */
 const char *lwip_version_string(void);

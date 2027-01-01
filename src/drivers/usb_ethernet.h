@@ -77,7 +77,7 @@ typedef struct
     uint8_t bFunctionLength;
     uint8_t bDescriptorType;
     uint8_t bDescriptorSubType;
-    uint16_t bcdNcmVersion;
+    u16_t bcdNcmVersion;
     uint8_t bmNetworkCapabilities;
 } usb_ncm_functional_descriptor_t;
 
@@ -121,25 +121,25 @@ struct _ecm
 /* Defines NTB Parameter Structure for CDC-NCM */
 struct _ntb_params
 {
-    uint16_t wLength;
-    uint16_t bmNtbFormatsSupported;
+    u16_t wLength;
+    u16_t bmNtbFormatsSupported;
     uint32_t dwNtbInMaxSize;
-    uint16_t wNdpInDivisor;
-    uint16_t wNdpInPayloadRemainder;
-    uint16_t wNdpInAlignment;
-    uint16_t reserved;
+    u16_t wNdpInDivisor;
+    u16_t wNdpInPayloadRemainder;
+    u16_t wNdpInAlignment;
+    u16_t reserved;
     uint32_t dwNtbOutMaxSize;
-    uint16_t wNdpOutDivisor;
-    uint16_t wNdpOutPayloadRemainder;
-    uint16_t wNdpOutAlignment;
-    uint16_t wNtbOutMaxDatagrams;
+    u16_t wNdpOutDivisor;
+    u16_t wNdpOutPayloadRemainder;
+    u16_t wNdpOutAlignment;
+    u16_t wNtbOutMaxDatagrams;
 };
 
 /* Defines struct for NCM instance data */
 struct _ncm
 {
     uint8_t bm_capabilities;       // device capabilities
-    uint16_t sequence;             // per NCM device - transfer sequence counter
+    u16_t sequence;             // per NCM device - transfer sequence counter
     struct _ntb_params ntb_params; // NTB parameters for TX
 };
 
@@ -184,7 +184,7 @@ typedef struct _eth_device_t
     /* Count of USB transfers currently in flight for this device (incremented
      * when schedule_transfer succeeds, decremented at the top of the matching
      * completion callback). A dead device is only freed when this reaches 0. */
-    uint16_t pending_transfers;
+    u16_t pending_transfers;
     /* Intrusive link for the dead-device reap list (see eth_reap_dead_devices).
      * Only valid while `dead`. */
     struct _eth_device_t *dead_next;
@@ -192,8 +192,8 @@ typedef struct _eth_device_t
     /* Reassembly state for device-mode RX (length-prefixed framing). */
     uint8_t rx_frame_buf[ECM_RX_SIZE];
     bool rx_pad_pending;
-    uint16_t rx_frame_pos; /* bytes accumulated so far */
-    uint16_t rx_frame_len; /* declared frame length (0 = waiting for header) */
+    u16_t rx_frame_pos; /* bytes accumulated so far */
+    u16_t rx_frame_len; /* declared frame length (0 = waiting for header) */
     struct
     {
         usb_endpoint_t endpoint;
