@@ -34,7 +34,7 @@ jobs:
           cat > "$RUNNER_TEMP/release/lwip/ceagle.toml" <<'EOF'
           project = "lwip-ce"
           files   = ["appinst/lwIPINST.8xp", "appinst/LWIP.*.8xv", "lwip.8xv", "lwIPCERT.8xv"]
-          main    = "INSTALL"
+          main    = "LWIPINST"
           EOF
       - uses: TICEagle/publish@v1
         with:

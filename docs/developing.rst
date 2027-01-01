@@ -58,14 +58,17 @@ unpacks to:
    │       └── wifi.h
    ├── examples/                 # example programs (socket, pcb, wifi_api, ...) and a template
    ├── tools/
-   │   ├── lwip-acm-bridge.py    # ACM bridge: share a computer's connection over USB
-   │   ├── lwip-acm-bridge.md
+   │   ├── bridge/               # ACM bridge: share a computer's connection over USB
+   │   │   ├── README.md         # setup guide
+   │   │   ├── lwip-acm-bridge.py
+   │   │   ├── install-service.sh, install-service.ps1  # run it in the background
+   │   │   └── ...
    │   └── lwip-cert-converter   # converts keys and certificate chains to AppVars
    ├── lwip.8xv                  # LibLoad stub (calculator file)
    ├── lwIPCERT.8xv              # root certificate store (calculator file)
    ├── TRUSTSTORE.txt            # when the bundled certificate store was made
    ├── appinst/
-   │   ├── lwIPINST.8xp          # installer program (calculator file, run once)
+   │   ├── lwIPINST.8xp          # installer program (prgmLWIPINST, run once)
    │   └── LWIP.0.8xv ... LWIP.N.8xv  # split Application AppVars (calculator files)
    ├── README.md
    ├── CHANGELOG.md

@@ -1,0 +1,75 @@
+#ifndef TLS_ACCEL_H
+#define TLS_ACCEL_H
+
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum
+{
+    TLS_ACCEL_UNAVAILABLE, /* not done: outputs are untouched */
+    TLS_ACCEL_OK,
+    TLS_ACCEL_REJECTED /* the inputs are invalid, or the signature is */
+} tls_accel_t;
+
+typedef struct
+{
+    uint8_t mode; /* ARMACCEL_AES_* */
+    uint8_t key_len;
+    const uint8_t *key;
+    uint8_t *iv;             /* CBC IV or counter block; advanced */
+    const uint8_t *hash_key; /* GHASH only */
+    uint8_t *mac;            /* GHASH and CCM; updated */
+} tls_accel_aes_t;
+
+#if defined(__ez80__) && !defined(LWIP_NO_ARMACCEL)
+
+/* These take whole blocks off the front of the data, and say how many bytes they did. */
+size_t tls_accel_sha256(uint32_t state[8], const uint8_t *data, size_t len);
+size_t tls_accel_sha512(uint64_t state[8], const uint8_t *data, size_t len);
+size_t tls_accel_keccak(uint8_t state[200], uint8_t rate, const uint8_t *data, size_t len);
+/* False when the coprocessor failed while it returned data: `out`, which can be `in`, is damaged. */
+bool tls_accel_aes(const tls_accel_aes_t *aes, const uint8_t *in, uint8_t *out, size_t len, size_t *done);
+
+/* Returns how many of the PBKDF2 rounds it did. */
+size_t tls_accel_pbkdf2(uint8_t algorithm, const uint8_t *password, size_t password_len, uint8_t *u, uint8_t *total,
+                        size_t digest_len, size_t rounds);
+/* UNAVAILABLE leaves base as it was; REJECTED means base is invalid or damaged. */
+tls_accel_t tls_accel_rsa(uint8_t *base, size_t len, const uint8_t exponent[3], const uint8_t *modulus);
+
+tls_accel_t tls_accel_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t *point);
+/* curve_len is 32 for P-256 and 48 for P-384. */
+tls_accel_t tls_accel_ec_public(uint8_t curve_len, uint8_t *pub, const uint8_t *priv);
+tls_accel_t tls_accel_ec_secret(uint8_t curve_len, uint8_t *secret, const uint8_t *priv, const uint8_t *peer);
+tls_accel_t tls_accel_ec_sign(uint8_t curve_len, uint8_t *sig, const uint8_t *hash, const uint8_t *priv);
+tls_accel_t tls_accel_ec_verify(uint8_t curve_len, const uint8_t *sig, const uint8_t *hash, const uint8_t *pub);
+
+/* k is 2 for ML-KEM-512 and 3 for ML-KEM-768. */
+tls_accel_t tls_accel_mlkem_keygen(uint8_t k, uint8_t *ek, uint8_t *dk, const uint8_t *d, const uint8_t *z);
+tls_accel_t tls_accel_mlkem_encaps(uint8_t k, uint8_t *ct, uint8_t *ss, const uint8_t *ek, const uint8_t *m);
+tls_accel_t tls_accel_mlkem_decaps(uint8_t k, uint8_t *ss, const uint8_t *ct, const uint8_t *dk);
+tls_accel_t tls_accel_mldsa44_keygen(uint8_t *pk, uint8_t *sk, const uint8_t *xi);
+tls_accel_t tls_accel_mldsa44_sign(uint8_t *sig, const uint8_t *sk, const uint8_t *mu, const uint8_t *rnd);
+tls_accel_t tls_accel_mldsa44_verify(const uint8_t *pk, const uint8_t *sig, const uint8_t *mu);
+
+#else
+
+#define tls_accel_sha512(state, data, len) ((size_t)0)
+#define tls_accel_keccak(state, rate, data, len) ((size_t)0)
+#define tls_accel_aes(aes, in, out, len, done) ((void)(aes), *(done) = 0, true)
+#define tls_accel_pbkdf2(algorithm, password, password_len, u, total, digest_len, rounds) ((size_t)0)
+#define tls_accel_rsa(base, len, exponent, modulus) ((void)(exponent), TLS_ACCEL_UNAVAILABLE)
+#define tls_accel_ec_public(curve_len, pub, priv) TLS_ACCEL_UNAVAILABLE
+#define tls_accel_ec_secret(curve_len, secret, priv, peer) TLS_ACCEL_UNAVAILABLE
+#define tls_accel_ec_sign(curve_len, sig, hash, priv) TLS_ACCEL_UNAVAILABLE
+#define tls_accel_ec_verify(curve_len, sig, hash, pub) TLS_ACCEL_UNAVAILABLE
+#define tls_accel_mlkem_keygen(k, ek, dk, d, z) TLS_ACCEL_UNAVAILABLE
+#define tls_accel_mlkem_encaps(k, ct, ss, ek, m) TLS_ACCEL_UNAVAILABLE
+#define tls_accel_mlkem_decaps(k, ss, ct, dk) TLS_ACCEL_UNAVAILABLE
+#define tls_accel_mldsa44_keygen(pk, sk, xi) TLS_ACCEL_UNAVAILABLE
+#define tls_accel_mldsa44_sign(sig, sk, mu, rnd) TLS_ACCEL_UNAVAILABLE
+#define tls_accel_mldsa44_verify(pk, sig, mu) TLS_ACCEL_UNAVAILABLE
+
+#endif
+#endif

@@ -111,7 +111,7 @@ Crypto Offload
 The bridge can also take over the slow parts of TLS. Two settings in the
 lwIP-CE app's **Security** section control it, and both are on by default:
 
-**Crypto offload**
+**Bridge crypto**
     The bridge computes the X25519 and P-256 key exchanges and checks the RSA,
     ECDSA P-256 and ECDSA P-384 signatures on the server's certificate chain and
     CertificateVerify, using its hardware accelerators. Firmware 2.3.0 and later
@@ -128,6 +128,17 @@ lwIP-CE app's **Security** section control it, and both are on by default:
     calculator stops collecting its own entropy in the background meanwhile.
     Until the bridge answers (and whenever it is unplugged) the calculator's
     own source is used alone.
+
+A third setting, **ARMAccel**, has nothing to do with the bridge. It lets the
+coprocessor inside Python models compute the cryptography of lwIP-CE, once the
+`ARMAccel-CE <https://github.com/alessiodam/ARMAccel-CE>`_ app has installed its firmware there. That covers AES, SHA-2, SHA-3,
+PBKDF2, RSA, X25519, P-256, P-384, ML-KEM and ML-DSA. Random numbers still come
+from the calculator. It needs the optional ``ARMACCEL`` library on the
+calculator; without it, lwIP-CE works as on any other model. Keys never leave
+the calculator. Short messages stay on the main processor, because sending them
+would take longer. When both are on, the coprocessor goes first, and the bridge
+takes what it cannot do. Programs can turn it off for themselves with
+``lwip_use_armaccel(false)``, but cannot turn it on when this setting is off.
 
 Offloading never changes a verdict. Signature checks run in parallel with the
 rest of the handshake, and the handshake waits for all of them before it sends

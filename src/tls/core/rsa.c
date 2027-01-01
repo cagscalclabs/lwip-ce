@@ -1,6 +1,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include "../includes/accel.h"
 #include "../includes/bytes.h"
 #include "../includes/random.h"
 #include "../includes/hash.h"
@@ -309,6 +310,17 @@ static void rsa_powmod_release(size_t mod_len)
     tls_crypto_ws_release(tls_powmod_ws_end - 2 * mod_len, 2 * mod_len);
     tls_powmod_ws_end = NULL;
 }
+
+static bool rsa_powmod(size_t mod_len, uint8_t *base, uint24_t exp, const uint8_t *mod)
+{
+    const uint8_t exponent[3] = {(uint8_t)(exp >> 16), (uint8_t)(exp >> 8), (uint8_t)exp};
+
+    tls_accel_t done = tls_accel_rsa(base, mod_len, exponent, mod);
+
+    if (done == TLS_ACCEL_UNAVAILABLE)
+        powmod_exp_u24((uint16_t)mod_len, base, exp, mod);
+    return done != TLS_ACCEL_REJECTED;
+}
 #define RSA_PUBLIC_EXP 65537
 // CRYPTO_FN
 bool tls_rsa_encrypt(const uint8_t *inbuf, size_t in_len, uint8_t *outbuf,
@@ -359,8 +371,7 @@ bool tls_rsa_encrypt(const uint8_t *inbuf, size_t in_len, uint8_t *outbuf,
     }
     if (!tls_rsa_encode_oaep(inbuf, in_len, &outbuf[spos], key->mod_len - spos, NULL, hash_alg))
         goto cleanup;
-    powmod_exp_u24((uint16_t)key->mod_len, outbuf, exp, key->modulus);
-    ok = true;
+    ok = rsa_powmod(key->mod_len, outbuf, exp, key->modulus);
 cleanup:
     rsa_powmod_release(key->mod_len);
     return ok;
@@ -423,9 +434,8 @@ bool tls_rsa_decrypt_signature(const uint8_t *signature,
     }
     memcpy(outbuf, signature, key->mod_len);
     RSA_TRACE("decsig: pre-powmod");
-    powmod_exp_u24((uint16_t)key->mod_len, outbuf, exp, key->modulus);
+    ok = rsa_powmod(key->mod_len, outbuf, exp, key->modulus);
     rsa_powmod_release(key->mod_len);
-    ok = true;
     RSA_TRACE("decsig: post-powmod");
     return ok;
 }

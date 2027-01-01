@@ -52,9 +52,9 @@ extern "C" {
 
 /** lwIP-CE release version (distinct from the vendored upstream lwIP version). */
 #define LWIP_CE_VERSION_MAJOR 4
-#define LWIP_CE_VERSION_MINOR 0
-#define LWIP_CE_VERSION_PATCH 6
-#define LWIP_CE_VERSION_STRING "4.0.6"
+#define LWIP_CE_VERSION_MINOR 1
+#define LWIP_CE_VERSION_PATCH 0
+#define LWIP_CE_VERSION_STRING "4.1.0"
 
 struct netif;
 struct tcp_pcb;
@@ -289,6 +289,11 @@ uint8_t  lwip_get_start_errno(void);
  *  with lwip_start_last_error() == 3, if that is under the 24 KB TLS floor
  *  or below what lwIP already holds. */
 bool lwip_set_heap_size(size_t heap_bytes);
+/** Turns the ARM coprocessor of Python models off for this program, or back
+ *  on. It cannot be turned on when the user has switched the ARMAccel setting
+ *  off. Returns true when it is in use: the setting is on and the calculator
+ *  has one, with ARMAccel's firmware and library installed. */
+bool lwip_use_armaccel(bool on);
 /** Returns the NUL-terminated lwIP-CE release version string. */
 const char *lwip_version_string(void);
 void     lwip_stop(void);

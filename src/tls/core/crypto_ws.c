@@ -10,12 +10,23 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "../../armaccel/armaccel.h"
 #include "../includes/scratch.h"
 
 static uint8_t *g_ws;      /* the reserved block, NULL when none */
 static size_t g_ws_cap;    /* its size */
 static uint8_t g_ws_refs;  /* reservations held */
 static bool g_ws_lent;     /* lent to a call in progress */
+
+/* The eZ80 needs the workspace more than the coprocessor's library needs its memory. */
+static uint8_t *ws_malloc(size_t len)
+{
+    uint8_t *block = (uint8_t *)mem_buffer_custom_malloc(len);
+
+    if (block == NULL && lwip_armaccel_give_up_heap())
+        block = (uint8_t *)mem_buffer_custom_malloc(len);
+    return block;
+}
 
 static void ws_block_free(void)
 {
@@ -32,7 +43,7 @@ bool tls_crypto_ws_reserve(size_t cap)
         return false;
     if (g_ws_refs == 0 && g_ws == NULL)
     {
-        uint8_t *block = (uint8_t *)mem_buffer_custom_malloc(cap);
+        uint8_t *block = ws_malloc(cap);
         if (block == NULL)
             return false;
         mem_stats_tls_direct_add(cap, cap);
@@ -66,7 +77,7 @@ void *tls_crypto_ws_acquire(size_t len)
     }
     else
     {
-        ws = (uint8_t *)mem_buffer_custom_malloc(len);
+        ws = ws_malloc(len);
         if (ws == NULL)
             return NULL;
         mem_stats_tls_direct_add(len, len);

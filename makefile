@@ -1,7 +1,11 @@
 CE_LIBIFY ?= ce-libify
 CEDEV_TOOLCHAIN ?= $(if $(CEDEV),$(CEDEV),$(shell cedev-config --prefix))
+X25519_DIR := src/tls/contrib/x25519
+X25519_PATCH := tools/build/patches/x25519-core-names.patch
+INSTALLER_CACHE := obj/libify/app_tools
+INSTALLER_PATCH := tools/build/patches/app_tools-installer-lwip.patch
 
-.PHONY: all build check-app-version run-tests
+.PHONY: all build prepare-x25519 prepare-installer check-app-version run-tests
 all: dylib
 
 # Reproduce the locally runnable CI workflow. A calculator ROM must be
@@ -24,11 +28,34 @@ run-tests:
 		--work-dir "$(LOCAL_TEST_ROOT)" \
 		--fuzz-seconds "$(FUZZ_SECONDS)"
 
+# The patch renames the X25519 submodule's entry points, so that core/x25519.c
+# can try the ARM coprocessor first. It is a checked-in patch because edits in a
+# submodule worktree are not carried by this repository.
+prepare-x25519:
+	@if git -C "$(X25519_DIR)" apply --reverse --check "$(CURDIR)/$(X25519_PATCH)" >/dev/null 2>&1; then \
+		:; \
+	elif git -C "$(X25519_DIR)" apply --check "$(CURDIR)/$(X25519_PATCH)"; then \
+		echo "[x25519] applying core names patch"; \
+		git -C "$(X25519_DIR)" apply "$(CURDIR)/$(X25519_PATCH)"; \
+	else \
+		echo "[x25519] core names patch does not apply cleanly" >&2; \
+		exit 1; \
+	fi
+
+# ce-libify patches its installer checkout only when it clones it, so a checkout
+# from before a patch change would keep building the old installer.
+prepare-installer:
+	@if [ -d "$(INSTALLER_CACHE)/.git" ] && \
+	    ! git -C "$(INSTALLER_CACHE)" apply --reverse --check "$(CURDIR)/$(INSTALLER_PATCH)" >/dev/null 2>&1; then \
+		echo "[installer] patch changed, fetching the installer again"; \
+		rm -rf "$(INSTALLER_CACHE)"; \
+	fi
+
 # The X25519 submodule's default (X25519_STANDALONE = 0) layout already emits
 # its working buffer as the uninitialized .crypto_scratch.x25519 section that
 # the lwIP linker script overlays with the other TLS scratch regions; only its
 # own demo Makefile assembles with --defsym X25519_STANDALONE=1.
-build: check-app-version
+build: prepare-x25519 prepare-installer check-app-version
 	$(CE_LIBIFY) build
 
 check-app-version:
@@ -55,7 +82,7 @@ clean:
 	$(CE_LIBIFY) clean
 
 # Package output of `make dylib` (and readmes) into `lwip.zip`
-RELEASE_TOOLS := tools/helpers/lwip-cert-converter tools/bridge/lwip-acm-bridge.py tools/bridge/lwip-acm-bridge.md
+RELEASE_TOOLS := tools/helpers/lwip-cert-converter
 
 # Root certificate store bundled into lwip.zip. Downloaded fresh for every
 # release from the truststore-latest tag, unless TRUSTSTORE names a local
@@ -83,8 +110,20 @@ fetch-truststore:
 		"$(TRUSTSTORE_STAGE)/lwIPCERT.8xv" src/tls/includes/truststore.h \
 		--source "$$source" --out "$(TRUSTSTORE_STAGE)/TRUSTSTORE.txt"
 
+# Releases use the toolchain CI tests with. CEdev v16.0 (clang 22) can test a
+# saved bit after the memory it came from has changed: wrong code, no warning.
+# ANY_TOOLCHAIN=1 skips the check.
+.PHONY: check-toolchain
+check-toolchain:
+	@want=$$(sed -n 's/^TOOLCHAIN_REF=//p' .github/ci-versions.env); \
+	have=$$(cedev-config --version); \
+	if [ -z "$(ANY_TOOLCHAIN)" ] && [ "$$have" != "$$want" ]; then \
+		echo "CEdev $$have is active, releases need $$want (ANY_TOOLCHAIN=1 to override)" >&2; \
+		exit 1; \
+	fi
+
 .PHONY: release
-release: fetch-truststore
+release: check-toolchain fetch-truststore
 	@if [ ! -d build ]; then echo "Run 'make dylib' first to produce build/"; exit 1; fi
 	rm -f lwip.zip
 	@set -e; \
@@ -100,10 +139,13 @@ release: fetch-truststore
 	cp "$(TRUSTSTORE_STAGE)/lwIPCERT.8xv" "$(TRUSTSTORE_STAGE)/TRUSTSTORE.txt" "$$release_stage/lwip/"; \
 	mkdir -p "$$release_stage/lwip/tools"; \
 	cp $(RELEASE_TOOLS) "$$release_stage/lwip/tools/"; \
+	cp -R tools/bridge "$$release_stage/lwip/tools/"; \
 	cd "$$release_stage"; \
 	zip -r "$(CURDIR)/lwip.zip" lwip/ \
 	    -x "*/obj/*" \
 	    -x "*/bin/*" \
+	    -x "*/__pycache__/*" \
+	    -x "*.py[co]" \
 	    -x "*/.DS_Store" \
 	    -x "*/__MACOSX/*" \
 	    -x "*/._*"

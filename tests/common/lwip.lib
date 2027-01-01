@@ -1,4 +1,4 @@
-	library	LWIP, 7
+	library	LWIP, 8
 
 	export	lwip_init_runtime_internal
 	export	lwip_start_last_error
@@ -552,3 +552,4 @@
 	export	tls_mldsa44_verify
 	export	tls_mldsa44_workspace_size
 	export	tls_mldsa44_sign_deterministic
+	export	lwip_use_armaccel

@@ -52,6 +52,30 @@ static uint8_t ifnums_used = 0;
 static bool eth_driver_shutting_down = false;
 
 static bool device_dtr;
+static bool device_irq_seen;
+
+/* In device mode usbdrvce services a FIFO interrupt once per HandleEvents
+ * call. A 512-byte TCP payload needs nine 64-byte USB packets. Give the
+ * controller a few polls to present the next packet without waiting for
+ * another application frame. Keep host Ethernet and idle polls single-pass. */
+void eth_service_usb(void)
+{
+    device_irq_seen = false;
+    if (usb_fn.handle_events() != USB_SUCCESS || !device_dtr || !device_irq_seen)
+        return;
+
+    uint32_t start = sys_now();
+    unsigned idle = 0;
+    for (unsigned i = 1; i < 32 && idle < 4 && device_dtr; ++i)
+    {
+        if ((uint32_t)(sys_now() - start) >= 3)
+            break;
+        device_irq_seen = false;
+        if (usb_fn.handle_events() != USB_SUCCESS)
+            break;
+        idle = device_irq_seen ? 0 : idle + 1;
+    }
+}
 /* The bridge's Wi-Fi MAC, kept until the netif exists to take it. */
 static bool device_mac_valid;
 
@@ -909,18 +933,23 @@ interrupt_receive_callback(__attribute__((unused)) usb_endpoint_t endpoint,
  * complete length-prefixed frames and delivering each via eth_rx_deliver.
  * Partial frames are saved in dev->rx_frame_buf across calls.
  *
- * Called once per completed receive transfer, so `length` is the whole
- * transfer. Hosts (the Wi-Fi bridge firmware, the ACM bridge) append one zero
- * pad byte when prefix + frame is an exact multiple of DEVICE_BULK_MPS, so the
- * transfer ends on a short packet instead of needing a ZLP. That byte is not
- * part of any frame; taken as a header byte it would desync reassembly and
- * cost the next frame. */
+ * Both hosts append a zero byte when prefix + payload is a multiple of
+ * DEVICE_BULK_MPS. A tty can merge or split writes anywhere, including
+ * immediately before the pad, so track it independently of USB boundaries. */
 static void ecm_device_rx(eth_device_t *dev, const uint8_t *data, size_t length)
 {
-    const size_t transfer_len = length;
-
     while (length > 0)
     {
+        if (dev->rx_pad_pending)
+        {
+            dev->rx_pad_pending = false;
+            if (*data == 0)
+            {
+                ++data;
+                --length;
+                continue;
+            }
+        }
         if (dev->rx_frame_len == 0)
         {
             /* Waiting for the 2-byte length header. */
@@ -953,13 +982,9 @@ static void ecm_device_rx(eth_device_t *dev, const uint8_t *data, size_t length)
             if (dev->rx_frame_pos == dev->rx_frame_len)
             {
                 eth_rx_deliver(dev, dev->rx_frame_buf, dev->rx_frame_len);
+                dev->rx_pad_pending = (dev->rx_frame_len + 2) % DEVICE_BULK_MPS == 0;
                 dev->rx_frame_len = 0;
                 dev->rx_frame_pos = 0;
-                /* Pad byte: the last byte of the transfer, zero, and exactly
-                 * what made the transfer one past an MPS multiple. */
-                if (length == 1 && *data == 0 &&
-                    transfer_len % DEVICE_BULK_MPS == 1)
-                    break;
             }
         }
     }
@@ -2100,7 +2125,11 @@ static void device_apply_dtr(usb_device_t host)
     if (device_dtr)
         netif_set_link_up(&eth->iface);
     else
+    {
+        eth->rx_frame_pos = eth->rx_frame_len = 0;
+        eth->rx_pad_pending = false;
         netif_set_link_down(&eth->iface);
+    }
 }
 
 static usb_error_t device_mac_received(__attribute__((unused)) usb_endpoint_t endpoint,
@@ -2224,6 +2253,9 @@ eth_usb_event_callback(usb_event_t event, void *event_data,
     /* Enable newly connected devices */
     switch (event)
     {
+    case USB_DEVICE_INTERRUPT:
+        device_irq_seen = true;
+        break;
     case USB_DEVICE_CONNECTED_EVENT:
         if (eth_driver_shutting_down)
         {

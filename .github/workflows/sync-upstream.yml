@@ -91,7 +91,7 @@ jobs:
           # come from lines we've also touched in a vendored file, never from
           # unrelated upstream history. See the script header for details.
           set +e
-          ./tools/build/sync_upstream_lwip.sh "${{ steps.upstream_ref.outputs.ref }}" \
+          bash tools/build/sync_upstream_lwip.sh "${{ steps.upstream_ref.outputs.ref }}" \
             > sync_output.log 2>&1
           SYNC_EXIT=$?
           set -e
@@ -115,7 +115,15 @@ jobs:
             echo "has_conflicts=false" >> $GITHUB_OUTPUT
           fi
 
+          # Nothing to sync: skip the version bump, tag and PR below.
+          if [ $SYNC_EXIT -eq 0 ] && git diff --quiet HEAD; then
+            echo "changed=false" >> $GITHUB_OUTPUT
+          else
+            echo "changed=true" >> $GITHUB_OUTPUT
+          fi
+
       - name: Update lwIP-CE version and commit sync
+        if: steps.sync_vendor.outputs.changed == 'true'
         run: |
           VERSION_TAG="${{ steps.version.outputs.tag }}"
           VERSION="${VERSION_TAG#v}"
@@ -147,15 +155,19 @@ jobs:
           git commit -m "Sync vendored lwIP paths to ${{ steps.upstream_ref.outputs.ref }} ($(date +%Y-%m-%d))" --allow-empty
 
       - name: Push sync branch
+        if: steps.sync_vendor.outputs.changed == 'true'
         run: |
           git push origin ${{ steps.sync.outputs.branch_name }}
 
+      # Never tag a tree that still holds conflict markers.
       - name: Tag sync branch with next version
+        if: steps.sync_vendor.outputs.changed == 'true' && steps.sync_vendor.outputs.has_conflicts == 'false'
         run: |
           git tag ${{ steps.version.outputs.tag }}
           git push origin ${{ steps.version.outputs.tag }}
 
       - name: Get commit information
+        if: steps.sync_vendor.outputs.changed == 'true'
         id: commits
         run: |
           # Get list of new commits from upstream
@@ -166,6 +178,7 @@ jobs:
 
       - name: Create Pull Request
         id: create_pr
+        if: steps.sync_vendor.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v6
         with:
           token: ${{ secrets.GITHUB_TOKEN }}

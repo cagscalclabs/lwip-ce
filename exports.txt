@@ -550,3 +550,4 @@ tls_mldsa44_verify_final
 tls_mldsa44_verify
 tls_mldsa44_workspace_size
 tls_mldsa44_sign_deterministic
+lwip_use_armaccel

@@ -1,7 +1,7 @@
 #ifndef LWIP_WIRELESS_CRYPTO_H
 #define LWIP_WIRELESS_CRYPTO_H
 
-/* Crypto offload to the Wi-Fi bridge.
+/* Crypto offload to the Wi-Fi bridge, and of X25519 to the ARM coprocessor.
  *
  * Every operation is asynchronous, because TLS runs inside USB receive
  * callbacks and cannot wait there for a reply. A start call returns a job
@@ -81,6 +81,10 @@ void lwip_crypto_cancel(lwip_crypto_job_t job);
 
 /* Asks for fresh reseed input when the bridge TRNG is the entropy source. */
 void lwip_crypto_reseed(void);
+
+/* The coprocessor runs one job at a time. Settle waits for the pending X25519 job, drop fails it. */
+void lwip_crypto_accel_settle(void);
+void lwip_crypto_accel_drop(void);
 
 /* Link edges of the bridge netif. */
 void lwip_crypto_link(bool up);

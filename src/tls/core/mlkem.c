@@ -30,6 +30,7 @@
 #include "../includes/optimize_speed.h" /* first: see the header */
 #include <stdint.h>
 #include <string.h>
+#include "../includes/accel.h"
 #include "../includes/mlkem.h"
 #include "../includes/sha3.h"
 #include "../includes/scratch.h"
@@ -545,6 +546,8 @@ static void keygen_internal(const struct mlkem_params *p, uint8_t *ek, uint8_t *
                             const uint8_t d[32], const uint8_t z[32])
 {
     size_t dk_pke = (size_t)p->k * POLY12_BYTES;
+    if (tls_accel_mlkem_keygen(p->k, ek, dk, d, z) == TLS_ACCEL_OK)
+        return;
     memcpy(ws.g_in, d, 32);
     ws.g_in[32] = p->k;                               /* domain separation */
     hash_g(ws.g_out, ws.g_in, 33);
@@ -559,6 +562,10 @@ static void keygen_internal(const struct mlkem_params *p, uint8_t *ek, uint8_t *
 static void encaps_internal(const struct mlkem_params *p, uint8_t *ct, uint8_t *ss,
                             const uint8_t *ek)
 {
+    if (tls_accel_mlkem_encaps(p->k, ct, ss, ek, ws.g_in) == TLS_ACCEL_OK) {
+        wipe_ws();
+        return;
+    }
     hash_h(ws.g_in + 32, ek, p->ek_len);
     hash_g(ws.g_out, ws.g_in, 64);                    /* (K, r) = G(m || H(ek)) */
     struct sink s = { ct, NULL, 0 };
@@ -623,6 +630,9 @@ static bool decaps(const struct mlkem_params *p, uint8_t *ss, const uint8_t *ct,
 {
     if (ss == NULL || ct == NULL)
         return false;
+    tls_accel_t accel = dk ? tls_accel_mlkem_decaps(p->k, ss, ct, dk) : TLS_ACCEL_UNAVAILABLE;
+    if (accel == TLS_ACCEL_OK)
+        return true;
     if (!check_dk(p, dk)) {
         memset(ss, 0, 32);
         return false;

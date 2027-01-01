@@ -39,7 +39,7 @@ OLD_REF="$(tr -d '[:space:]' < "$REF_FILE")"
 
 NEW_REF="${1:-}"
 if [[ -z "$NEW_REF" ]]; then
-    die "usage: $0 <new-upstream-ref>   (e.g. a STABLE-X_Y_Z_RELEASE tag)"
+    die "usage: $0 <new-upstream-ref>   (a STABLE-X_Y_Z_RELEASE tag or a commit)"
 fi
 
 if ! git -C "$ROOT_DIR" remote get-url "$UPSTREAM_REMOTE" >/dev/null 2>&1; then
@@ -56,6 +56,13 @@ git -C "$ROOT_DIR" rev-parse --verify "$NEW_REF" >/dev/null 2>&1 \
 
 if [[ "$(git -C "$ROOT_DIR" rev-parse "$OLD_REF")" == "$(git -C "$ROOT_DIR" rev-parse "$NEW_REF")" ]]; then
     log "already synced at $NEW_REF -- nothing to do"
+    exit 0
+fi
+
+# The recorded ref can be a master commit newer than the latest stable tag.
+# Diffing towards an older ref would undo upstream fixes, so stop here.
+if git -C "$ROOT_DIR" merge-base --is-ancestor "$NEW_REF" "$OLD_REF"; then
+    log "$NEW_REF is already contained in $OLD_REF -- nothing to do"
     exit 0
 fi
 

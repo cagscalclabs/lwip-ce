@@ -10,6 +10,8 @@
 **Whitepaper** (architecture, threat model, validation methodology): **https://github.com/cagscalclabs/lwip-ce/releases/tag/whitepaper-latest**
 *It's long so prepare yourself. But I wanted a descriptive, forward facing document for technical auditing.*
 
+USB internet sharing for macOS, Linux and Windows is covered in the [ACM bridge setup guide](tools/bridge/README.md).
+
 ## Quick orientation
 
 - Programs link against lwIP-CE as a libload dynamic library, not by compiling `src/` in. See [Getting Started](https://cagscalclabs.github.io/lwip-ce/getting-started.html) for installation and [API Guide: Basics](https://cagscalclabs.github.io/lwip-ce/developing.html) for the required init sequence (`lwip_start()` → `lwip_network_up()` → socket API).
@@ -41,7 +43,7 @@ Special thanks to:
 - jacobly (RSA-2048)
 - _PT (X25519 ECDHE)
 - calc84maniac (AES optimization, assembly rewrite)
-- alessiodam (WiFi drivers and hardware - custom PCB and firmware)
+- alessiodam ([ARMAccel-CE](https://github.com/alessiodam/ARMAccel-CE), WiFi drivers, custom PCB and firmware)
 - TIny_Hacker (fasmg to GAS conversion help)
 - Zeroko (entropy analysis)
 - acagliano (CDC Ethernet driver, memory subsystem, TLS implementation, RFC compliance)

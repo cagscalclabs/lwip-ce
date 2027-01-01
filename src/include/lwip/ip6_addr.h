@@ -42,6 +42,7 @@
 #ifndef LWIP_HDR_IP6_ADDR_H
 #define LWIP_HDR_IP6_ADDR_H
 
+#include <string.h>
 #include "lwip/opt.h"
 #include "def.h"
 
@@ -175,10 +176,8 @@ typedef struct ip6_addr ip6_addr_t;
 /** @deprecated Renamed to @ref ip6_addr_zoneless_eq */
 #define ip6_addr_cmp_zoneless(addr1, addr2) ip6_addr_zoneless_eq(addr1, addr2)
 /** Compare IPv6 addresses, ignoring zone information. To be used sparingly! */
-#define ip6_addr_zoneless_eq(addr1, addr2) (((addr1)->addr[0] == (addr2)->addr[0]) && \
-                                    ((addr1)->addr[1] == (addr2)->addr[1]) && \
-                                    ((addr1)->addr[2] == (addr2)->addr[2]) && \
-                                    ((addr1)->addr[3] == (addr2)->addr[3]))
+/* lwIP-CE: memcmp instead of upstream's four inline 32-bit compares saves 3 KB. */
+#define ip6_addr_zoneless_eq(addr1, addr2) (memcmp((addr1)->addr, (addr2)->addr, 16) == 0)
 /** @deprecated Renamed to @ref ip6_addr_eq */
 #define ip6_addr_cmp(addr1, addr2) ip6_addr_eq(addr1, addr2)
 /**
@@ -195,10 +194,7 @@ typedef struct ip6_addr ip6_addr_t;
 /** @deprecated Renamed to @ref ip6_addr_packed_eq */
 #define ip6_addr_cmp_packed(ip6addr, paddr, zone_idx) ip6_addr_packed_eq(ip6addr, paddr, zone_idx)
 /** Compare IPv6 address to packed address and zone */
-#define ip6_addr_packed_eq(ip6addr, paddr, zone_idx) (((ip6addr)->addr[0] == (paddr)->addr[0]) && \
-                                    ((ip6addr)->addr[1] == (paddr)->addr[1]) && \
-                                    ((ip6addr)->addr[2] == (paddr)->addr[2]) && \
-                                    ((ip6addr)->addr[3] == (paddr)->addr[3]) && \
+#define ip6_addr_packed_eq(ip6addr, paddr, zone_idx) ((memcmp((ip6addr)->addr, (paddr)->addr, 16) == 0) && \
                                     ip6_addr_equals_zone((ip6addr), (zone_idx)))
 
 #define ip6_get_subnet_id(ip6addr)   (lwip_htonl((ip6addr)->addr[2]) & 0x0000ffffUL)

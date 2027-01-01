@@ -246,12 +246,6 @@ Fixes from a Claude Mythos/Opus audit of the TLS stack:
 - Signing runs inside the crypto guard; ML-KEM keygen no longer uses 1.2 KB of stack.
 - Optimized X25519, P-256, and P-384 assembly using faster field arithmetic, shared multiplication and squaring kernels, precomputed tables, and improved fast-RAM utilization, reducing X25519 ECDH runtime by ~42%, P-256 verification by ~18%, and P-384 verification by ~24%, while preserving constant-time execution for secret-bearing operations. Optimizations by Claude Mythos/Opus workflows, and GPT 6.3 Astra. Constant time profiling, ACVP testing, and unit tests remain green.
 
-
-## v4.0.6
-- The ACM bridge no longer calls `tcdrain()` after each frame write. Frames are written non-blocking with a partial-write loop; a 2-second deadline raises an error only if the serial output buffer stays full for the entire window. This eliminates per-frame write serialization and significantly improves throughput to the calculator.
-- The ACM bridge no longer clamps TCP MSS to 360 bytes. Full-MTU TCP frames work now that the calculator reassembles them from the byte stream using the length-prefix framing added in v4.0.4.
-
-
 ## v4.0.5
 - (Fix) Time sync no longer depends on one NTP server answering. lwIP-CE uses `0.pool.ntp.org` through `3.pool.ntp.org`, moves to the next one after 15 seconds of silence, and backs off once all of them have failed (RFC 4330). Previously one unresponsive server could leave the clock unset, and TLS connections waiting for it failed.
 - (Fix) Security: NTP replies must echo a random 64-bit value from the request. Forged, replayed and late replies are ignored, including forged Kiss-o'-Death packets, as are replies from servers that report an unsynchronized clock.
@@ -260,3 +254,31 @@ Fixes from a Claude Mythos/Opus audit of the TLS stack:
 - Faster AES: AES-128-GCM encryption is 2.9x faster, GCM verification 3.8x, and CBC encryption 1.5x. Details in `CONVERSION.md`.
 - WebSocket frames longer than one TCP segment are sent without Nagle delays.
 - The library is now built with link-time optimization.
+
+## v4.0.6
+- The ACM bridge no longer calls `tcdrain()` after each frame write. Frames are written non-blocking with a partial-write loop; a 2-second deadline raises an error only if the serial output buffer stays full for the entire window. This eliminates per-frame write serialization and significantly improves throughput to the calculator.
+- The ACM bridge no longer clamps TCP MSS to 360 bytes. Full-MTU TCP frames work now that the calculator reassembles them from the byte stream using the length-prefix framing added in v4.0.4.
+
+## v4.0.7
+- Added background ACM bridge installers for Linux (systemd), macOS (LaunchAgent) and Windows (experimental sign-in task). Linux can use the socket proxy with `--userspace`.
+- The macOS ACM bridge now proxies TCP and UDP using ordinary sockets. It respects the calculator's TCP segment size and receive window, retains unacknowledged data for retransmission, and allows more time for slow acknowledgments.
+- In USB device mode, lwIP can service several pending USB packets per application update. The receiver now handles padding even when serial writes are split or combined. The Wi-Fi bridge wire format is unchanged.
+
+## v4.1.0
+
+- On TI-84 Plus CE Python models with ARMAccel installed, the built-in ARM coprocessor now computes AES, SHA-2, SHA-3, PBKDF2, RSA, X25519, P-256, P-384, ML-KEM and ML-DSA. lwIP-CE looks for it when the network starts; nothing changes on other models. Random numbers still come from the calculator, and short messages stay on the main processor. The configuration wizard has an *ARMAccel* setting, and programs can opt out with `lwip_use_armaccel(false)`. They cannot turn it on when the user has switched the setting off.
+- The installer program is now called `LWIPINST` on the calculator instead of `INSTALL`. The file is still `lwIPINST.8xp`. Scripts that start `prgmINSTALL` need the new name.
+- The ACM bridge sends the calculator fewer, fuller packets: acknowledgments wait up to 40 ms to travel with data, and a nearly full receive window is no longer filled a few bytes at a time. It also wakes as soon as traffic arrives instead of checking on a timer.
+- (Fix) The macOS ACM bridge finds the calculator's serial port again when macOS leaves it out of the short USB device listing.
+- (Fix) Reinstalling the macOS ACM bridge service waits for the old one to quit, so the new one starts reliably.
+- (Fix) The ACM bridge no longer drops the calculator's USB link when the computer is offline; the one connection is refused instead.
+- (Fix) Security: the ACM bridge's socket proxy accepts UDP replies only from the server the calculator contacted, and drops replies too large for the link, which used to garble the traffic after them.
+- (Fix) The ACM bridge tells the calculator when a server resets a connection or an idle one has expired, instead of reporting a normal end or staying silent.
+- The network core now includes upstream lwIP's fixes up to 2026-12-04 (`af676ca4`). Most are security fixes for malformed or hostile traffic:
+  - TCP: a crafted FIN can no longer corrupt the receive window, out-of-order data is trimmed to the window, and a new server connection checks sequence numbers before it is accepted.
+  - IPv4, IPv6, ARP and UDP-Lite: packets too short for their headers are dropped before they are read.
+  - IPv6: neighbor discovery options are length-checked, and a "packet too big" message can no longer force the packet size below 1280 bytes.
+  - DHCP: an option spread over several buffers is no longer read out of bounds.
+  - The bundled lwIP apps that are not part of the library (HTTP, MQTT, SMTP, TFTP, SNMP, mDNS and others) have their upstream fixes in the source tree.
+- The library version is now 8. Programs built for 4.1.0 ask for 4.1.0 or newer; existing programs keep working.
+- In the release, the ACM bridge is now documented in its `tools/bridge/` folder, where v4.0.7 moved it.

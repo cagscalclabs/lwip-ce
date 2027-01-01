@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "../includes/sha3.h"
+#include "../includes/accel.h"
 #include "../includes/bytes.h"
 
 #define SHA3_DS  0x06
@@ -34,6 +35,12 @@ bool tls_keccak_absorb(struct tls_sha3_context *ctx, const uint8_t *data, size_t
     uint8_t pos = ctx->pos;
     while (len)
     {
+        if (pos == 0)
+        {
+            size_t done = tls_accel_keccak(ctx->state, rate, data, len);
+            data += done;
+            len -= done;
+        }
         size_t n = (size_t)(rate - pos);
         if (n > len)
             n = len;

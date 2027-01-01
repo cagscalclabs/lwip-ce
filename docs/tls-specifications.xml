@@ -3,7 +3,7 @@
   <requirement>
     <ref>FIPS 180-4</ref>
     <section>1 / 5.1.1 (message length limit, streaming state)</section>
-    <location>src/tls/core/primitives/sha256.s: _tls_sha256_update, _tls_sha256_digest - 64-bit bitlen, non-destructive digest</location>
+    <location>src/tls/core/sha256.c: tls_sha256_update; src/tls/core/primitives/sha256.s: _tls_sha256_update_core, _tls_sha256_digest - 64-bit bitlen, non-destructive digest</location>
     <grade>COMPLIANT</grade>
     <note>bitlen is uint64 (no 2^64 overflow check, unreachable). Digest operates on a stack copy so the transcript context stays usable (hash.h); len==0 update is a no-op.</note>
 
@@ -384,7 +384,7 @@
   <requirement>
     <ref>ISO/IEC 19790</ref>
     <section>7.9.7 (SSP zeroisation)</section>
-    <location>src/tls/contrib/x25519/src/x25519.s: .crypto_scratch.x25519, _tls_x25519_secret epilogue - X25519 scratch residue</location>
+    <location>src/tls/contrib/x25519/src/x25519.s: .crypto_scratch.x25519, _tls_x25519_secret_core epilogue - X25519 scratch residue</location>
     <grade>COMPLIANT</grade>
     <note>BUG: _clamped (the private scalar), ladder state _a.._f and _product (pre-normalisation shared secret) live in static .bss and are never wiped; handshake X25519 calls (handshake.c) are not wrapped in tls_crypto_guard, unlike P-256. Fix: zero the 388-byte block before both returns and wrap the calls.</note>
 
@@ -2132,7 +2132,7 @@
   <requirement>
     <ref>RFC 7748</ref>
     <section>5 (decodeScalar25519 clamping)</section>
-    <location>src/tls/contrib/x25519/src/x25519.s: _tls_x25519_secret - clamping</location>
+    <location>src/tls/core/x25519.c: tls_x25519_secret; src/tls/contrib/x25519/src/x25519.s: _tls_x25519_secret_core - clamping</location>
     <grade>COMPLIANT</grade>
     <note>k[0] &amp;= 0xF8, k[31] |= 0x40, bit 255 not used (dropped by ladder); 255 ladder iterations. Covered by RFC 7748 5.2/6.1 vectors and clamping tests (tests/unit/tls_x25519 test_vector_4..6).</note>
 
@@ -2145,7 +2145,7 @@
   <requirement>
     <ref>RFC 7748</ref>
     <section>5 (decodeUCoordinate: mask the MSB)</section>
-    <location>src/tls/contrib/x25519/src/x25519.s: _tls_x25519_secret - u top-bit masking</location>
+    <location>src/tls/core/x25519.c: tls_x25519_secret; src/tls/contrib/x25519/src/x25519.s: _tls_x25519_secret_core - u top-bit masking</location>
     <grade>COMPLIANT</grade>
     <note>The 32nd byte of the peer u-coordinate is ANDed with 0x7F before use.</note>
 
@@ -3302,7 +3302,7 @@
   <requirement>
     <ref>RFC 8446</ref>
     <section>7.4.2 (X25519 all-zero shared secret MUST abort)</section>
-    <location>src/tls/contrib/x25519/src/x25519.s: _tls_x25519_secret; src/tls/core/handshake.c: tls_recv_server_hello - all-zero check</location>
+    <location>src/tls/core/x25519.c: tls_x25519_secret; src/tls/contrib/x25519/src/x25519.s: _tls_x25519_secret_core; src/tls/core/handshake.c: tls_recv_server_hello - all-zero check</location>
     <grade>COMPLIANT</grade>
     <note>Output bytes ORed together, false if zero; handshake zeroes private key and secret, sends fatal illegal_parameter and enters ERROR. Covered by tests/unit/tls_x25519 test_reject_all_zero.</note>
 
@@ -3583,7 +3583,7 @@
   <requirement>
     <ref>draft-ietf-tls-ecdhe-mlkem-05</ref>
     <section>4.2 / 4.3 (ECDH share validation)</section>
-    <location>src/tls/core/hybrid.c: ecdh; src/tls/contrib/x25519/src/x25519.s: _tls_x25519_secret; src/tls/core/primitives/p256.s: tls_p256_secret - classical component</location>
+    <location>src/tls/core/hybrid.c: ecdh; src/tls/core/x25519.c: tls_x25519_secret; src/tls/contrib/x25519/src/x25519.s: _tls_x25519_secret_core; src/tls/core/primitives/p256.s: tls_p256_secret - classical component</location>
     <grade>COMPLIANT</grade>
     <note>X25519 follows RFC 8446 7.4.2 / RFC 7748 6.1, including the all-zero shared secret check. P-256 requires the 0x04 prefix, coordinates below p, and an on-curve point, and rejects the point at infinity; the shared secret is the 32-byte x-coordinate. Any failure gives illegal_parameter (0x2F) on both client and server.</note>
   </requirement>

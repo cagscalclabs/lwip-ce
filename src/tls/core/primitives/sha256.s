@@ -9,10 +9,10 @@
 .include "virtuals.inc"
 
 globl _tls_sha256_init
-globl _tls_sha256_update
+globl _tls_sha256_update_core
 globl _tls_sha256_digest
 .type _tls_sha256_init,@function
-.type _tls_sha256_update,@function
+.type _tls_sha256_update_core,@function
 .type _tls_sha256_digest,@function
 
 .equ _sha256_m_buffer, _sprng_sha_mbuffer
@@ -219,7 +219,7 @@ _tls_sha256_init:
 
 ; update sha256 hash state
 ; CRYPTO_FN
-_tls_sha256_update:
+_tls_sha256_update_core:
 	call __frameset0
 	; (ix + 0) RV
 	; (ix + 3) old IX

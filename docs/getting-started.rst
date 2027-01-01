@@ -50,8 +50,8 @@ first visit; this is expected.
    <script type="module" src="_static/installer.js"></script>
 
 On OS 5.5 and newer, TI blocks assembly programs, so the page sends the files
-but cannot start ``prgmINSTALL``. Jailbreak the calculator with
-`arTIfiCE <https://yvantt.github.io/arTIfiCE/>`_ and run ``prgmINSTALL`` from
+but cannot start ``prgmLWIPINST``. Jailbreak the calculator with
+`arTIfiCE <https://yvantt.github.io/arTIfiCE/>`_ and run ``prgmLWIPINST`` from
 there.
 
 The transfers use `tilibs <https://github.com/debrouxl/tilibs>`_, the
@@ -170,12 +170,12 @@ developers (see :doc:`developing`):
    ├── lwIPCERT.8xv              # root certificate store, needed for TLS
    ├── TRUSTSTORE.txt            # when the bundled certificate store was made
    ├── appinst/
-   │   ├── lwIPINST.8xp          # installer program (prgmINSTALL, run once)
+   │   ├── lwIPINST.8xp          # installer program (prgmLWIPINST, run once)
    │   └── LWIP.0.8xv ... LWIP.N.8xv  # the Application, split into AppVars
    ├── tools/                    # host tools, e.g. the ACM bridge (see below)
    └── lwip.h, lwip/, ...        # developer files: headers, lwip.lib, examples
 
-``appinst/`` contains the lwIP-CE installer: a set of AppVars and the installer program. Send the entire contents of that directory and ``lwip.8xv`` to your TI-84+ CE, then run ``prgmINSTALL`` (the file ``lwIPINST.8xp``). This installs lwIP-CE as a TI Flash Application.
+``appinst/`` contains the lwIP-CE installer: a set of AppVars and the installer program. Send the entire contents of that directory and ``lwip.8xv`` to your TI-84+ CE, then run ``prgmLWIPINST``. This installs lwIP-CE as a TI Flash Application.
 
 For TLS (HTTPS and other secure connections), also send ``lwIPCERT.8xv``, the root certificate store bundled with the release. Without it, TLS connections fail certificate validation. ``TRUSTSTORE.txt`` in the release records when the bundled store was created. Newer root sets are published at the `truststore-latest <https://github.com/cagscalclabs/lwip-ce/releases/tag/truststore-latest>`_ release; send a newer ``lwIPCERT.8xv`` to replace the bundled one. If a newer store uses a format your lwIP-CE version doesn't support, TLS reports a truststore version mismatch; update lwIP-CE as well.
 
@@ -206,8 +206,8 @@ Programs that only use the cryptography or parser APIs need nothing else. Progra
      - An ESP32 board running the bridge firmware. See :doc:`using-wifi`.
    * - ACM bridge *(since v3.2.1)*
      - Stock cable
-     - A macOS or Linux computer running ``tools/lwip-acm-bridge.py`` from the
-       release. It shares the computer's internet connection with the
+     - A macOS, Linux or Windows computer running the bridge in
+       ``tools/bridge/`` of the release. It shares the computer's internet connection with the
        calculator. No extra hardware is needed. See :doc:`acm-bridge`.
 
 The calculator picks the mode from the cable. On an OTG cable it acts as the USB host for an adapter. On the stock cable it acts as a USB device for the Wi-Fi bridge or the computer. Programs don't need to know which connection is in use.
@@ -284,6 +284,15 @@ When the end user runs the lwIP-CE app directly on the calculator, a configurati
        presents an ML-DSA-44 certificate is refused with an
        ``unsupported_certificate`` alert (error ``E0324``). Applications
        cannot change this setting.
+   * - ARMAccel
+     - On by default. On Python models with
+       `ARMAccel-CE <https://github.com/alessiodam/ARMAccel-CE>`_ installed,
+       the built-in ARM coprocessor does the cryptography. It has no effect on
+       other models. Applications can opt out, but cannot turn it on when this
+       setting is off. See :doc:`using-wifi`.
+   * - Bridge crypto / Bridge TRNG
+     - On by default. Let a connected bridge compute key exchanges and check
+       signatures, and supply random bytes. See :doc:`using-wifi`.
    * - Capture limit / Packet capture
      - Largest packet capture AppVar, and a viewer for captured packets.
 

@@ -2,15 +2,14 @@
 """Bridge lwIP-CE's length-prefixed CDC-ACM frames to the internet.
 
 The calculator is the network client. This local program answers DHCP (and
-the Wi-Fi bridge's crypto offload, if asked) and hands everything else to the
-host kernel, which routes and NATs it out of the selected uplink.
+the Wi-Fi bridge's crypto offload, if asked) and forwards IPv4 traffic.
 
-macOS
-    Talks to the calculator through the cu.usbmodem serial port, forwards
-    IPv4 through a utun interface, answers ARP itself, and loads a PF NAT
-    anchor. Requests sudo only for privileged setup and cleanup.
+macOS and Windows
+    Uses a CDC serial port and ordinary TCP and UDP sockets.
+    Answers ARP and ICMP echo locally. No sudo or PF setup is required.
 
 Linux
+    --userspace selects the socket proxy. The default mode uses TAP.
     Talks to the calculator directly over libusb (pyusb), detaching cdc_acm
     for the duration, and forwards ARP and IPv4 through a TAP interface, so
     the kernel does ARP as well. Needs pyusb. Two ways to run:
@@ -27,8 +26,8 @@ Linux
 from __future__ import annotations
 
 import argparse
+import configparser
 from contextlib import ExitStack, contextmanager
-import glob
 import ipaddress
 import logging
 from logging.handlers import RotatingFileHandler
@@ -43,8 +42,10 @@ import struct
 import subprocess
 import sys
 import tempfile
-import termios
 import time
+
+if os.name != "nt":
+    import termios
 
 VID, PID = 0x16C0, 0x05E1
 
@@ -58,6 +59,8 @@ CLEANUP_ERRORS = 0
 
 class PrivateRotatingFileHandler(RotatingFileHandler):
     def _open(self):
+        if os.name == "nt":
+            return super()._open()
         fd = os.open(self.baseFilename,
                      os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW,
                      0o600)
@@ -71,7 +74,9 @@ def default_log_path(system: str, home: str) -> str:
     macOS: ~/Library/Logs. Linux: $XDG_STATE_HOME, or ~/.local/state when it
     is unset or not absolute (per the XDG Base Directory spec).
     """
-    if system == "Darwin":
+    if system == "Windows":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+    elif system == "Darwin":
         base = os.path.join(home, "Library", "Logs")
     else:
         base = os.environ.get("XDG_STATE_HOME", "")
@@ -89,6 +94,8 @@ def configure_logging(path: str, debug: bool) -> None:
         "%(asctime)s %(levelname)s %(message)s"))
     LOG.addHandler(handler)
     LOG.setLevel(logging.DEBUG if debug else logging.INFO)
+    if sys.__stderr__ is None:  # pythonw.exe
+        return
     console = logging.StreamHandler()
     console.setLevel(logging.INFO)
     console.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
@@ -191,37 +198,61 @@ def mac_str(b: bytes) -> str:
 
 
 def find_calculator_tty() -> str | None:
-    """macOS: the serial port belonging to our VID/PID, or None.
+    """Only open a callout port below the calculator's USB device."""
+    import glob
+    import plistlib
 
-    Matching on hardware identity rather than taking the first usbmodem*:
-    other CDC devices create ports too, and writing Ethernet frames into
-    somebody's modem would be rude. The IORegistry carries the
-    idVendor/idProduct next to the port name.
-    """
-    import subprocess
+    if not glob.glob("/dev/cu.usbmodem*"):      # (ioreg -l is slow to poll with)
+        return None
     try:
-        out = subprocess.run(
-            ["ioreg", "-r", "-c", "IOUSBHostDevice", "-l"],
-            capture_output=True, text=True, timeout=10).stdout
-    except Exception:
-        out = ""
-    # Walk the device's subtree: the dialin device appears under the
-    # ACM data interface, after the matching idVendor/idProduct.
-    want_v = f'"idVendor" = {VID}'
-    in_device = False
-    for line in out.splitlines():
-        if want_v in line:
-            in_device = True
-        elif '"idVendor" =' in line and want_v not in line:
-            in_device = False
-        if in_device and "IODialinDevice" in line:
-            part = line.split('"IODialinDevice"', 1)[1]
-            if '"' in part:
-                return part.split('"')[1]
-    # The registry walk can miss it depending on nesting; fall back to
-    # the glob only when exactly one candidate exists.
-    found = sorted(glob.glob("/dev/cu.usbmodem*"))
-    return found[0] if len(found) == 1 else None
+        raw = subprocess.check_output(
+            ["/usr/sbin/ioreg", "-a", "-r", "-l", "-c", "IOUSBHostDevice"],
+            timeout=10)             # -l: else a child's IOCalloutDevice is left out
+        devices = plistlib.loads(raw)
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException):
+        return None
+
+    def walk(nodes, matched=False):
+        for node in nodes:
+            ours = matched
+            if "idVendor" in node and "idProduct" in node:
+                ours = (node["idVendor"], node["idProduct"]) == (VID, PID)
+            port = node.get("IOCalloutDevice")
+            if ours and port:
+                return port
+            port = walk(node.get("IORegistryEntryChildren", ()), ours)
+            if port:
+                return port
+        return None
+
+    return walk(devices)
+
+
+def find_windows_port() -> str | None:
+    from serial.tools.list_ports import comports
+    return next((p.device for p in comports()
+                 if (p.vid, p.pid) == (VID, PID)), None)
+
+
+class WindowsLink:
+    """CDC-ACM through the Windows COM driver. pySerial asserts DTR on open."""
+
+    def __init__(self, port):
+        import serial
+        self.port = serial.Serial(port, 115200, timeout=0, write_timeout=2)
+        self.name = port
+
+    def read(self):
+        n = self.port.in_waiting
+        return self.port.read(min(4096, n)) if n else b""
+
+    def write_frame(self, frame):
+        wire = frame_wire(frame)
+        if self.port.write(wire) != len(wire):
+            raise SerialFrameWriteError("Incomplete COM port write")
+
+    def close(self):
+        self.port.close()
 
 
 def find_calculator_usb():
@@ -328,7 +359,18 @@ class TtyLink:
 
     def __init__(self, port: str) -> None:
         self.name = port
-        self.fd = open_tty(port)
+        self.fd = self.wait_fd = open_tty(port)
+        self._pending = bytearray()   # bytes not yet drained to the serial port
+
+    def flush(self) -> None:
+        """Push as much of _pending into the serial port as it will take right now."""
+        if not self._pending:
+            return
+        try:
+            n = os.write(self.fd, self._pending)
+            del self._pending[:n]
+        except BlockingIOError:
+            pass
 
     def read(self) -> bytes:
         """Whatever bytes are waiting, without blocking."""
@@ -338,7 +380,14 @@ class TtyLink:
             return b""
 
     def write_frame(self, frame: bytes) -> None:
-        write_frame(self.fd, frame)
+        """Queue a frame and push as much as the serial buffer accepts right now.
+
+        Never blocks: if the buffer is full the remainder stays in _pending and
+        flush() drains it on the next loop iteration, so the bridge can keep
+        reading ACKs from the calc without waiting for the write to complete.
+        """
+        self._pending += frame_wire(frame)
+        self.flush()
 
     def close(self) -> None:
         try:
@@ -379,6 +428,10 @@ class UsbLink:
         self.queue: queue.Queue = queue.Queue()
         self.error: BaseException | None = None
         self.closing = False
+        # The reader thread puts a byte in here to wake the bridge loop.
+        self.wait_fd, self._wake = socket.socketpair()
+        self.wait_fd.setblocking(False)
+        self._wake.setblocking(False)
 
         try:
             cfg = dev.get_active_configuration()
@@ -435,6 +488,13 @@ class UsbLink:
             self.close()
             raise
 
+    def _put(self, item) -> None:
+        self.queue.put(item)
+        try:
+            self._wake.send(b"\0")
+        except OSError:
+            pass                     # full (it wakes anyway), or closing
+
     def _reader(self) -> None:
         size = self.ep_in.wMaxPacketSize * 32
         while not self.closing:
@@ -444,10 +504,10 @@ class UsbLink:
                 continue
             except BaseException as e:
                 if not self.closing:
-                    self.queue.put(e)
+                    self._put(e)
                 return
             if data:
-                self.queue.put(bytes(data))
+                self._put(bytes(data))
 
     def read(self) -> bytes:
         """Whatever bytes the reader thread has collected, without blocking.
@@ -459,6 +519,10 @@ class UsbLink:
 
         if self.error is not None:
             raise self.error
+        try:                         # before the queue is read, or a wake is lost
+            self.wait_fd.recv(4096)
+        except BlockingIOError:
+            pass
         chunks = []
         while True:
             try:
@@ -513,6 +577,8 @@ class UsbLink:
         thread = getattr(self, "thread", None)
         if thread is not None:
             thread.join(timeout=1.0)
+        self.wait_fd.close()
+        self._wake.close()
         for n in self.claimed:
             try:
                 self.usb.util.release_interface(self.dev, n)
@@ -545,6 +611,9 @@ def harden_process() -> None:
     does not hold to RLIMIT_CORE, and refuses ptrace and /proc/<pid>/mem
     access from other processes running as the same user.
     """
+    if os.name == "nt":
+        LOG.warning("Windows crypto offload is enabled without crash dump protection")
+        return
     import resource
     try:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -1116,6 +1185,562 @@ def pf_enable_token(output: str) -> str:
     return match.group(1)
 
 
+# ---------------------------------------------------------------------------
+# User-space host: forward the calc's IPv4 by proxying UDP/TCP flows with
+# plain Python sockets.  No utun, no PF, no sudo after DHCP setup.
+# ---------------------------------------------------------------------------
+
+def _csum(buf: bytes) -> int:
+    """RFC 1071 internet checksum."""
+    if len(buf) & 1:
+        buf += b'\x00'
+    s = sum(struct.unpack_from(f'>{len(buf) // 2}H', buf))
+    while s >> 16:
+        s = (s & 0xffff) + (s >> 16)
+    return (~s) & 0xffff
+
+
+def _mk_ip4(proto: int, src: bytes, dst: bytes, payload: bytes) -> bytes:
+    h = struct.pack('>BBHHHBBH4s4s',
+                    0x45, 0, 20 + len(payload), 0, 0x4000, 64, proto, 0,
+                    src, dst)
+    return h[:10] + struct.pack('>H', _csum(h)) + h[12:] + payload
+
+
+def _l4csum(src: bytes, dst: bytes, proto: int, seg: bytes) -> int:
+    return _csum(struct.pack('>4s4sBBH', src, dst, 0, proto, len(seg)) + seg)
+
+
+def _mk_udp(src: bytes, dst: bytes, sp: int, dp: int, data: bytes) -> bytes:
+    ln = 8 + len(data)
+    seg = struct.pack('>HHHH', sp, dp, ln, 0) + data
+    cs = _l4csum(src, dst, 17, seg)
+    return _mk_ip4(17, src, dst, seg[:6] + struct.pack('>H', cs) + seg[8:])
+
+
+_F_SYN = 0x02; _F_ACK = 0x10; _F_FIN = 0x01; _F_RST = 0x04; _F_PSH = 0x08
+
+
+def _mk_tcp(src: bytes, dst: bytes, sp: int, dp: int,
+            seq: int, ack: int, flags: int, win: int,
+            data: bytes = b'', opts: bytes = b'') -> bytes:
+    opt = opts + bytes((-len(opts)) % 4)
+    doff = (20 + len(opt)) // 4
+    seg = struct.pack('>HHIIBBHHH',
+                      sp, dp,
+                      seq & 0xFFFFFFFF, ack & 0xFFFFFFFF,
+                      doff << 4, flags, win, 0, 0) + opt + data
+    cs = _l4csum(src, dst, 6, seg)
+    return _mk_ip4(6, src, dst, seg[:16] + struct.pack('>H', cs) + seg[18:])
+
+
+def _parse_tcp_mss(opts: bytes) -> int | None:
+    i = 0
+    while i < len(opts):
+        k = opts[i]
+        if k == 0:
+            break
+        if k == 1:
+            i += 1
+            continue
+        if i + 1 >= len(opts):
+            break
+        length = opts[i + 1]
+        if k == 2 and length == 4 and i + 4 <= len(opts):
+            return (opts[i + 2] << 8) | opts[i + 3]
+        i += max(length, 2)
+    return None
+
+
+class _UDPProxy:
+    """Non-blocking UDP socket for one calc-flow."""
+    __slots__ = ('sock', 'dst', 'ts')
+
+    def __init__(self, dst_ip: str, dst_port: int) -> None:
+        self.dst = (dst_ip, dst_port)
+        self.ts = time.monotonic()
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setblocking(False)
+
+    def send(self, data: bytes) -> None:
+        self.ts = time.monotonic()
+        try:
+            self.sock.sendto(data, self.dst)
+        except OSError:
+            pass
+
+    def poll(self) -> bytes | None:
+        try:
+            data, source = self.sock.recvfrom(65536)
+            if source != self.dst:
+                return None          # as NAT would: only the server may answer
+            self.ts = time.monotonic()
+            if len(data) > ETH_MAX - 14 - 28:
+                LOG.debug("UDP reply of %d bytes dropped: over the link MTU", len(data))
+                return None
+            return data
+        except (BlockingIOError, InterruptedError, OSError):
+            return None
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+class _TCPProxy:
+    """Split-proxy TCP flow: bridging the calc and a real server socket."""
+
+    # A busy CE can take hundreds of milliseconds per ACK. A timer expiry
+    # alone is not evidence that the rest of the window was lost.
+    INITIAL_RTO = 2.0
+    # Every frame costs the calculator 10-15 ms, so an ACK waits this long
+    # for server data to ride on. Not longer: lwIP's Nagle holds the
+    # calculator's next small send until its last one is acknowledged.
+    ACK_DELAY = 0.04
+    # Data that does not fit a small window waits this long for it to open.
+    WINDOW_WAIT = 0.2
+    CONNECTING = 'CONNECTING'
+    ESTAB      = 'ESTAB'
+    CLOSING    = 'CLOSING'
+
+    def __init__(self, dst_ip: str, dst_port: int,
+                 calc_isn: int, syn_opts: bytes) -> None:
+        self.dst_ip = dst_ip
+        self.dst_port = dst_port
+        self.calc_isn = calc_isn
+        self.calc_seq = (calc_isn + 1) & 0xFFFFFFFF   # seq after SYN consumed
+        self.bridge_isn = int.from_bytes(os.urandom(4), 'big')
+        self.bridge_next_seq = (self.bridge_isn + 1) & 0xFFFFFFFF
+        self.server_mss = _parse_tcp_mss(syn_opts) or 536
+        self.state = self.CONNECTING
+        # Keep the oldest unacknowledged byte at offset zero. The kernel
+        # TCP connection ends here, so only we can repair loss on USB.
+        self.calc_ack = self.bridge_next_seq
+        self.calc_win = 0
+        self.syn_pending = True
+        self.max_win = 0
+        self.ack_due = 0.0            # when a held ACK must go (0: none held)
+        self.ack_bytes = 0            # what it would acknowledge
+        self.inbuf = bytearray()      # read from the server, at most a segment
+        self.eof = False
+        self.reset = False            # the server broke the connection off
+        self.window_due = 0.0         # when inbuf goes in a small piece after all
+        self.unacked = bytearray()
+        self.recovering = False
+        self.fin_sent = False
+        self.retry_at = 0.0
+        self.rto = self.INITIAL_RTO
+        self.duplicates = 0
+        self.probe_at = 0.0
+        self.last_progress = time.monotonic()
+        self.server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        # Small recv buffer so the kernel only ACKs what the calc can receive.
+        # This propagates the calc's receive window back to the server as
+        # backpressure, preventing burst buffering that causes lag.
+        self.server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+        self.server_sock.setblocking(False)
+        try:
+            self.server_sock.connect((dst_ip, dst_port))
+        except (BlockingIOError, InterruptedError):
+            pass
+        except OSError:              # no route, for one
+            self.server_sock.close()
+            raise
+
+    def recv_server(self, n: int = 1460) -> bytes | None:
+        try:
+            return self.server_sock.recv(n)
+        except (BlockingIOError, InterruptedError):
+            return None
+        except OSError:
+            self.reset = True        # not an orderly end: the data is incomplete
+            return None
+
+    def acknowledge(self, ack: int, win: int, pure_ack: bool) -> None:
+        advance = (ack - self.calc_ack) & 0xffffffff
+        if advance > len(self.unacked) + int(self.fin_sent):
+            return  # stale or beyond what we sent
+        now = time.monotonic()
+        if advance or self.syn_pending:
+            self.last_progress = now
+            del self.unacked[:advance]
+            self.calc_ack = ack
+            self.syn_pending = False
+            self.rto = self.INITIAL_RTO
+            # A cumulative ACK may jump over buffered out-of-order data.
+            # Otherwise repair the next hole immediately, before reading
+            # fresh data that would only arrive out of order again.
+            if not self.unacked:
+                self.recovering = False
+            self.retry_at = now if self.recovering else now + self.rto
+            self.duplicates = 0
+        elif pure_ack and self.unacked and win == self.calc_win:
+            self.duplicates += 1
+            if self.duplicates == 3:
+                self.retry_at = now
+        else:
+            self.duplicates = 0
+        self.calc_win = win
+        self.max_win = max(self.max_win, win)
+
+    def segment(self) -> int:
+        return min(self.server_mss, 1460)
+
+    def hold_ack(self, n: int, now: float) -> bool:
+        """n more bytes to acknowledge: whether that can wait for data to ride
+        on. It cannot past two full segments (RFC 1122)."""
+        self.ack_bytes += n
+        if self.ack_bytes >= 2 * self.segment():
+            return False
+        self.ack_due = self.ack_due or now + self.ACK_DELAY
+        return True
+
+    def wants_read(self) -> bool:
+        return bool(self.capacity()) and not self.eof and len(self.inbuf) < self.segment()
+
+    def next_data(self, now: float) -> bytes | None:
+        """The next segment for the calculator, b'' at the end of the stream,
+        None if there is nothing or it is better not sent yet: a window that
+        opens a few bytes at a time must not be filled a few bytes at a time."""
+        room = self.capacity()
+        if self.wants_read():
+            data = self.recv_server(self.segment() - len(self.inbuf))
+            if data:
+                self.inbuf += data
+            elif data is not None:
+                self.eof = True
+        if not self.inbuf:
+            return b'' if self.eof else None
+        if len(self.inbuf) > room and room < self.max_win // 2:
+            self.window_due = self.window_due or now + self.WINDOW_WAIT
+            if now < self.window_due:
+                return None
+        self.window_due = 0.0
+        data = bytes(self.inbuf[:room])
+        del self.inbuf[:room]
+        return data
+
+    def capacity(self) -> int:
+        if self.syn_pending or self.fin_sent or self.recovering:
+            return 0
+        return max(0, min(self.calc_win - len(self.unacked),
+                          self.server_mss, 1460))
+
+    def send_server(self, data: bytes) -> int:
+        # ACK only bytes accepted by the nonblocking socket. The calculator
+        # retains and retries any unsent tail.
+        try:
+            return self.server_sock.send(data)
+        except (BlockingIOError, InterruptedError):
+            return 0
+
+    def close(self) -> None:
+        try:
+            self.server_sock.close()
+        except OSError:
+            pass
+        self.state = 'DEAD'
+
+
+class UserSpaceHost:
+    """Forward the calc's IPv4 via Python sockets (no utun, no PF).
+
+    Parses IPv4 frames from the calc, proxies UDP and TCP flows through
+    real kernel sockets, and injects replies back as crafted Ethernet frames.
+    """
+
+    forwards = (0x0800,)   # IPv4 EtherType only
+
+    def __init__(self, net: 'MiniNet') -> None:
+        self.net = net
+        self._udp: dict[tuple, _UDPProxy] = {}
+        self._tcp: dict[tuple, _TCPProxy] = {}
+        self._out: list[bytes] = []   # Ethernet frames queued for the calc
+
+    def __enter__(self) -> 'UserSpaceHost':
+        LOG.info("UserSpace host ready (no utun/PF needed)")
+        return self
+
+    def __exit__(self, *_) -> None:
+        for f in self._udp.values():
+            f.close()
+        for f in self._tcp.values():
+            f.close()
+
+    def watchdog(self) -> None:
+        pass   # no PF anchors to maintain
+
+    def wait_on(self) -> tuple[list, list]:
+        """The sockets to wait for: (readable, writable)."""
+        readers = [f.sock for f in self._udp.values()]
+        writers = []
+        for f in self._tcp.values():
+            if f.state == _TCPProxy.CONNECTING:
+                writers.append(f.server_sock)
+            elif f.wants_read():
+                readers.append(f.server_sock)
+        return readers, writers
+
+    def _eth(self, ip_pkt: bytes) -> bytes:
+        dst = self.net.leased_to or b'\xff' * 6
+        return dst + self.net.host_mac + b'\x08\x00' + ip_pkt
+
+    def _cip(self) -> bytes:
+        return bytes(self.net.client_ip)
+
+    # ---- calc → internet --------------------------------------------------
+
+    def send(self, frame: bytes) -> None:
+        if len(frame) < 14 + 20:
+            return
+        ip    = frame[14:]
+        proto = ip[9]
+        ihl   = (ip[0] & 0xf) * 4
+        src   = ip[12:16]
+        dst   = ip[16:20]
+        body  = ip[ihl:]
+        if proto == 1:
+            self._icmp(src, dst, body)
+        elif proto == 17:
+            self._udp_out(src, dst, body)
+        elif proto == 6:
+            self._tcp_out(src, dst, body)
+
+    def _icmp(self, src: bytes, dst: bytes, icmp: bytes) -> None:
+        if len(icmp) < 8 or icmp[0] != 8:
+            return   # echo-request only
+        reply = b'\x00\x00\x00\x00' + icmp[4:]
+        cs    = _csum(reply)
+        reply = b'\x00\x00' + struct.pack('>H', cs) + icmp[4:]
+        self._out.append(self._eth(_mk_ip4(1, bytes(dst), bytes(src), reply)))
+
+    def _rst(self, src: bytes, dst: bytes, sp: int, dp: int,
+             seq: int, ack: int | None) -> None:
+        flags = _F_RST if ack is None else _F_RST | _F_ACK
+        self._out.append(self._eth(_mk_tcp(
+            bytes(src), bytes(dst), sp, dp, seq, ack or 0, flags, 0)))
+
+    def _udp_out(self, src: bytes, dst: bytes, udp: bytes) -> None:
+        if len(udp) < 8:
+            return
+        sp   = (udp[0] << 8) | udp[1]
+        dp   = (udp[2] << 8) | udp[3]
+        data = udp[8:]
+        dip  = socket.inet_ntoa(bytes(dst))
+        key  = (sp, dip, dp)
+        if key not in self._udp:
+            self._udp[key] = _UDPProxy(dip, dp)
+        self._udp[key].send(data)
+
+    def _tcp_out(self, src: bytes, dst: bytes, tcp: bytes) -> None:
+        if len(tcp) < 20:
+            return
+        sp    = (tcp[0] << 8) | tcp[1]
+        dp    = (tcp[2] << 8) | tcp[3]
+        seq   = struct.unpack('>I', tcp[4:8])[0]
+        doff  = (tcp[12] >> 4) * 4
+        flags = tcp[13]
+        opts  = tcp[20:doff]
+        data  = tcp[doff:]
+        dip   = socket.inet_ntoa(bytes(dst))
+        key   = (sp, dip, dp)
+
+        if flags & _F_RST:
+            if key in self._tcp:
+                self._tcp[key].close()
+                del self._tcp[key]
+            return
+
+        if flags & _F_SYN and not (flags & _F_ACK):
+            if key in self._tcp and self._tcp[key].calc_isn != seq:
+                self._tcp.pop(key).close()
+            if key in self._tcp and self._tcp[key].syn_pending:
+                self._tcp[key].retry_at = 0
+            if key not in self._tcp:
+                try:
+                    f = _TCPProxy(dip, dp, seq, opts)
+                except OSError as e:
+                    LOG.debug("TCP connect failed: %s:%d: %s", dip, dp, e)
+                    self._rst(dst, src, dp, sp, 0, (seq + 1) & 0xFFFFFFFF)
+                    return
+                self._tcp[key] = f
+                LOG.debug("TCP SYN: %s:%d -> %s:%d",
+                          socket.inet_ntoa(bytes(src)), sp, dip, dp)
+            return
+
+        f = self._tcp.get(key)
+        if f is None:                # a connection that is gone (RFC 9293, 3.10.7.1)
+            if flags & _F_ACK:
+                self._rst(dst, src, dp, sp, struct.unpack('>I', tcp[8:12])[0], None)
+            else:
+                self._rst(dst, src, dp, sp, 0,
+                          (seq + len(data) + bool(flags & _F_FIN)) & 0xFFFFFFFF)
+            return
+        if f.state not in (_TCPProxy.ESTAB, _TCPProxy.CLOSING):
+            return
+
+        # Update calc's advertised receive window so _poll() can honour it
+        if flags & _F_ACK:
+            ack_num = struct.unpack('>I', tcp[8:12])[0]
+            win     = (tcp[14] << 8) | tcp[15]
+            f.acknowledge(ack_num, win, not data and flags == _F_ACK)
+            LOG.debug("TCP ack=%d win=%d outstanding=%d", ack_num, win, len(f.unacked))
+
+        if f.syn_pending:
+            return
+        hold = False
+        if data and f.state == _TCPProxy.ESTAB:
+            already = (f.calc_seq - seq) & 0xFFFFFFFF
+            if already < len(data):
+                try:
+                    sent = f.send_server(data[already:])
+                except OSError:
+                    self._out.append(self._eth(_mk_tcp(
+                        dst, src, dp, sp, f.bridge_next_seq, f.calc_seq,
+                        _F_RST | _F_ACK, 0)))
+                    f.close()
+                    del self._tcp[key]
+                    return
+                f.calc_seq = (f.calc_seq + sent) & 0xffffffff
+                # Anything out of the ordinary is acknowledged at once.
+                hold = (already == 0 and sent == len(data) and not flags & _F_FIN
+                        and f.hold_ack(sent, time.monotonic()))
+        if (flags & _F_FIN and f.state == _TCPProxy.ESTAB
+                and (seq + len(data)) & 0xffffffff == f.calc_seq):
+            f.calc_seq = (f.calc_seq + 1) & 0xFFFFFFFF
+            f.last_progress = time.monotonic()
+            f.state = _TCPProxy.CLOSING
+            try:
+                f.server_sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+        # ACK received data/FIN
+        if (data or (flags & _F_FIN)) and not hold:
+            f.ack_due, f.ack_bytes = 0.0, 0
+            self._out.append(self._eth(
+                _mk_tcp(bytes(dst), bytes(src), dp, sp,
+                        f.bridge_next_seq, f.calc_seq, _F_ACK, 65535)))
+
+        if f.fin_sent and f.calc_ack == f.bridge_next_seq and f.state == _TCPProxy.CLOSING:
+            self._tcp.pop(key).close()
+
+    # ---- internet → calc --------------------------------------------------
+
+    def recv(self) -> bytes | None:
+        if not self._out:
+            self._poll()
+        return self._out.pop(0) if self._out else None
+
+    def _poll(self) -> None:
+        # Expire idle UDP flows
+        now = time.monotonic()
+        stale = [k for k, f in self._udp.items() if now - f.ts > 30]
+        for k in stale:
+            self._udp[k].close()
+            del self._udp[k]
+
+        # UDP replies
+        for key, flow in list(self._udp.items()):
+            data = flow.poll()
+            if data is None:
+                continue
+            sp, dip, dp = key
+            self._out.append(self._eth(
+                _mk_udp(socket.inet_aton(dip), self._cip(), dp, sp, data)))
+
+        # TCP flows
+        dead: list[tuple] = []
+        for key, flow in self._tcp.items():
+            sp, dip, dp = key
+            src4 = socket.inet_aton(dip)
+            dst4 = self._cip()
+
+            # Bound retries when a calculator disappears without a reset.
+            if (flow.syn_pending or flow.unacked or flow.fin_sent or
+                    flow.state == _TCPProxy.CLOSING) and now - flow.last_progress > 60:
+                self._rst(src4, dst4, dp, sp, flow.calc_ack, flow.calc_seq)
+                dead.append(key)
+                continue
+
+            if flow.state == _TCPProxy.CONNECTING:
+                _, wr, ex = select.select(
+                    [], [flow.server_sock], [flow.server_sock], 0)
+                if ex or (wr and flow.server_sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)):
+                    LOG.debug("TCP connect failed: %s:%d", dip, dp)
+                    self._out.append(self._eth(
+                        _mk_tcp(src4, dst4, dp, sp,
+                                0, (flow.calc_isn + 1) & 0xFFFFFFFF,
+                                _F_RST | _F_ACK, 0)))
+                    dead.append(key)
+                elif wr:
+                    flow.state = _TCPProxy.ESTAB
+                    flow.retry_at = now
+                else:
+                    continue
+
+            if flow.syn_pending:
+                if now >= flow.retry_at:
+                    opts = struct.pack('>BBH', 2, 4, min(1460, flow.server_mss))
+                    self._out.append(self._eth(_mk_tcp(
+                        src4, dst4, dp, sp, flow.bridge_isn, flow.calc_seq,
+                        _F_SYN | _F_ACK, 65535, b'', opts)))
+                    flow.retry_at = now + flow.rto
+                    flow.rto = min(4.0, flow.rto * 2)
+                continue
+
+            seq = flow.bridge_next_seq
+            flags = _F_ACK
+            data = b''
+            if flow.calc_ack != seq and now >= flow.retry_at and flow.calc_win:
+                seq = flow.calc_ack
+                if flow.unacked:
+                    # Only enter fast recovery on duplicate ACK evidence.
+                    # After a timeout let advancing ACKs restart the timer.
+                    flow.recovering = flow.duplicates >= 3 or flow.recovering
+                    data = bytes(flow.unacked[:min(flow.server_mss, 1460, flow.calc_win)])
+                    flags |= _F_PSH
+                else:
+                    flags |= _F_FIN
+                LOG.debug("TCP retransmit seq=%d bytes=%d", seq, len(data))
+                flow.rto = min(8.0, flow.rto * 2)
+                flow.retry_at = now + flow.rto
+            elif flow.capacity():
+                data = flow.next_data(now)
+                if flow.reset:
+                    self._rst(src4, dst4, dp, sp, seq, flow.calc_seq)
+                    dead.append(key)
+                    continue
+                if data is None:
+                    if not flow.ack_due or now < flow.ack_due:
+                        continue
+                    data = b''           # (only the held ACK)
+                else:
+                    if not flow.unacked:
+                        flow.last_progress = now
+                        flow.retry_at = now + flow.rto
+                    if data:
+                        flow.unacked.extend(data)
+                        flags |= _F_PSH
+                    else:
+                        flow.fin_sent = True
+                        flags |= _F_FIN
+                    flow.bridge_next_seq = (seq + (len(data) or 1)) & 0xffffffff
+            elif not flow.calc_win and now >= flow.probe_at:
+                seq = (flow.calc_ack - 1) & 0xffffffff
+                flow.probe_at = now + 1.0
+            elif not flow.ack_due or now < flow.ack_due:
+                continue
+            flow.ack_due, flow.ack_bytes = 0.0, 0      # (every segment carries it)
+            self._out.append(self._eth(_mk_tcp(
+                src4, dst4, dp, sp, seq, flow.calc_seq, flags, 65535, data)))
+
+        for k in dead:
+            if k in self._tcp:
+                self._tcp[k].close()
+                del self._tcp[k]
+
+
 class UtunHost:
     """macOS: the calculator's IPv4 goes through a utun and PF NAT.
 
@@ -1321,6 +1946,9 @@ class UtunHost:
                       src, dst, proto, len(pkt))
         dst_mac = self.net.leased_to or (b"\xff" * 6)
         return dst_mac + self.net.host_mac + b"\x08\x00" + pkt
+
+    def wait_on(self) -> tuple[list, list]:
+        return [self.tun], []
 
     def watchdog(self) -> None:
         """Re-inject PF rules if a firewall reload (e.g. Murus) cleared them."""
@@ -1680,6 +2308,9 @@ class TapHost:
     def send(self, frame: bytes) -> None:
         os.write(self.fd, frame)
 
+    def wait_on(self) -> tuple[list, list]:
+        return [self.fd], []
+
     def recv(self) -> bytes | None:
         try:
             frame = os.read(self.fd, ETH_MAX + 4)
@@ -1698,6 +2329,26 @@ class TapHost:
 
 
 # -- the bridge loop ---------------------------------------------------------
+
+def wait_for_traffic(link, host) -> None:
+    """Sleep until either side has something, 10 ms at most (the proxy's timers).
+
+    A link without a descriptor to wait on (a Windows COM port) is looked at
+    every 5 ms instead; the network side still wakes the loop at once.
+    """
+    fd = getattr(link, "wait_fd", None)
+    readers, writers = [] if fd is None else [fd], []
+    if getattr(link, "_pending", None):
+        writers.append(fd)           # full: nothing more is taken from the host
+    elif hasattr(host, "wait_on"):
+        more, writers = host.wait_on()
+        readers += more
+    timeout = 0.005 if fd is None else 0.01
+    if readers or writers:
+        select.select(readers, writers, [], timeout)
+    else:
+        time.sleep(timeout)          # (Windows refuses an empty select)
+
 
 def run_bridge(link, net: "MiniNet", host, seconds: float,
                quiet: bool = False, debug: bool = False,
@@ -1720,6 +2371,10 @@ def run_bridge(link, net: "MiniNet", host, seconds: float,
     try:
         while seconds <= 0 or time.time() - start < seconds:
             moved = False
+
+            # Drain any bytes that couldn't fit in the serial port last iteration.
+            if hasattr(link, "flush"):
+                link.flush()
 
             # calculator -> kernel
             chunk = link.read()
@@ -1767,7 +2422,8 @@ def run_bridge(link, net: "MiniNet", host, seconds: float,
                                       fa.strip() or "(empty)")
 
             # kernel -> calculator
-            frame = host.recv()
+            # Leave data in the kernel while the tty is backpressured.
+            frame = None if getattr(link, "_pending", None) else host.recv()
             if frame:
                 moved = True
                 link.write_frame(frame)
@@ -1776,9 +2432,10 @@ def run_bridge(link, net: "MiniNet", host, seconds: float,
                     LOG.debug("in frame bytes=%d", len(frame))
 
             if not moved:
-                time.sleep(0.005)
+                wait_for_traffic(link, host)
 
             now = time.time()
+
             # Firewalls like Murus reload PF on network events and can clear
             # our anchor. Re-inject rules every 5 seconds if they disappeared.
             if now - last_watchdog >= 5.0:
@@ -1799,6 +2456,9 @@ def run_bridge(link, net: "MiniNet", host, seconds: float,
 
 def open_link(args, system: str):
     """Wait for the calculator, then open it the platform's way."""
+    if system == "Windows":
+        port = args.port or wait_for(find_windows_port, "calculator COM port", args.quiet)
+        return WindowsLink(port)
     if system == "Darwin":
         port = wait_for_calculator(args.port, quiet=args.quiet)
         link = TtyLink(port)
@@ -1811,7 +2471,7 @@ def open_link(args, system: str):
     try:
         link = UsbLink(dev)
     except usb.core.USBError as e:
-        if e.errno != 13:                                  # EACCES
+        if e.errno != 13 or args.userspace:  # EACCES, no sudo in service mode
             raise
         if not shutil.which("getfacl") or not shutil.which("setfacl"):
             raise RuntimeError(
@@ -1842,16 +2502,42 @@ def open_link(args, system: str):
     return link
 
 
+def config_defaults(path: str) -> dict:
+    """Read only service settings. Never interpret the file as shell or CLI text."""
+    parser = configparser.ConfigParser(interpolation=None)
+    with open(path, encoding="utf-8-sig") as source:
+        parser.read_file(source)
+    if parser.sections() != ["bridge"] or parser.defaults():
+        raise ValueError("expected a single [bridge] section")
+    section = parser["bridge"]
+    values = {}
+    for key, value in section.items():
+        if key in ("accelerate_crypto", "debug", "quiet"):
+            values[key] = section.getboolean(key)
+        elif key in ("host_ip", "client_ip", "dns", "ntp"):
+            values[key] = str(ipaddress.IPv4Address(value))
+        elif key == "port" and value:
+            values[key] = None if value.lower() == "auto" else value
+        else:
+            raise ValueError(f"unknown or empty bridge setting: {key}")
+    return values
+
+
 def main() -> int:
     global CLEANUP_ERRORS
     ap = argparse.ArgumentParser(
         description="Bridge the calculator's CDC-ACM link to a real network.")
+    ap.add_argument("--config", metavar="FILE", help="read [bridge] settings from FILE")
+    ap.add_argument("--check-config", action="store_true",
+                    help="validate settings and dependencies without opening USB")
     ap.add_argument("--odevice", "--uplink", dest="odevice", metavar="IFACE",
-                    help="outbound interface to NAT through "
+                    help="Linux: outbound interface to NAT through "
                          "(default: whichever carries the host's default route)")
     ap.add_argument("--port",
-                    help="macOS: serial port "
+                    help="macOS or Windows: serial port "
                          f"(default: auto-detect VID={VID:04X}:{PID:04X})")
+    ap.add_argument("--userspace", action="store_true",
+                    help="Linux: use the socket proxy without TAP, sudo or NAT")
     ap.add_argument("--tap", metavar="IFACE",
                     help="Linux: TAP interface to use. If it exists it is "
                          "used as configured (no root needed if you own it); "
@@ -1863,15 +2549,15 @@ def main() -> int:
                     help="how long to run; 0 means until interrupted (default)")
     ap.add_argument("--once", action="store_true",
                     help="exit on disconnect instead of waiting for reconnect")
-    ap.add_argument("--debug", action="store_true",
+    ap.add_argument("--debug", action=argparse.BooleanOptionalAction,
                     help="log frame directions and byte counts (no packet data)")
-    ap.add_argument("--quiet", action="store_true",
+    ap.add_argument("--quiet", action=argparse.BooleanOptionalAction,
                     help="suppress periodic packet counters")
     ap.add_argument("--log-file", metavar="PATH",
                     help="log path (default: ~/Library/Logs/lwip-acm-bridge/"
                          "bridge.log on macOS, $XDG_STATE_HOME/lwip-acm-bridge/"
                          "bridge.log on Linux, falling back to ~/.local/state)")
-    ap.add_argument("--accelerate-crypto", action="store_true",
+    ap.add_argument("--accelerate-crypto", action=argparse.BooleanOptionalAction,
                     help="answer the calculator's crypto offload requests with "
                          "python3-cryptography")
     ap.add_argument("--host-ip", default="10.84.0.1")
@@ -1881,17 +2567,27 @@ def main() -> int:
     ap.add_argument("--ntp", default=None, metavar="IP",
                     help="NTP server to advertise via DHCP (default 162.159.200.1)")
     args = ap.parse_args()
+    if args.config:
+        try:
+            ap.set_defaults(**config_defaults(args.config))
+        except (OSError, ValueError, configparser.Error) as exc:
+            ap.error(f"{args.config}: {exc}")
+        # Explicit command-line settings win even for negative boolean flags.
+        args = ap.parse_args()
 
     system = platform.system()
-    if system not in ("Darwin", "Linux"):
-        print("this bridge supports macOS (utun + PF) and Linux "
-              "(libusb + TAP + nftables)", file=sys.stderr)
-        return 2
-    if system == "Darwin" and (args.tap or args.print_setup):
-        ap.error("--tap and --print-setup are for Linux")
+    if system not in ("Darwin", "Linux", "Windows"):
+        ap.error("supported platforms are macOS, Linux and Windows")
+    proxy = system != "Linux" or args.userspace
+    if proxy and (args.tap or args.print_setup or args.odevice):
+        ap.error("--tap, --print-setup and --odevice require Linux TAP mode")
+    if system == "Windows":
+        try:
+            import serial.tools.list_ports
+        except ImportError:
+            ap.error("Windows needs pySerial (py -3 -m pip install pyserial)")
     if system == "Linux" and args.port:
-        ap.error("--port is for macOS; on Linux the calculator is opened "
-                 "over libusb")
+        ap.error("Linux uses libusb. Set port = auto")
     for name in (args.tap, args.odevice):
         if name and not valid_interface(name):
             ap.error(f"invalid interface name: {name!r}")
@@ -1905,23 +2601,25 @@ def main() -> int:
     if args.host_ip == args.client_ip:
         ap.error("--host-ip and --client-ip must differ")
 
+    if args.config:
+        subnet = ipaddress.IPv4Network(args.host_ip + "/24", strict=False)
+        for address in (args.host_ip, args.client_ip):
+            ip = ipaddress.IPv4Address(address)
+            if ip not in subnet or ip in (subnet.network_address, subnet.broadcast_address):
+                ap.error("host_ip and client_ip must be usable addresses on the same /24")
+        if args.port:
+            pattern = r"COM[1-9][0-9]*" if system == "Windows" else r"/dev/(cu|tty)\.[^/]+"
+            if not re.fullmatch(pattern, args.port, re.IGNORECASE):
+                ap.error("invalid serial port for this platform")
+
     # A sudo invocation must not keep the packet parser running as root. It
     # also does not seed the invoking user's sudo timestamp after dropping
     # privileges, which would cause a second password prompt during setup.
-    if os.geteuid() == 0:
+    if system != "Windows" and os.geteuid() == 0:
         ap.error("run without sudo; the bridge will request it once for "
                  "privileged host networking operations")
 
-    import pwd
-    user_home = pwd.getpwuid(os.getuid()).pw_dir
-    log_path = args.log_file or default_log_path(system, user_home)
-    try:
-        configure_logging(log_path, args.debug)
-    except OSError as e:
-        ap.error(f"cannot open log file {log_path!r}: {e}")
-    LOG.info("Starting bridge; log file %s", log_path)
-
-    candidates = active_uplinks()
+    candidates = [] if proxy or args.check_config else active_uplinks()
     if args.print_setup:
         TapHost.print_setup(args, args.odevice or (candidates[0] if candidates else None))
         return 0
@@ -1930,8 +2628,6 @@ def main() -> int:
         crypto = CryptoResponder() if args.accelerate_crypto else None
     except ImportError as e:
         ap.error(f"--accelerate-crypto needs python3-cryptography: {e}")
-    if crypto:
-        harden_process()
 
     if system == "Linux":
         try:
@@ -1945,13 +2641,34 @@ def main() -> int:
             LOG.error("Pyusb cannot find libusb-1.0: dnf install libusb1")
             return 2
 
+    if args.check_config:
+        print("Settings and dependencies OK. Crypto offload " +
+              ("enabled" if crypto else "disabled"))
+        return 0
+
+    if system == "Windows":
+        user_home = os.path.expanduser("~")
+    else:
+        import pwd
+        user_home = pwd.getpwuid(os.getuid()).pw_dir
+    log_path = args.log_file or default_log_path(system, user_home)
+    try:
+        configure_logging(log_path, args.debug)
+    except OSError as e:
+        ap.error(f"cannot open log file {log_path!r}: {e}")
+    LOG.info("Starting bridge; log file %s", log_path)
+
+    if crypto:
+        harden_process()
+    LOG.info("Crypto offload %s", "enabled" if crypto else "disabled")
+
     preconfigured = (system == "Linux" and args.tap
                      and os.path.exists(f"/sys/class/net/{args.tap}"))
     uplink = args.odevice or (candidates[0] if candidates else None)
-    if not uplink and not preconfigured:
+    if not proxy and not uplink and not preconfigured:
         LOG.error("No active network interface found")
         return 2
-    if not preconfigured:
+    if not proxy and not preconfigured:
         if args.odevice and args.odevice not in candidates:
             LOG.warning("%s not among active interfaces %s",
                         args.odevice, candidates)
@@ -1962,7 +2679,7 @@ def main() -> int:
     net = MiniNet(args.host_ip, args.client_ip, dns_ip=args.dns, ntp_ip=args.ntp)
     # On Linux the kernel also answers ARP, since the TAP interface is
     # Ethernet.
-    if system == "Linux":
+    if not proxy:
         net.answer_arp = False
 
     try:
@@ -1977,7 +2694,7 @@ def main() -> int:
                 LOG.error("Could not open device: %s", type(e).__name__)
                 return 2
             try:
-                host = (UtunHost(net, uplink) if system == "Darwin"
+                host = (UserSpaceHost(net) if proxy
                         else TapHost(net, uplink, args.tap))
                 with host:
                     try:
@@ -2030,4 +2747,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.stderr is None:  # pythonw has no console for configuration errors.
+        directory = os.path.dirname(default_log_path("Windows", os.path.expanduser("~")))
+        os.makedirs(directory, exist_ok=True)
+        sys.stderr = open(os.path.join(directory, "startup.log"), "a", encoding="utf-8")
     sys.exit(main())

@@ -1,0 +1,23 @@
+[Unit]
+Description=lwIP-CE USB ACM bridge
+After=systemd-udevd.service
+
+[Service]
+User=lwip-acm-bridge
+Group=lwip-acm-bridge
+StateDirectory=lwip-acm-bridge
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I /usr/local/lib/lwip-acm-bridge/lwip-acm-bridge.py --userspace --config /etc/lwip-acm-bridge.conf --log-file /var/lib/lwip-acm-bridge/bridge.log
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=15
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

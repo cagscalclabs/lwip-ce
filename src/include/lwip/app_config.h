@@ -49,6 +49,9 @@
  * configurable from the app wizard; CertificateVerify still runs for the
  * live leaf signature. */
 #define LWIP_CFG_FULL_CHAIN_VERIFY    (1u << 5)
+/* Keep cryptography off the ARM coprocessor of Python models. Inverted, so settings saved before it existed leave the
+ * coprocessor on. */
+#define LWIP_CFG_NO_ARMACCEL          (1u << 6)
 #define LWIP_CFG_LOG_TLS              (1u << 7) /* legacy config bit */
 
 /* lwip_app_config_t.mlkem_groups bits. They are one setting, "Enable Pure

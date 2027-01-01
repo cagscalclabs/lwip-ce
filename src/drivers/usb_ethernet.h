@@ -191,6 +191,7 @@ typedef struct _eth_device_t
     struct mem_buffer *rx_ring;
     /* Reassembly state for device-mode RX (length-prefixed framing). */
     uint8_t rx_frame_buf[ECM_RX_SIZE];
+    bool rx_pad_pending;
     uint16_t rx_frame_pos; /* bytes accumulated so far */
     uint16_t rx_frame_len; /* declared frame length (0 = waiting for header) */
     struct
@@ -221,6 +222,8 @@ typedef struct _eth_device_t
 extern const usb_standard_descriptors_t eth_device_descriptors;
 
 struct netif *eth_device_netif(void);
+
+void eth_service_usb(void);
 
 /// @brief Callback function to be passed to @b usb_Init to enable Ethernet driver for lwIP
 usb_error_t eth_usb_event_callback(usb_event_t event, void *event_data, usb_callback_data_t *callback_data);

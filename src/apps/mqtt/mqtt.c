@@ -335,11 +335,11 @@ mqtt_append_request(struct mqtt_request_t **tail, struct mqtt_request_t *r)
 
 
 /**
- * Delete request item
- * @param r Request item to delete
+ * Remove request item
+ * @param r Request item to remove
  */
 static void
-mqtt_delete_request(struct mqtt_request_t *r)
+mqtt_remove_request(struct mqtt_request_t *r)
 {
   if (r != NULL) {
     r->next = r;
@@ -384,12 +384,13 @@ mqtt_take_request(struct mqtt_request_t **tail, u16_t pkt_id)
 
 /**
  * Handle requests timeout
- * @param tail Pointer to request queue tail pointer
+ * @param client Pointer to mqtt client
  * @param t Time since last call in seconds
  */
 static void
-mqtt_request_time_elapsed(struct mqtt_request_t **tail, u8_t t)
+mqtt_request_time_elapsed(mqtt_client_t *client, u8_t t)
 {
+  struct mqtt_request_t **tail = &client->pend_req_queue;
   struct mqtt_request_t *r;
   LWIP_ASSERT("mqtt_request_time_elapsed: tail != NULL", tail != NULL);
   r = *tail;
@@ -398,11 +399,15 @@ mqtt_request_time_elapsed(struct mqtt_request_t **tail, u8_t t)
       t -= (u8_t)r->timeout_diff;
       /* Unchain */
       *tail = r->next;
+      /* Detach before the callback: it may disconnect or free the client */
+      mqtt_remove_request(r);
       /* Notify upper layer about timeout */
       if (r->cb != NULL) {
         r->cb(r->arg, ERR_TIMEOUT);
       }
-      mqtt_delete_request(r);
+      if (client->free_pending || (client->conn_state == TCP_DISCONNECTED)) {
+        return;
+      }
       /* Tail might be be modified in callback, so re-read it in every iteration */
       r = *(struct mqtt_request_t *const volatile *)tail;
     } else {
@@ -423,7 +428,7 @@ mqtt_clear_requests(struct mqtt_request_t **tail)
   LWIP_ASSERT("mqtt_clear_requests: tail != NULL", tail != NULL);
   for (iter = *tail; iter != NULL; iter = next) {
     next = iter->next;
-    mqtt_delete_request(iter);
+    mqtt_remove_request(iter);
   }
   *tail = NULL;
 }
@@ -589,7 +594,16 @@ mqtt_cyclic_timer(void *arg)
     }
   } else if (client->conn_state == MQTT_CONNECTED) {
     /* Handle timeout for pending requests */
-    mqtt_request_time_elapsed(&client->pend_req_queue, MQTT_CYCLIC_TIMER_INTERVAL);
+    client->input_active = 1;
+    mqtt_request_time_elapsed(client, MQTT_CYCLIC_TIMER_INTERVAL);
+    client->input_active = 0;
+    if (client->free_pending) {
+      mem_free(client);
+      return;
+    }
+    if (client->conn_state != MQTT_CONNECTED) {
+      return;
+    }
 
     /* keep_alive > 0 means keep alive functionality shall be used */
     if (client->keep_alive > 0) {
@@ -698,6 +712,9 @@ mqtt_message_received(mqtt_client_t *client, u8_t fixed_hdr_len, u16_t length, u
         if (client->connect_cb != NULL) {
           client->connect_cb(client, client->connect_arg, res);
         }
+        if (client->free_pending || (client->conn_state == TCP_DISCONNECTED)) {
+          return MQTT_CONNECT_DISCONNECTED;
+        }
       }
     } else {
       LWIP_DEBUGF(MQTT_DEBUG_WARN, ("mqtt_message_received: Received CONNACK in connected state\n"));
@@ -762,6 +779,9 @@ mqtt_message_received(mqtt_client_t *client, u8_t fixed_hdr_len, u16_t length, u
       if (client->pub_cb != NULL) {
         client->pub_cb(client->inpub_arg, (const char *)topic, remaining_length + payload_length);
       }
+      if (client->free_pending || (client->conn_state == TCP_DISCONNECTED)) {
+        return MQTT_CONNECT_DISCONNECTED;
+      }
       /* Restore byte after topic */
       topic[topic_len] = bkp;
     }
@@ -772,6 +792,9 @@ mqtt_message_received(mqtt_client_t *client, u8_t fixed_hdr_len, u16_t length, u
       }
       if (client->data_cb != NULL) {
         client->data_cb(client->inpub_arg, var_hdr_payload + payload_offset, payload_length, remaining_length == 0 ? MQTT_DATA_FLAG_LAST : 0);
+      }
+      if (client->free_pending || (client->conn_state == TCP_DISCONNECTED)) {
+        return MQTT_CONNECT_DISCONNECTED;
       }
       /* Reply if QoS > 0 */
       if (remaining_length == 0 && qos > 0) {
@@ -807,6 +830,9 @@ mqtt_message_received(mqtt_client_t *client, u8_t fixed_hdr_len, u16_t length, u
       struct mqtt_request_t *r = mqtt_take_request(&client->pend_req_queue, pkt_id);
       if (r != NULL) {
         LWIP_DEBUGF(MQTT_DEBUG_TRACE, ("mqtt_message_received: %s response with id %d\n", mqtt_msg_type_to_str(pkt_type), pkt_id));
+        /* Detach the request before its callback can disconnect or free the
+           client. */
+        mqtt_remove_request(r);
         if (pkt_type == MQTT_MSG_TYPE_SUBACK) {
           if (length < 3) {
             LWIP_DEBUGF(MQTT_DEBUG_WARN, ("mqtt_message_received: To small SUBACK packet\n"));
@@ -817,7 +843,9 @@ mqtt_message_received(mqtt_client_t *client, u8_t fixed_hdr_len, u16_t length, u
         } else if (r->cb != NULL) {
           r->cb(r->arg, ERR_OK);
         }
-        mqtt_delete_request(r);
+        if (client->free_pending || (client->conn_state == TCP_DISCONNECTED)) {
+          return MQTT_CONNECT_DISCONNECTED;
+        }
       } else {
         LWIP_DEBUGF(MQTT_DEBUG_WARN, ( "mqtt_message_received: Received %s reply, with wrong pkt_id: %d\n", mqtt_msg_type_to_str(pkt_type), pkt_id));
       }
@@ -859,9 +887,19 @@ mqtt_parse_incoming(mqtt_client_t *client, struct pbuf *p)
         /* parse header from this pbuf and save it in client->rx_buffer in case
            it comes in segmented */
         b = pbuf_get_at(p, in_offset++);
-        client->rx_buffer[client->msg_idx++] = b;
+        if (client->msg_idx < MQTT_VAR_HEADER_BUFFER_LEN) {
+          client->rx_buffer[client->msg_idx++] = b;
+        } else {
+          return MQTT_CONNECT_DISCONNECTED;
+        }
       }
       fixed_hdr_len++;
+      /* MQTT 3.1.1 sec 2.2.3: Remaining Length is at most 4 bytes.
+       fixed_hdr_len = 1 (type) + up to 4 (remaining-length) = 5 max. */
+      if (fixed_hdr_len > 5) {
+        LWIP_DEBUGF(MQTT_DEBUG_WARN, ("mqtt_parse_incoming: malformed remaining-length\n"));
+        return MQTT_CONNECT_DISCONNECTED;
+      }
 
       if (fixed_hdr_len >= 2) {
         /* fixed header contains at least 2 bytes but can contain more, depending on
@@ -873,7 +911,9 @@ mqtt_parse_incoming(mqtt_client_t *client, struct pbuf *p)
           LWIP_DEBUGF(MQTT_DEBUG_TRACE, ("mqtt_parse_incoming: Remaining length after fixed header: %"U32_F"\n", msg_rem_len));
           if (msg_rem_len == 0) {
             /* Complete message with no extra headers of payload received */
-            mqtt_message_received(client, fixed_hdr_len, 0, 0, NULL);
+            if (mqtt_message_received(client, fixed_hdr_len, 0, 0, NULL) != MQTT_CONNECT_ACCEPTED) {
+              return MQTT_CONNECT_DISCONNECTED;
+            }
             client->msg_idx = 0;
             fixed_hdr_len = 0;
           } else {
@@ -899,8 +939,12 @@ mqtt_parse_incoming(mqtt_client_t *client, struct pbuf *p)
       }
       /* Adjust cpy_len to ensure zero-copy operation for remaining parts of current message */
       if (client->msg_idx >= MQTT_VAR_HEADER_BUFFER_LEN) {
-        if (cpy_len > (p->len - in_offset))
+        /* Only clamp while in_offset is still inside the first pbuf. At a pbuf
+           boundary (in_offset == p->len) this would set cpy_len to 0 and the
+           outer loop would spin forever on a chained pbuf (tot_len > len). */
+        if ((in_offset < p->len) && (cpy_len > (u16_t)(p->len - in_offset))) {
           cpy_len = p->len - in_offset;
+        }
       }
       var_hdr_payload = (u8_t*)pbuf_get_contiguous(p, client->rx_buffer + fixed_hdr_len,
                                                    buffer_space, cpy_len, in_offset);
@@ -955,9 +999,15 @@ mqtt_tcp_recv_cb(void *arg, struct altcp_pcb *pcb, struct pbuf *p, err_t err)
 
     /* Tell remote that data has been received */
     altcp_recved(pcb, p->tot_len);
+    client->input_active = 1;
     res = mqtt_parse_incoming(client, p);
     pbuf_free(p);
 
+    if (client->free_pending) {
+      /* Destruction was requested from a parser callback. Tear down the
+         transport without issuing another callback into the object. */
+      client->conn_state = TCP_DISCONNECTED;
+    }
     if (res != MQTT_CONNECT_ACCEPTED) {
       mqtt_close(client, res);
     }
@@ -965,6 +1015,11 @@ mqtt_tcp_recv_cb(void *arg, struct altcp_pcb *pcb, struct pbuf *p, err_t err)
     if (client->keep_alive != 0) {
       /* Reset server alive watchdog */
       client->server_watchdog = 0;
+    }
+    client->input_active = 0;
+    if (client->free_pending) {
+      mem_free(client);
+      return ERR_OK;
     }
 
   }
@@ -983,23 +1038,35 @@ static err_t
 mqtt_tcp_sent_cb(void *arg, struct altcp_pcb *tpcb, u16_t len)
 {
   mqtt_client_t *client = (mqtt_client_t *)arg;
+  struct mqtt_request_t *r;
 
   LWIP_UNUSED_ARG(tpcb);
   LWIP_UNUSED_ARG(len);
 
   if (client->conn_state == MQTT_CONNECTED) {
-    struct mqtt_request_t *r;
-
     /* Reset keep-alive send timer and server watchdog */
     client->cyclic_tick = 0;
     client->server_watchdog = 0;
+    client->input_active = 1;
     /* QoS 0 publish has no response from server, so call its callbacks here */
     while ((r = mqtt_take_request(&client->pend_req_queue, 0)) != NULL) {
       LWIP_DEBUGF(MQTT_DEBUG_TRACE, ("mqtt_tcp_sent_cb: Calling QoS 0 publish complete callback\n"));
+      /* Detach before the callback: it may disconnect or free the client */
+      mqtt_remove_request(r);
       if (r->cb != NULL) {
         r->cb(r->arg, ERR_OK);
       }
-      mqtt_delete_request(r);
+      if (client->free_pending || (client->conn_state == TCP_DISCONNECTED)) {
+        break;
+      }
+    }
+    client->input_active = 0;
+    if (client->free_pending) {
+      mem_free(client);
+      return ERR_OK;
+    }
+    if (client->conn_state != MQTT_CONNECTED) {
+      return ERR_OK;
     }
     /* Try send any remaining buffers from output queue */
     mqtt_output_send(&client->output, client->conn);
@@ -1140,7 +1207,7 @@ mqtt_publish(mqtt_client_t *client, const char *topic, const void *payload, u16_
   }
 
   if (mqtt_output_check_space(&client->output, remaining_length) == 0) {
-    mqtt_delete_request(r);
+    mqtt_remove_request(r);
     return ERR_MEM;
   }
   /* Append fixed header */
@@ -1211,7 +1278,7 @@ mqtt_sub_unsub(mqtt_client_t *client, const char *topic, u8_t qos, mqtt_request_
   }
 
   if (mqtt_output_check_space(&client->output, remaining_length) == 0) {
-    mqtt_delete_request(r);
+    mqtt_remove_request(r);
     return ERR_MEM;
   }
 
@@ -1272,6 +1339,15 @@ mqtt_client_new(void)
 void
 mqtt_client_free(mqtt_client_t *client)
 {
+  if (client == NULL) {
+    return;
+  }
+  if (client->input_active) {
+    /* Parser callbacks run inside mqtt_tcp_recv_cb(), which still owns the
+       client until parsing and receive-buffer cleanup have completed. */
+    client->free_pending = 1;
+    return;
+  }
   mem_free(client);
 }
 

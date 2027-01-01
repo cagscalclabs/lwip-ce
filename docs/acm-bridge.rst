@@ -1,17 +1,13 @@
 Usage Guide: ACM Bridge
 =========================
 
-.. note::
+The ACM bridge gives the calculator internet access through a macOS, Linux
+or Windows computer over the calculator's stock USB cable. It needs no adapter
+and no extra hardware. It is a Python script, ``lwip-acm-bridge.py``, in
+``tools/bridge/`` of both the release and the source tree. Windows support is
+experimental.
 
-  The bridge supports only Mac OS X and Linux at this time. Anyone wishing to add Windows support may pull request an addendum to the tool.
-
-The ACM bridge gives the calculator internet access through a macOS or Linux
-computer over the calculator's stock USB cable. It needs no adapter and no
-extra hardware. It is a single Python script, ``lwip-acm-bridge.py``. In a
-release it is in ``tools/``. In the source tree it is in ``tools/bridge/``.
-
-The calculator is the network client, and the computer is its router and NAT
-gateway. The calculator can open outbound IPv4 connections (TCP, UDP, DNS,
+The calculator is the network client, and the computer forwards its traffic. The calculator can open outbound IPv4 connections (TCP, UDP, DNS,
 TLS) as it would on any other network. Nothing on the internet or your LAN can
 connect to the calculator, and the bridge itself opens no network listener or
 remote command interface.
@@ -19,16 +15,17 @@ remote command interface.
 Quick start
 -----------
 
-1. Install Python 3.10 or later. On Linux, also install ``pyusb`` (see
-   `Requirements`_).
+1. Install Python 3.10 or later. On Linux, also install ``pyusb``, and on
+   Windows ``pyserial`` (see `Requirements`_).
 2. Connect the calculator to the computer with its stock USB cable.
 3. Run the bridge as your normal user, **not** with ``sudo``:
 
    .. code-block:: sh
 
-      python3 tools/lwip-acm-bridge.py
+      python3 tools/bridge/lwip-acm-bridge.py
 
-   It asks for your password through ``sudo`` once, for the network setup.
+   On Linux it asks for your password through ``sudo``, for the network setup.
+   macOS and Windows need no elevated access.
 4. On the calculator, start a program that uses the network. The bridge
    connects, gives the calculator an address over DHCP, and starts forwarding.
 5. Press **Ctrl+C** to stop. The bridge undoes every change it made to the
@@ -37,17 +34,28 @@ Quick start
 After a disconnect, the bridge waits for the calculator to come back. Pass
 ``--once`` to exit instead.
 
+Run in the background
+---------------------
+
+To start the bridge automatically, run the installer in ``tools/bridge/``:
+``bash install-service.sh`` on macOS and Linux (systemd), or
+``.\install-service.ps1`` in PowerShell on Windows. Run it as your normal user.
+It starts the bridge at once, at every boot (Linux) or sign-in (macOS,
+Windows), and keeps its settings in a configuration file. Run it again after
+updating, or with ``--uninstall`` (``-Uninstall`` on Windows) to remove it.
+``lwip-acm-bridge.md``, next to the script, lists the files, settings and logs.
+
 Requirements
 ------------
 
 - Python 3.10 or later.
-- **macOS:** ``sudo`` access, for the network interface and firewall (PF)
-  changes.
+- **macOS:** nothing else.
+- **Windows:** desktop Python and ``pyserial``.
 - **Linux:**
 
   - ``pyusb``: ``dnf install python3-pyusb``, ``apt install python3-usb``, or
     ``pip install pyusb``.
-  - ``iproute2`` and ``nftables``.
+  - ``iproute2`` and ``nftables``, unless you use ``--userspace``.
   - ``sudo`` access for the temporary setup, unless you do the one-time setup
     in `Linux without root`_.
   - ``getfacl`` and ``setfacl``, if no udev rule already grants your user
@@ -66,8 +74,8 @@ Options
    * - Option
      - Effect
    * - ``--odevice IFACE`` (or ``--uplink``)
-     - Outbound interface to share. Default: the interface that carries the
-       default route.
+     - Linux only: outbound interface to share. Default: the interface that
+       carries the default route.
    * - ``--host-ip IP``
      - The computer's address on the link. Default ``10.84.0.1``.
    * - ``--client-ip IP``
@@ -92,7 +100,15 @@ Options
    * - ``--log-file PATH``
      - Write the log to PATH instead of the default location.
    * - ``--port PATH``
-     - macOS only: the serial port to use. Default: detected automatically.
+     - macOS and Windows: the serial port to use, such as ``COM3``. Default:
+       detected automatically.
+   * - ``--userspace``
+     - Linux only: forward with ordinary sockets instead of a TAP interface.
+       Needs no ``sudo``, but your user must already have access to the USB
+       device.
+   * - ``--config FILE``
+     - Read settings from a configuration file. Options on the command line
+       win. ``--check-config`` checks the file and exits.
    * - ``--tap IFACE``
      - Linux only: use an existing TAP interface. See `Linux without root`_.
    * - ``--print-setup``
@@ -108,10 +124,11 @@ The bridge writes a timestamped log to your user log directory:
 - **Linux:** ``$XDG_STATE_HOME/lwip-acm-bridge/bridge.log``, or
   ``~/.local/state/lwip-acm-bridge/bridge.log`` when ``XDG_STATE_HOME`` is
   unset.
+- **Windows:** ``%LOCALAPPDATA%\lwip-acm-bridge\bridge.log``.
 
 The log records changes to the computer's settings, whether they were
 restored, errors, and packet counters. It never contains packet contents. The
-file is readable only by your user (mode ``0600``) and rotates at 10 MiB,
+file is readable only by your user and rotates at 10 MiB,
 keeping three old files. To log somewhere else, such as
 ``/var/log/lwip-acm-bridge.log``, pass ``--log-file``. Your user needs write
 access to that location.
@@ -124,37 +141,24 @@ lwIP-CE sends Ethernet frames over that serial link, each with a two-byte
 big-endian length prefix, so the way the serial link splits data into reads
 and writes doesn't matter.
 
-The bridge answers the calculator's DHCP requests itself and hands everything
-else to the computer's kernel. The kernel routes it and translates its
-addresses (NAT) out of the uplink. IPv6 is not forwarded.
-
-The bridge also lowers the maximum segment size (MSS) in the calculator's TCP
-SYNs to 360 bytes, so frames coming back stay under 512 bytes. Larger frames
-can be split across USB transfers, and the calculator would lose them.
+The bridge answers the calculator's DHCP requests itself and forwards the
+rest. IPv6 is not forwarded.
 
 The bridge runs as your user. It calls ``sudo`` only for the commands that
 change host networking, and it refuses to start if you launch it with
 ``sudo``, so the packet loop never runs as root.
 
-macOS
-~~~~~
+macOS, Windows and Linux with ``--userspace``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The bridge opens the calculator's ``/dev/cu.usbmodem*`` serial port and
-asserts DTR, which brings the calculator's link up. It creates a
-point-to-point ``utun`` interface between ``10.84.0.1`` (the computer) and
-``10.84.0.10`` (the calculator). A ``utun`` carries IP packets, not Ethernet
-frames, so the bridge answers ARP itself, strips the Ethernet header from
-packets going out, and adds one to replies.
+The bridge opens the calculator's USB link and asserts DTR, which brings the
+calculator's link up. It answers ARP itself and passes TCP and UDP through
+ordinary sockets, so traffic leaves the computer like that of any other
+program. It creates no network interface and changes no firewall or forwarding
+settings.
 
-Changes to the computer, all undone on exit:
-
-- **IP forwarding:** ``net.inet.ip.forwarding`` is set to ``1`` only if it
-  was ``0``, and put back only if the bridge changed it.
-- **PF NAT:** a rule such as ``nat on en0 from 10.84.0.10 to any -> (en0)`` is
-  loaded into its own anchor under ``com.apple/*``. The bridge refuses to
-  replace the main PF ruleset if that anchor point is missing. It enables PF
-  with a reference token (``pfctl -E``) and releases only that reference
-  (``pfctl -X``), so other programs that use PF are not affected.
+The bridge answers pings itself, so a successful ping only shows that the USB
+link works. Open a TCP connection to test the internet connection.
 
 Linux
 ~~~~~
@@ -190,8 +194,8 @@ udev rule that gives the logged-in user access to the calculator:
 
 .. code-block:: sh
 
-   python3 tools/lwip-acm-bridge.py --print-setup   # review, then run the commands as root
-   python3 tools/lwip-acm-bridge.py --tap lwipce0
+   python3 tools/bridge/lwip-acm-bridge.py --print-setup   # review, then run the commands as root
+   python3 tools/bridge/lwip-acm-bridge.py --tap lwipce0
 
 The network part of this setup lasts until reboot. The udev rule is
 permanent. With ``--tap`` pointing at an existing interface, the bridge uses it
@@ -212,7 +216,8 @@ Crypto offload and secrets
    Ephemeral private scalars, the ML-KEM private seed, and shared secrets pass
    through host process memory and are not guaranteed to be wiped (Python's immutable
    bytes/int objects and the interpreter's copying prevent this). Core dumps
-   are disabled while the flag is active, but swap and a privileged local
+   are disabled on macOS and Linux while the flag is active, but not on
+   Windows, and swap and a privileged local
    attacker are not mitigated. If your threat model includes a compromised or
    untrusted host, leave this flag off.
 
@@ -238,15 +243,10 @@ without these host-side limits.
 If the bridge was killed
 ------------------------
 
-Cleanup runs on normal exit, Ctrl+C, and bridge errors. A forced kill
-(``SIGKILL``) or power loss skips it. To clean up by hand:
-
-- **macOS:** look in ``sudo pfctl -s Anchors`` for a leftover
-  ``com.apple/lwip-ce-bridge-*`` anchor and flush only that anchor. Then set
-  ``net.inet.ip.forwarding`` back to its earlier value, which the log
-  records.
-- **Linux:** look in ``sudo nft list tables`` for a leftover
-  ``lwip_ce_bridge_*`` table and delete only that table. Remove the matching
-  ``lwipceN`` TAP interface and any matching runtime firewalld direct rule.
-  Then set the uplink's forwarding back to its earlier value, which the log
-  records.
+On Linux without ``--userspace``, cleanup runs on normal exit, Ctrl+C, and
+bridge errors. A forced kill (``SIGKILL``) or power loss skips it. To clean up
+by hand, look in ``sudo nft list tables`` for a leftover
+``lwip_ce_bridge_*`` table and delete only that table. Remove the matching
+``lwipceN`` TAP interface and any matching runtime firewalld direct rule.
+Then set the uplink's forwarding back to its earlier value, which the log
+records.

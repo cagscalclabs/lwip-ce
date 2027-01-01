@@ -87,8 +87,6 @@
 #define HTTPC_POLL_INTERVAL     1
 #define HTTPC_POLL_TIMEOUT      30 /* 15 seconds */
 
-#define HTTPC_CONTENT_LEN_INVALID 0xFFFFFFFF
-
 /* GET request basic */
 #define HTTPC_REQ_11 "GET %s HTTP/1.1\r\n" /* URI */\
     "User-Agent: %s\r\n" /* User-Agent */ \
@@ -246,6 +244,40 @@ http_parse_response_status(struct pbuf *p, u16_t *http_version, u16_t *http_stat
   return ERR_VAL;
 }
 
+/** Find a header line by its name and return the offset of its value, or
+ * 0xFFFF. A field name is case-insensitive (RFC 9110, 5.1) and whitespace
+ * before the value is optional (RFC 9112, 5). 'name' is in lower case, 'end'
+ * is the offset of the end of the headers. */
+static u16_t
+http_find_header(struct pbuf *p, const char *name, u16_t end)
+{
+  u16_t name_len = (u16_t)strlen(name);
+  /* the first line is the status line */
+  u16_t pos = pbuf_memfind(p, "\r\n", 2, 0);
+
+  while (pos < end) {
+    u16_t i;
+    char c;
+
+    pos = (u16_t)(pos + 2);
+    for (i = 0; i < name_len; i++) {
+      c = (char)pbuf_get_at(p, (u16_t)(pos + i));
+      if (lwip_tolower(c) != name[i]) {
+        break;
+      }
+    }
+    if ((i == name_len) && (pbuf_get_at(p, (u16_t)(pos + i)) == ':')) {
+      pos = (u16_t)(pos + name_len + 1);
+      while ((pbuf_get_at(p, pos) == ' ') || (pbuf_get_at(p, pos) == '\t')) {
+        pos++;
+      }
+      return pos;
+    }
+    pos = pbuf_memfind(p, "\r\n", 2, pos);
+  }
+  return 0xFFFF;
+}
+
 /** Wait for all headers to be received, return its length and content-length (if available) */
 static err_t
 http_wait_headers(struct pbuf *p, u32_t *content_length, u16_t *total_header_len)
@@ -253,19 +285,19 @@ http_wait_headers(struct pbuf *p, u32_t *content_length, u16_t *total_header_len
   u16_t end1 = pbuf_memfind(p, "\r\n\r\n", 4, 0);
   if (end1 < (0xFFFF - 2)) {
     /* all headers received */
-    /* check if we have a content length (@todo: case insensitive?) */
+    /* check if we have a content length */
     u16_t content_len_hdr;
     *content_length = HTTPC_CONTENT_LEN_INVALID;
     *total_header_len = end1 + 4;
 
-    content_len_hdr = pbuf_memfind(p, "Content-Length: ", 16, 0);
+    content_len_hdr = http_find_header(p, "content-length", end1);
     if (content_len_hdr != 0xFFFF) {
       u16_t content_len_line_end = pbuf_memfind(p, "\r\n", 2, content_len_hdr);
       if (content_len_line_end != 0xFFFF) {
         char content_len_num[16];
-        u16_t content_len_num_len = (u16_t)(content_len_line_end - content_len_hdr - 16);
+        u16_t content_len_num_len = (u16_t)(content_len_line_end - content_len_hdr);
         if (content_len_num_len < sizeof(content_len_num)) {
-          if (pbuf_copy_partial(p, content_len_num, content_len_num_len, content_len_hdr + 16) == content_len_num_len) {
+          if (pbuf_copy_partial(p, content_len_num, content_len_num_len, content_len_hdr) == content_len_num_len) {
             int len;
             content_len_num[content_len_num_len] = 0;
             len = atoi(content_len_num);
@@ -722,10 +754,14 @@ typedef struct _httpc_filestate
   httpc_connection_t settings;
   const httpc_connection_t *client_settings;
   void *callback_arg;
+  u32_t content_len;
+  u32_t written;
 } httpc_filestate_t;
 
 static void httpc_fs_result(void *arg, httpc_result_t httpc_result, u32_t rx_content_len,
   u32_t srv_res, err_t err);
+static err_t httpc_fs_headers(httpc_state_t *connection, void *arg, struct pbuf *hdr,
+  u16_t hdr_len, u32_t content_len);
 
 /** Initialize http client state for download to file system */
 static err_t
@@ -754,9 +790,11 @@ httpc_fs_init(httpc_filestate_t **filestate_out, const char* local_file_name,
   filestate->file = NULL;
   filestate->client_settings = settings;
   filestate->callback_arg = callback_arg;
-  /* copy client settings but override result callback */
+  filestate->content_len = HTTPC_CONTENT_LEN_INVALID;
+  /* copy client settings but override the callbacks that get the callback argument */
   memcpy(&filestate->settings, settings, sizeof(httpc_connection_t));
   filestate->settings.result_fn = httpc_fs_result;
+  filestate->settings.headers_done_fn = httpc_fs_headers;
 
   f = fopen(local_file_name, "wb");
   if(f == NULL) {
@@ -797,6 +835,20 @@ httpc_fs_result(void *arg, httpc_result_t httpc_result, u32_t rx_content_len,
   }
 }
 
+/** Headers received */
+static err_t
+httpc_fs_headers(httpc_state_t *connection, void *arg, struct pbuf *hdr, u16_t hdr_len,
+                 u32_t content_len)
+{
+  httpc_filestate_t *filestate = (httpc_filestate_t *)arg;
+  filestate->content_len = content_len;
+  if (filestate->client_settings->headers_done_fn != NULL) {
+    return filestate->client_settings->headers_done_fn(connection, filestate->callback_arg, hdr,
+      hdr_len, content_len);
+  }
+  return ERR_OK;
+}
+
 /** tcp recv callback */
 static err_t
 httpc_fs_tcp_recv(void *arg, struct altcp_pcb *pcb, struct pbuf *p, err_t err)
@@ -808,7 +860,14 @@ httpc_fs_tcp_recv(void *arg, struct altcp_pcb *pcb, struct pbuf *p, err_t err)
   LWIP_ASSERT("p != NULL", p != NULL);
 
   for (q = p; q != NULL; q = q->next) {
-    fwrite(q->payload, 1, q->len, filestate->file);
+    u16_t len = q->len;
+    /* keep bytes past Content-Length out of the file */
+    if ((filestate->content_len != HTTPC_CONTENT_LEN_INVALID) &&
+        (filestate->content_len - filestate->written < len)) {
+      len = (u16_t)(filestate->content_len - filestate->written);
+    }
+    fwrite(q->payload, 1, len, filestate->file);
+    filestate->written += len;
   }
   altcp_recved(pcb, p->tot_len);
   pbuf_free(p);

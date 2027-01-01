@@ -12,7 +12,7 @@ and how to report problems.
   key schedule) — see `src/tls/core/handshake.c`.
 - A small cryptographic library backing that handshake: AES-GCM, AES-CBC,
   AES-CCM, RSA (1024–4096 bits [TLS allows only 2048-4096, <2048 can be used in lower-security app-level contexts but is generally considered insecure], PKCS#1 v1.5 and PSS), HMAC, HKDF, PBKDF2,
-  SHA-256, X25519, and ASN.1/X.509 parsing — see `src/tls/core/` and
+  SHA-256/384/512, SHA-3/SHAKE, X25519, ECDH and ECDSA on P-256 and P-384, ML-KEM-512/768, ML-DSA-44, and ASN.1/X.509 parsing — see `src/tls/core/` and
   `src/tls/includes/`.
 - A compact trust store and certificate chain verifier, built from a
   GitHub Actions workflow against the host OS's CA bundle and signed
@@ -21,6 +21,12 @@ and how to report problems.
   generation, nonces, and the TLS handshake — see `src/tls/core/random.c`.
 - An eZ80 assembly side-channel mitigation layer (`cryptoguard`) used
   around cryptographic transforms.
+- Optional support for the ARM coprocessor of Python models, through the
+  separate ARMAccel-CE project — see `src/armaccel/`. When ARMAccel is
+  installed, private keys, session keys and plaintext are processed on that
+  chip, inside the calculator. Random numbers still come from the eZ80. It is
+  on by default; the *ARMAccel* setting turns it off, and programs cannot turn
+  it back on. ARMAccel's firmware and library are outside this repository.
 - The lwIP core network stack (TCP/IP, USB-ethernet drivers) this all sits
   on top of.
 
@@ -33,8 +39,9 @@ source for "how to report a problem."
 ## Security Mechanisms
 
 - **TLS 1.3** is the only protocol version supported. Leaf
-  `CertificateVerify` is mandatory on every full handshake (RSA-PSS-SHA256,
-  leaf modulus 2048–4096 bit) — this is what proves the peer controls the
+  `CertificateVerify` is mandatory on every full handshake (RSA-PSS-SHA256 with a
+  2048–4096 bit leaf modulus, ECDSA P-256/SHA-256, ECDSA P-384/SHA-384, or
+  ML-DSA-44 when the user enables it) — this is what proves the peer controls the
   leaf private key, not just that it possesses a public certificate.
 - **Certificate chain trust**: adjacent-link signature verification walks
   the presented chain — RSA+SHA-256, P-256+SHA-256, and P-384+SHA-384 links are cryptographically

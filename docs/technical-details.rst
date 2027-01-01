@@ -74,7 +74,7 @@ window. In other words, link with:
 lwIP-CE 3.4.0 and earlier reserved 8 KiB (``BSSHEAP_LOW = 0xD072C6``). A program
 linked with the older value still works with 4.0.0. A program linked with
 ``0xD06AC6`` must not be run with 3.4.0 or earlier installed; libload enforces
-this for programs linked against the 4.0.0 library (library version 5).
+this for programs linked against the 4.0.0 library (library version 6).
 
 If you leave ``BSSHEAP_LOW`` at the default, your program's BSS and lwIP-CE's
 will overlap, and you will have very bad things happen.

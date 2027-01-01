@@ -26,7 +26,7 @@ function lwip.install(calc)
     part = part + 1
   end
   assert(part > 0, "no LWIP.*.8xv in tests/common")
-  calc:launch("INSTALL")
+  calc:launch("LWIPINST")
   local screen
   for _ = 1, 120 do
     calc:run{frames = cebox.frames_per_second // 2}
