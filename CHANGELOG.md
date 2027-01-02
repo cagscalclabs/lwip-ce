@@ -287,3 +287,7 @@ Fixes from a Claude Mythos/Opus audit of the TLS stack:
 - The library version is now 8. Programs built for 4.1.0 ask for 4.1.0 or newer; existing programs keep working.
 - `make dylib-release` is reproducible: the same source, CEdev version and root certificate store always give the same `lwip.zip`.
 - In the release, the ACM bridge is now documented in its `tools/bridge/` folder, where v4.0.7 moved it.
+
+## Unreleased
+
+- With ARMAccel firmware 0.3.0 or newer, the ARM coprocessor also collects noise from its own supply voltage and sends 24 bytes of it, hashed, to the random number generator: once after the generator is seeded, and after each key exchange key it makes. They are mixed in as SP 800-90A additional input, are never counted as entropy and do not postpone a reseed, so a faulty coprocessor cannot make random numbers predictable. The calculator keeps collecting its own entropy as before.

@@ -20,6 +20,9 @@
 #define CRYPTO_INSTANTIATE_BYTES 48
 #define CRYPTO_RESEED_BYTES 24
 #define ACCEL_TICK_MS 10
+#define ACCEL_SEED_TICK_MS 250
+#define ACCEL_RANDOM_TIMEOUT_MS 1000
+#define ACCEL_RANDOM_BYTES 24
 
 enum
 {
@@ -58,10 +61,21 @@ typedef struct
 {
     job_t *job;
     uint8_t ticket;    /* the coprocessor took the input */
+    bool keygen;
     uint8_t input[64]; /* scalar and point until then */
 } accel_job_t;
 
 static accel_job_t *g_accel_job; /* on the heap: .bss has no room */
+
+typedef struct
+{
+    uint8_t ticket;
+    bool ready;
+    unsigned int sent;
+    uint8_t bytes[ACCEL_RANDOM_BYTES];
+} accel_random_t;
+
+static accel_random_t *g_accel_random;
 
 static void ready(void *arg)
 {
@@ -183,11 +197,98 @@ static void accel_finish(uint8_t status)
     finish(job, status);
 }
 
+static void accel_random_tick(void *arg);
+
+static bool accel_random_running(void)
+{
+    return g_accel_random && !g_accel_random->ready;
+}
+
+static void accel_random_forget(void)
+{
+    sys_untimeout(accel_random_tick, NULL);
+    if (!g_accel_random)
+        return;
+    tls_secure_memzero(g_accel_random, sizeof *g_accel_random);
+    mem_free(g_accel_random);
+    g_accel_random = NULL;
+}
+
+static void accel_random_poll(void)
+{
+    const lwip_armaccel_output_t output = {g_accel_random->bytes, sizeof g_accel_random->bytes};
+    uint8_t status = lwip_armaccel_take(g_accel_random->ticket, &output, 1);
+
+    if (status == ARMACCEL_JOB_OK)
+        g_accel_random->ready = true;
+    else if (status != ARMACCEL_JOB_NONE ||
+             ((unsigned int)sys_now() - g_accel_random->sent) >= ACCEL_RANDOM_TIMEOUT_MS)
+        accel_random_forget();
+}
+
+static void accel_random_mix(void)
+{
+    uint8_t bytes[ACCEL_RANDOM_BYTES];
+
+    memcpy(bytes, g_accel_random->bytes, sizeof bytes);
+    accel_random_forget();
+    tls_random_add_input(bytes, sizeof bytes);
+    tls_secure_memzero(bytes, sizeof bytes);
+}
+
+static void accel_random_start(void)
+{
+    static const uint8_t length[] = {ACCEL_RANDOM_BYTES, 0};
+    const lwip_armaccel_input_t input = {length, sizeof length};
+
+    g_accel_random = mem_malloc(sizeof *g_accel_random);
+    if (!g_accel_random)
+        return;
+    memset(g_accel_random, 0, sizeof *g_accel_random);
+    g_accel_random->sent = (unsigned int)sys_now();
+    g_accel_random->ticket = lwip_armaccel_start(ARMACCEL_RANDOM, &input, 1);
+    if (!g_accel_random->ticket)
+        accel_random_forget();
+}
+
+static void accel_random_tick(void *arg)
+{
+    tls_rng_state_t state = tls_rng_status();
+
+    (void)arg;
+    if (!lwip_armaccel_active())
+        return;
+    if (accel_random_running())
+        accel_random_poll();
+    else if (g_accel_random)
+        accel_random_mix();
+    else if (state != TLS_RNG_DRBG_READY_128 && state != TLS_RNG_DRBG_READY_192)
+        sys_timeout(ACCEL_SEED_TICK_MS, accel_random_tick, NULL);
+    else if (g_accel_job)
+        sys_timeout(ACCEL_TICK_MS, accel_random_tick, NULL);
+    else
+        accel_random_start();
+    if (g_accel_random)
+        sys_timeout(ACCEL_TICK_MS, accel_random_tick, NULL);
+}
+
+void lwip_crypto_accel_random(void)
+{
+    if (!lwip_armaccel_active() || g_accel_random)
+        return;
+    sys_untimeout(accel_random_tick, NULL);
+    sys_timeout(0, accel_random_tick, NULL);
+}
+
 static void accel_poll(void)
 {
     job_t *job = g_accel_job->job;
 
-    if (!g_accel_job->ticket)
+    if (accel_random_running())
+    {
+        accel_random_poll();
+    }
+    else if (!g_accel_job->ticket)
     {
         const lwip_armaccel_input_t input = {g_accel_job->input, sizeof g_accel_job->input};
 
@@ -203,9 +304,13 @@ static void accel_poll(void)
 
         if (status != ARMACCEL_JOB_NONE)
         {
+            bool keygen = g_accel_job->keygen;
+
             accel_finish(status == ARMACCEL_JOB_OK ? LWIP_CRYPTO_OK
                          : status == ARMACCEL_JOB_REJECTED ? LWIP_CRYPTO_REJECTED
                                                            : LWIP_CRYPTO_FAILED);
+            if (keygen)
+                lwip_crypto_accel_random();
             return;
         }
     }
@@ -227,12 +332,15 @@ void lwip_crypto_accel_settle(void)
 {
     while (g_accel_job)
         accel_poll();
+    while (accel_random_running())
+        accel_random_poll();
 }
 
 void lwip_crypto_accel_drop(void)
 {
     if (g_accel_job)
         accel_finish(LWIP_CRYPTO_FAILED);
+    accel_random_forget();
 }
 
 static lwip_crypto_job_t accel_x25519(const uint8_t scalar[32], const uint8_t *point, uint8_t out[32])
@@ -247,6 +355,7 @@ static lwip_crypto_job_t accel_x25519(const uint8_t scalar[32], const uint8_t *p
         return 0;
     memset(g_accel_job, 0, sizeof *g_accel_job);
     g_accel_job->job = job;
+    g_accel_job->keygen = point == NULL;
     memcpy(g_accel_job->input, scalar, 32);
     if (point)
         memcpy(g_accel_job->input + 32, point, 32);

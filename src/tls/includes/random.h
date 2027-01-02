@@ -326,6 +326,8 @@ bool tls_rng_is_busy(void);
  * reseed it. Any other length is rejected. */
 bool tls_random_add_entropy(const uint8_t *data, size_t len);
 
+bool tls_random_add_input(const uint8_t *data, size_t len);
+
 /** While set, the local SRAM source stops gathering in the background and the
  * external source feeds the DRBG. The local source still steps in if the DRBG
  * ever needs entropy that has not arrived. */

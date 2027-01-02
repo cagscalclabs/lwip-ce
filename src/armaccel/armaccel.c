@@ -183,8 +183,8 @@ static bool open_library(void)
 
 void lwip_armaccel_open(void)
 {
-    if (!g_program_off && !(lwip_app_config_get()->flags & LWIP_CFG_NO_ARMACCEL))
-        open_library();
+    if (!g_program_off && !(lwip_app_config_get()->flags & LWIP_CFG_NO_ARMACCEL) && open_library())
+        lwip_crypto_accel_random();
 }
 
 void lwip_armaccel_close(void)
