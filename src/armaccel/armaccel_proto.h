@@ -42,6 +42,7 @@
 #define ARMACCEL_FEATURE_GCM 2
 #define ARMACCEL_FEATURE_AEAD_DECRYPT 4
 #define ARMACCEL_FEATURE_FAST_P384 8 // every P-384 function takes less than a second
+#define ARMACCEL_FEATURE_DMA 16      // takes and gives data at 12 MHz
 
 #define ARMACCEL_FAST_MAGIC 0xF5
 #define ARMACCEL_FAST_SIZE 11
