@@ -290,4 +290,13 @@ Fixes from a Claude Mythos/Opus audit of the TLS stack:
 
 ## Unreleased
 
+- Faster TLS on every calculator, measured in emulation without ARMAccel:
+  - X25519 public keys take 0.64 s instead of 2.0 s. They come from a table of multiples of the base point (6 KB) instead of the ladder. A PSK handshake drops from about 4.9 to 3.5 s.
+  - Each record is decrypted and authenticated in one pass. AES-CCM downloads go from 11.4 to 16 KiB/s. A record that fails authentication is wiped, and nothing of it reaches the application.
+  - AES-GCM hashes 512 bytes or more with 8-bit tables. They take 4.9 KB of heap while a record is processed; without that memory it uses the 4-bit tables as before. With the single pass, downloads go from 15.8 to 18.4 KiB/s.
+  - Finding a root certificate no longer hashes the whole truststore again, which took 2.7 s. It checks only the parts that it reads, against SHA-256 states kept from startup (480 bytes of heap).
+- Faster TLS with ARMAccel. The gains below need ARMAccel 0.5.0, firmware and library; older ones keep working:
+  - A record that fits one job (4096 bytes) is sealed or opened by the coprocessor in one go, which also checks the tag. Longer ones cross the link once instead of two or three times. In emulation, downloads with 4 KiB records go from 18 to 33 KiB/s, uploads from 24 to 40 KiB/s. A real calculator reaches 31 and 42 KiB/s over the ACM bridge.
+  - P-384 public keys and signatures use the coprocessor.
+  - P-256 and P-384 signature checks run in the background, so the network and the program continue meanwhile.
 - With ARMAccel firmware 0.3.0 or newer, the ARM coprocessor also collects noise from its own supply voltage and sends 24 bytes of it, hashed, to the random number generator: once after the generator is seeded, and after each key exchange key it makes. They are mixed in as SP 800-90A additional input, are never counted as entropy and do not postpone a reseed, so a faulty coprocessor cannot make random numbers predictable. The calculator keeps collecting its own entropy as before.

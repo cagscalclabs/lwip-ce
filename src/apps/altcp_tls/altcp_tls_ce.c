@@ -19,13 +19,14 @@
 #include "altcp_tls_ce.h"
 #include "altcp_tls_ocsp.h"
 #include "../../lwIP.h"
+#include "../../tls/includes/accel.h"
 #include "../../tls/includes/aes.h"
 
 /* Internal record-layer hook implemented by handshake.c. */
 extern bool tls_update_write_keys_if_needed(struct tls_handshake_context *ctx);
 /* Internal streaming-authentication hooks for the TLS record layer. */
-extern bool tls_aes_update_ciphertext(struct tls_aes_context *ctx, const uint8_t *ct, size_t ct_len);
 extern bool tls_aes_verify_tag(struct tls_aes_context *ctx, const uint8_t *tag);
+extern bool tls_aes_decrypt_unverified(struct tls_aes_context *ctx, const tls_accel_part_t *parts, uint8_t count);
 #include "../../tls/includes/bytes.h"
 #include "../../tls/includes/crypto_guard.h"
 #include "../../tls/includes/scratch.h"
@@ -348,75 +349,112 @@ static bool altcp_tls_ce_record_aead_init(struct tls_aes_context *aes_ctx,
     }
 }
 
+/* Finds up to TLS_ACCEL_PARTS pieces of `src` that hold the next *len bytes from `offset`, and lowers *len to what they
+ * hold. A shorter result ends at a multiple of 16 bytes when it can, as the coprocessor works on whole blocks. */
+static uint8_t altcp_tls_ce_collect_parts(const struct pbuf *src, size_t offset, size_t *len,
+                                          tls_accel_part_t parts[TLS_ACCEL_PARTS])
+{
+    u16_t inner = 0;
+    struct pbuf *q = pbuf_skip((struct pbuf *)src, (u16_t)offset, &inner);
+    size_t found = 0;
+    uint8_t count = 0;
+
+    for (; q && found < *len && count < TLS_ACCEL_PARTS; q = q->next, inner = 0)
+    {
+        size_t take = LWIP_MIN((size_t)q->len - inner, *len - found);
+
+        if (take == 0)
+        {
+            continue;
+        }
+        parts[count].data = (uint8_t *)q->payload + inner;
+        parts[count++].len = take;
+        found += take;
+    }
+    if (found < *len && found >= 16)
+    {
+        for (size_t excess = found & 15; excess;)
+        {
+            size_t cut = LWIP_MIN(excess, parts[count - 1].len);
+
+            parts[count - 1].len -= cut;
+            if (parts[count - 1].len == 0)
+            {
+                count--;
+            }
+            excess -= cut;
+            found -= cut;
+        }
+    }
+    *len = found;
+    return count;
+}
+
+static bool altcp_tls_ce_fits_gcm_job(const struct tls_handshake_context *ctx, size_t len)
+{
+    return ((ctx->cipher_suite == TLS_AES_128_GCM_SHA256 && ctx->key_len == 16) ||
+            (ctx->cipher_suite == TLS_AES_256_GCM_SHA384 && ctx->key_len == 32)) &&
+           len <= tls_accel_gcm_max(5);
+}
+
+/* Opens a whole record on the ARM coprocessor, in place. It checks the tag before it returns any plaintext. */
+static tls_accel_t altcp_tls_ce_open_record(const struct tls_handshake_context *ctx, const uint8_t *key,
+                                            const uint8_t nonce[12], const uint8_t header[5],
+                                            const struct pbuf *rx, size_t len, const uint8_t tag[16])
+{
+    const tls_accel_record_t record = {key, nonce, header, ctx->key_len, 5};
+    tls_accel_part_t parts[TLS_ACCEL_PARTS];
+    size_t held = len;
+    uint8_t count;
+
+    if (!altcp_tls_ce_fits_gcm_job(ctx, len))
+    {
+        return TLS_ACCEL_UNAVAILABLE;
+    }
+    count = altcp_tls_ce_collect_parts(rx, 5, &held, parts);
+    return held == len ? tls_accel_gcm_open(&record, parts, count, tag) : TLS_ACCEL_UNAVAILABLE;
+}
+
+/* Decrypts a record in place and authenticates it, in one pass. The plaintext is not verified yet. */
+static bool altcp_tls_ce_decrypt_unverified(struct tls_aes_context *aes_ctx, const struct pbuf *rx, size_t len)
+{
+    for (size_t done = 0; done < len;)
+    {
+        tls_accel_part_t parts[TLS_ACCEL_PARTS];
+        size_t part = LWIP_MIN(len - done, (size_t)4096);
+        uint8_t count = altcp_tls_ce_collect_parts(rx, 5 + done, &part, parts);
+
+        if (part == 0 || !tls_aes_decrypt_unverified(aes_ctx, parts, count))
+        {
+            return false;
+        }
+        done += part;
+    }
+    return true;
+}
+
+static void altcp_tls_ce_wipe_chain(struct pbuf *p)
+{
+    for (; p; p = p->next)
+    {
+        tls_secure_memzero(p->payload, p->len);
+    }
+}
+
 /* Chunk size for streaming AEAD passes. Sized to amortize per-call AES
  * overhead while keeping the working set well under one TLS record. */
 #ifndef ALTCP_TLS_CE_STREAM_CHUNK
 #define ALTCP_TLS_CE_STREAM_CHUNK 2048
 #endif
 
-/* Walk `len` ciphertext bytes from `src` starting at `src_offset`, feeding
- * them into the negotiated AEAD authentication path. GCM authenticates the
- * ciphertext directly; CCM runs its CTR/MAC pass without retaining plaintext.
- * Used as Pass 1 of record decryption before any plaintext is released.
- *
- * Walks pbuf segments directly to avoid materializing the ciphertext into
- * a contiguous buffer. */
-static err_t altcp_tls_ce_pbuf_authenticate(struct tls_aes_context *aes_ctx,
-                                            const struct pbuf *src,
-                                            size_t src_offset,
-                                            size_t len)
-{
-    u16_t inner = 0;
-    const struct pbuf *q = pbuf_skip((struct pbuf *)src, (u16_t)src_offset, &inner);
-    size_t done = 0;
-
-    while (done < len)
-    {
-        size_t avail;
-        size_t take;
-
-        while (q && q->len == 0)
-        {
-            q = q->next;
-            inner = 0;
-        }
-        if (!q || inner >= q->len)
-        {
-            return ERR_BUF;
-        }
-
-        avail = (size_t)q->len - inner;
-        take = LWIP_MIN(avail, len - done);
-        const uint8_t *ciphertext = (const uint8_t *)q->payload + inner;
-        bool ok = aes_ctx->mode == TLS_AES_CCM
-            ? tls_aes_decrypt(aes_ctx, ciphertext, take, NULL)
-            : tls_aes_update_ciphertext(aes_ctx, ciphertext, take);
-        if (!ok)
-        {
-            return ERR_VAL;
-        }
-        done += take;
-        inner += (u16_t)take;
-        if (inner == q->len)
-        {
-            q = q->next;
-            inner = 0;
-        }
-    }
-    return ERR_OK;
-}
-
 /* Streaming TLS 1.3 record decrypt with incremental input release.
  *
- *  Pass 1: authenticate the entire ciphertext without retaining plaintext,
- *          then verify the 16-byte tag. Tag mismatch is fatal and the
- *          input rx chain is left intact for the caller to free.
- *  Pass 2: re-init the selected AEAD and decrypt the ciphertext **in place,
- *          inside `state->rx` itself**, segment by segment. state->rx is always
- *          our own writable PBUF_RAM chain (altcp_tls_ce_copy_rx_to_ram), so
- *          no output pbuf is allocated and the record exists once rather than
- *          twice. The 5-byte header is released first; the 16-byte tag is
- *          trimmed with pbuf_realloc after the last segment.
+ * Decrypts the record **in place, inside `state->rx` itself**, and
+ * authenticates it in the same pass. A tag mismatch is fatal: the record is
+ * wiped and no byte of it reaches the caller. state->rx is always our own
+ * writable PBUF_RAM chain (altcp_tls_ce_copy_rx_to_ram), so no output pbuf is
+ * allocated and the record exists once rather than twice. The 5-byte header is
+ * released afterwards; the 16-byte tag is trimmed with pbuf_realloc.
  *
  * Peak working set for a record is therefore one record's worth of pbuf chain,
  * down from (ciphertext + plaintext). Nothing is allocated per record, so
@@ -452,6 +490,7 @@ static err_t altcp_tls_ce_decrypt_record_stream(altcp_tls_ce_state_t *state,
     size_t processed;
     struct pbuf *rest = NULL;
     err_t status = ERR_OK;
+    tls_accel_t accel;
 
     if (!state || !conn || !plaintext || !written || !inner_content_type)
     {
@@ -508,38 +547,6 @@ static err_t altcp_tls_ce_decrypt_record_stream(altcp_tls_ce_state_t *state,
      * copy-to-scratch + decrypt + copy-to-pbuf, and no 2 KiB allocation (and
      * free) per record for the allocator to fragment on. */
 
-    /* Pass 1: verify the complete record before releasing plaintext. */
-    if (!altcp_tls_ce_record_aead_init(aes_ctx, ctx, key, nonce,
-                                       actual_plaintext_len) ||
-        !tls_aes_update_aad(aes_ctx, header, sizeof(header)))
-    {
-        status = ERR_VAL;
-        goto fail;
-    }
-    if (altcp_tls_ce_pbuf_authenticate(aes_ctx, state->rx, sizeof(header),
-                                       actual_plaintext_len) != ERR_OK)
-    {
-        status = ERR_VAL;
-        goto fail;
-    }
-    if (pbuf_copy_partial(state->rx, received_tag, sizeof(received_tag),
-                          (u16_t)(sizeof(header) + actual_plaintext_len)) != sizeof(received_tag))
-    {
-        status = ERR_BUF;
-        goto fail;
-    }
-    if (!tls_aes_verify_tag(aes_ctx, received_tag))
-    {
-        (void)tls_send_fatal_alert(ctx, TLS_ALERT_BAD_RECORD_MAC);
-        status = ERR_VAL;
-        goto fail;
-    }
-
-    /* Release the 5-byte header from the input pbuf. altcp_tls_ce_consume_recved
-     * acks to the lower TCP only the bytes not already pre-acked at queue time,
-     * so handshake bytes (pre-acked) aren't double-acked. Post-handshake
-     * app-data bytes are not pre-acked here; they are acked exactly once when
-     * the decrypter consumes the encrypted record from state->rx. */
     /* state->rx may hold further records behind this one: a server can stack
      * several records into one TCP segment and the caller loops over them.
      * lwIP pbufs cannot be split and pbuf_realloc below frees the tail, so
@@ -575,46 +582,47 @@ static err_t altcp_tls_ce_decrypt_record_stream(altcp_tls_ce_state_t *state,
         }
     }
 
-    altcp_tls_ce_consume_recved(state, sizeof(header));
-
-    /* Pass 2: decrypt the ciphertext in place, in state->rx itself.
-     *
-     * state->rx is always built by altcp_tls_ce_copy_rx_to_ram, i.e. it is our
-     * own writable PBUF_RAM chain, so the plaintext can replace the ciphertext
-     * segment by segment. That removes the separate output pbuf entirely: the
-     * record exists once, not twice, and the pbuf the application receives is
-     * the one the record arrived in. The caller owns it after this returns.
-     *
-     * Safe because the tag has already verified (pass 1), so no unverified
-     * plaintext can be observed; and because the record is consumed here, a
-     * failure below is fatal rather than retryable — the caller aborts, which
-     * matches the existing rule that consumption begins at the header. */
-    processed = 0;
+    if (pbuf_copy_partial(state->rx, received_tag, sizeof(received_tag),
+                          (u16_t)(sizeof(header) + actual_plaintext_len)) != sizeof(received_tag))
     {
-        struct pbuf *q = state->rx;
-        while (q != NULL && processed < actual_plaintext_len)
-        {
-            size_t take = actual_plaintext_len - processed;
-            if (take > q->len)
-            {
-                take = q->len;
-            }
-            if (!tls_aes_decrypt(aes_ctx, (u8_t *)q->payload, (size_t)take,
-                                 (u8_t *)q->payload))
-            {
-                status = ERR_VAL;
-                goto fail;
-            }
-            processed += take;
-            q = q->next;
-        }
-        if (processed != actual_plaintext_len)
-        {
-            status = ERR_BUF;
-            goto fail;
-        }
+        status = ERR_BUF;
+        goto fail;
     }
 
+    accel = altcp_tls_ce_open_record(ctx, key, nonce, header, state->rx, actual_plaintext_len, received_tag);
+    if (accel == TLS_ACCEL_REJECTED)
+    {
+        goto bad_tag;
+    }
+    if (accel == TLS_ACCEL_OK)
+    {
+        goto decrypted;
+    }
+
+    if (!altcp_tls_ce_record_aead_init(aes_ctx, ctx, key, nonce,
+                                       actual_plaintext_len) ||
+        !tls_aes_update_aad(aes_ctx, header, sizeof(header)))
+    {
+        status = ERR_VAL;
+        goto fail;
+    }
+    /* Every pass over a record costs time: AES-CCM has to decrypt in order to authenticate, and the coprocessor needs the
+     * record sent to it again. So decrypt while authenticating. Nothing reads the plaintext before the tag has verified,
+     * and it is wiped when that fails. */
+    if (!altcp_tls_ce_decrypt_unverified(aes_ctx, state->rx, actual_plaintext_len) ||
+        !tls_aes_verify_tag(aes_ctx, received_tag))
+    {
+        altcp_tls_ce_wipe_chain(state->rx);
+        goto bad_tag;
+    }
+
+decrypted:
+    /* Release the 5-byte header from the input pbuf. altcp_tls_ce_consume_recved
+     * acks to the lower TCP only the bytes not already pre-acked at queue time,
+     * so handshake bytes (pre-acked) aren't double-acked. Post-handshake
+     * app-data bytes are not pre-acked here; they are acked exactly once when
+     * the decrypter consumes the encrypted record from state->rx. */
+    altcp_tls_ce_consume_recved(state, sizeof(header));
     /* Drop the trailing 16-byte tag: the chain now ends at the last plaintext
      * byte. The bytes themselves are acked (not freed) so the chain can be
      * handed to the application intact. */
@@ -664,6 +672,9 @@ static err_t altcp_tls_ce_decrypt_record_stream(altcp_tls_ce_state_t *state,
     tls_aes_destroy_ctx(aes_ctx);
     return ERR_OK;
 
+bad_tag:
+    (void)tls_send_fatal_alert(ctx, TLS_ALERT_BAD_RECORD_MAC);
+    status = ERR_VAL;
 fail:
     if (out_head)
     {
@@ -740,6 +751,23 @@ static bool altcp_tls_ce_encrypt_record_stream(struct tls_handshake_context *ctx
     record[4] = (uint8_t)((inner_len + TLS_AES_AUTH_TAG_SIZE) & 0xFF);
 
     altcp_tls_ce_build_aead_nonce(iv, *seq_num, nonce);
+    if (altcp_tls_ce_fits_gcm_job(ctx, inner_len))
+    {
+        const tls_accel_record_t whole = {key, nonce, record, ctx->key_len, 5};
+        const tls_accel_part_t parts[] = {{(uint8_t *)plaintext, plaintext_len}, {&inner_content_type, 1}};
+        tls_accel_t accel = tls_accel_gcm_seal(&whole, parts, 2, record + 5, auth_tag);
+
+        if (accel == TLS_ACCEL_REJECTED)
+        {
+            return false;
+        }
+        if (accel == TLS_ACCEL_OK)
+        {
+            memcpy(record + 5 + inner_len, auth_tag, sizeof(auth_tag));
+            *written = total_len;
+            return true;
+        }
+    }
     if (!altcp_tls_ce_record_aead_init(aes_ctx, ctx, key, nonce, inner_len) ||
         !tls_aes_update_aad(aes_ctx, record, 5))
     {
@@ -1918,6 +1946,11 @@ altcp_tls_ce_send_client_hello(struct altcp_pcb *conn, altcp_tls_ce_state_t *sta
  * stretch to a single signature check. */
 static void altcp_tls_ce_cert_job_dispatch(void)
 {
+    /* The next check would only wait for it, without letting anything else run. */
+    if (lwip_crypto_accel_busy())
+    {
+        return;
+    }
     for (altcp_tls_ce_state_t *state = g_tls_state_head; state != NULL; state = state->next)
     {
         struct altcp_pcb *conn = state->conn;

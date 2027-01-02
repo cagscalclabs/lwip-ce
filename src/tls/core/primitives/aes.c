@@ -52,6 +52,11 @@ void aes_ghash_wipe(void);
 /* acc = (acc ^ block) * H for each block; blocks != 0. */
 void ghash_blocks(uint8_t acc[16], const uint8_t *data, size_t blocks);
 
+/* The same with larger tables (ghash_wide.s), in place of aes_prepare_ghash. */
+void ghash_wide_prepare(const uint8_t h[16], uint8_t *tables);
+void ghash_wide_blocks(uint8_t acc[16], const uint8_t *data, size_t blocks);
+void ghash_wide_wipe(void);
+
 // Must be called before aes_decrypt_block. Loads data and code into fastmem.
 void aes_prepare_decrypt(void);
 // Decrypts an AES block with the given initialized context.
@@ -305,6 +310,65 @@ static bool ccm_process_message(struct tls_aes_context *ctx, const uint8_t *inbu
 #define AES_GCM_POLY 0xe1 // polynomial used in AES-GCM
 #define ghash_start(buf) tls_secure_memzero((buf), 16)
 
+#define GHASH_WIDE_PAGE 256
+#define GHASH_WIDE_TABLES (18 * GHASH_WIDE_PAGE)
+#define GHASH_WIDE_ALLOC (GHASH_WIDE_TABLES + GHASH_WIDE_PAGE - 1) /* leaves room to align them */
+#define GHASH_WIDE_MIN 512 /* bytes; building the tables takes about as long as hashing half of this */
+
+static uint8_t *g_ghash_wide; /* their allocation, while they are in use */
+
+static uint8_t *ghash_wide_align(uint8_t *memory)
+{
+    return (uint8_t *)(((uintptr_t)memory + GHASH_WIDE_PAGE - 1) & ~(uintptr_t)(GHASH_WIDE_PAGE - 1));
+}
+
+static bool ghash_wide_crosses(const uint8_t *tables)
+{
+    return ((uintptr_t)tables ^ ((uintptr_t)tables + GHASH_WIDE_TABLES - 1)) >> 16;
+}
+
+/* Loads the GHASH code for about len bytes: with the large tables if that pays off and there is memory. */
+static void ghash_begin(struct tls_aes_context *ctx, size_t len)
+{
+    if (len >= GHASH_WIDE_MIN)
+    {
+        uint8_t *memory = tls_scratch_alloc(GHASH_WIDE_ALLOC);
+
+        if (memory && ghash_wide_crosses(ghash_wide_align(memory)))
+        {
+            /* The next one cannot be around the same 64 KB boundary. */
+            uint8_t *other = tls_scratch_alloc(GHASH_WIDE_ALLOC);
+
+            mem_buffer_custom_free(memory);
+            memory = other;
+        }
+        if (memory)
+        {
+            g_ghash_wide = memory;
+            ghash_wide_prepare(ctx->private.gcm.ghash_key, ghash_wide_align(memory));
+            return;
+        }
+    }
+    aes_prepare_ghash(ctx->private.gcm.ghash_key);
+}
+
+static void ghash_end(void)
+{
+    if (g_ghash_wide)
+    {
+        ghash_wide_wipe();
+        tls_scratch_free(g_ghash_wide, GHASH_WIDE_ALLOC);
+        g_ghash_wide = NULL;
+    }
+    else
+        aes_ghash_wipe();
+}
+
+static void hash_blocks(uint8_t acc[16], const uint8_t *data, size_t blocks)
+{
+    (g_ghash_wide ? ghash_wide_blocks : ghash_blocks)(acc, data, blocks);
+}
+
 static void ghash(struct tls_aes_context *ctx, uint8_t *out_buf, const uint8_t *data, size_t len)
 {
     size_t data_offset = 0;
@@ -327,7 +391,7 @@ static void ghash(struct tls_aes_context *ctx, uint8_t *out_buf, const uint8_t *
             // if new aad is enough to fill a block, complete the queued one
             // and update hash
             memcpy(&ctx->private.gcm.aad_cache[cache_len], data, data_offset);
-            ghash_blocks(out_buf, ctx->private.gcm.aad_cache, 1);
+            hash_blocks(out_buf, ctx->private.gcm.aad_cache, 1);
             ctx->private.gcm.aad_cache_len = 0;
         }
     }
@@ -347,7 +411,7 @@ static void ghash(struct tls_aes_context *ctx, uint8_t *out_buf, const uint8_t *
     if (len >= AES_BLOCK_SIZE)
     {
         size_t blocks = len / AES_BLOCK_SIZE;
-        ghash_blocks(out_buf, data, blocks);
+        hash_blocks(out_buf, data, blocks);
         data += blocks * AES_BLOCK_SIZE;
         len %= AES_BLOCK_SIZE;
     }
@@ -682,7 +746,7 @@ static bool aes_gcm_update_ciphertext(struct tls_aes_context *ctx,
         ct_len > SIZE_MAX - ctx->private.gcm.ct_len)
         return false;
 
-    aes_prepare_ghash(ctx->private.gcm.ghash_key);
+    ghash_begin(ctx, ct_len);
 
     uint8_t *tag = ctx->private.gcm.auth_tag;
 
@@ -701,7 +765,7 @@ static bool aes_gcm_update_ciphertext(struct tls_aes_context *ctx,
 
     /* Update the hash over the provided ciphertext bytes */
     ghash(ctx, tag, ct, ct_len);
-    aes_ghash_wipe();
+    ghash_end();
     ctx->private.gcm.ct_len += ct_len;
     return true;
 }
@@ -714,15 +778,6 @@ static __attribute__((noinline)) bool aes_update_ciphertext_impl(
     if (ctx != NULL && (ctx->op_assoc == AES_OP_ENCRYPT || ctx->op_assoc == AES_OP_FAILED))
         return false;
     return aes_gcm_update_ciphertext(ctx, ct, ct_len);
-}
-
-bool tls_aes_update_ciphertext(struct tls_aes_context *ctx,
-                               const uint8_t *ct, size_t ct_len)
-{
-    tls_crypto_guard_enable();
-    bool ok = aes_update_ciphertext_impl(ctx, ct, ct_len);
-    tls_crypto_guard_disable();
-    return ok;
 }
 
 #define AES_BLOCKSIZE 16
@@ -1071,6 +1126,103 @@ static __attribute__((noinline)) bool aes_verify_tag_impl(struct tls_aes_context
         aes_mark_verified(ctx);
 done:
     tls_secure_memzero(digest, sizeof(digest));
+    return ok;
+}
+
+static __attribute__((noinline)) bool aes_decrypt_unverified_impl(struct tls_aes_context *ctx,
+                                                                  const tls_accel_part_t *parts, uint8_t count)
+{
+    size_t len = 0;
+    size_t whole;
+    bool aligned;
+
+    if (ctx == NULL || parts == NULL || ctx->op_assoc != AES_OP_NONE)
+        return false;
+    for (uint8_t i = 0; i < count; i++)
+        len += parts[i].len;
+    whole = len & ~(size_t)(AES_BLOCK_SIZE - 1);
+    if (whole > ARMACCEL_AES_MAX)
+        whole = ARMACCEL_AES_MAX;
+    if (ctx->mode == TLS_AES_GCM)
+    {
+        if (ctx->private.gcm.lock >= LOCK_VERIFIED || len > SIZE_MAX - ctx->private.gcm.ct_len ||
+            (ctx->private.gcm.lock == LOCK_ALLOW_ALL && !aes_gcm_update_ciphertext(ctx, NULL, 0)))
+            return false;
+        aligned = ctx->private.gcm.aad_cache_len == 0 && ctx->private.gcm.last_block_len == 0;
+    }
+    else if (ctx->mode == TLS_AES_CCM)
+    {
+        if (ctx->private.ccm.lock >= LOCK_VERIFIED || ctx->private.ccm.aad_len != ctx->private.ccm.aad_len_total ||
+            len > ctx->private.ccm.msg_len - ctx->private.ccm.msg_processed)
+            return false;
+        aligned = ctx->private.ccm.msg_cache_len == 0 && ctx->private.ccm.last_block_len == 0;
+    }
+    else
+        return false;
+
+    if (aligned && whole)
+    {
+        bool gcm = ctx->mode == TLS_AES_GCM;
+        const tls_accel_aes_t accel = {
+            .mode = gcm ? ARMACCEL_AES_GCM_DECRYPT : ARMACCEL_AES_CCM_DECRYPT, .key_len = ctx->keysize >> 3,
+            .key = (const uint8_t *)ctx->round_keys, .iv = gcm ? ctx->iv : ctx->private.ccm.ctr,
+            .hash_key = gcm ? ctx->private.gcm.ghash_key : NULL,
+            .mac = gcm ? ctx->private.gcm.auth_tag : ctx->private.ccm.mac};
+        tls_accel_t done = tls_accel_aes_parts(&accel, parts, count, whole);
+
+        if (done == TLS_ACCEL_REJECTED)
+        {
+            ctx->op_assoc = AES_OP_FAILED;
+            return false;
+        }
+        if (done == TLS_ACCEL_UNAVAILABLE)
+            whole = 0;
+        else if (gcm)
+            ctx->private.gcm.ct_len += whole;
+        else
+            ctx->private.ccm.msg_processed += whole;
+    }
+    else
+        whole = 0;
+
+    /* The coprocessor did the first `whole` bytes. GHASH and AES take turns in fast RAM, so each does all the pieces. */
+    if (ctx->mode == TLS_AES_GCM && whole < len)
+    {
+        size_t skip = whole;
+
+        ghash_begin(ctx, len - whole);
+        for (uint8_t i = 0; i < count; i++)
+        {
+            size_t done = MIN(skip, parts[i].len);
+
+            skip -= done;
+            ghash(ctx, ctx->private.gcm.auth_tag, parts[i].data + done, parts[i].len - done);
+        }
+        ghash_end();
+        ctx->private.gcm.ct_len += len - whole;
+    }
+    for (uint8_t i = 0; i < count; i++)
+    {
+        size_t done = MIN(whole, parts[i].len);
+        uint8_t *data = parts[i].data + done;
+        size_t left = parts[i].len - done;
+
+        whole -= done;
+        if (left && !(ctx->mode == TLS_AES_GCM ? gcm_ctr_xor(ctx, data, data, left)
+                                               : ccm_process_message(ctx, data, left, data, false)))
+            return false;
+    }
+    return true;
+}
+
+/* Internal single-pass path for the TLS record layer: decrypts the next pieces of a message in place and authenticates
+ * them. The caller must not use or pass on the result before tls_aes_verify_tag() accepts the tag, and wipes it
+ * otherwise. */
+bool tls_aes_decrypt_unverified(struct tls_aes_context *ctx, const tls_accel_part_t *parts, uint8_t count)
+{
+    tls_crypto_guard_enable();
+    bool ok = aes_decrypt_unverified_impl(ctx, parts, count);
+    tls_crypto_guard_disable();
     return ok;
 }
 

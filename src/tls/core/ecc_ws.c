@@ -107,10 +107,9 @@ bool tls_p256_verify(const uint8_t sig[64], const uint8_t hash[32], const uint8_
     ECC_WS_CALL(tls_p256_ws_len, tls_accel_ec_verify(32, sig, hash, pub), tls_p256_verify_core(sig, hash, pub));
 }
 
-/* The P-384 public key and signature use fixed-base tables here, which beats the coprocessor. */
 bool tls_p384_publickey(uint8_t pub[97], const uint8_t priv[48])
 {
-    ECC_WS_CALL(tls_p384_ws_len, TLS_ACCEL_UNAVAILABLE, tls_p384_publickey_core(pub, priv));
+    ECC_WS_CALL(tls_p384_ws_len, tls_accel_ec_public(48, pub, priv), tls_p384_publickey_core(pub, priv));
 }
 
 bool tls_p384_secret(uint8_t ss[48], const uint8_t priv[48], const uint8_t peer[97])
@@ -120,7 +119,7 @@ bool tls_p384_secret(uint8_t ss[48], const uint8_t priv[48], const uint8_t peer[
 
 bool tls_p384_sign(uint8_t sig[96], const uint8_t hash[48], const uint8_t priv[48])
 {
-    ECC_WS_CALL(tls_p384_ws_len, TLS_ACCEL_UNAVAILABLE, tls_p384_sign_core(sig, hash, priv));
+    ECC_WS_CALL(tls_p384_ws_len, tls_accel_ec_sign(48, sig, hash, priv), tls_p384_sign_core(sig, hash, priv));
 }
 
 bool tls_p384_verify(const uint8_t sig[96], const uint8_t hash[48], const uint8_t pub[97])

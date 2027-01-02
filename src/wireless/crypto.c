@@ -55,14 +55,16 @@ static bool g_trng;
 static bool g_tick_armed;
 static bool g_ready_armed;
 
-/* X25519 on the ARM coprocessor of Python models, through the ARMACCEL library. It runs one job at a time; a second
- * one goes to the bridge or to local code. */
+/* X25519 and ECDSA checks on the ARM coprocessor of Python models, through the ARMACCEL library. It runs one job at a
+ * time; a second one goes to the bridge or to local code. */
 typedef struct
 {
     job_t *job;
     uint8_t ticket;    /* the coprocessor took the input */
     bool keygen;
-    uint8_t input[64]; /* scalar and point until then */
+    uint8_t function;
+    uint8_t input_len;
+    uint8_t input[]; /* until then */
 } accel_job_t;
 
 static accel_job_t *g_accel_job; /* on the heap: .bss has no room */
@@ -177,7 +179,7 @@ static void accel_tick(void *arg);
 static void accel_forget(void)
 {
     sys_untimeout(accel_tick, NULL);
-    tls_secure_memzero(g_accel_job, sizeof *g_accel_job);
+    tls_secure_memzero(g_accel_job, sizeof *g_accel_job + g_accel_job->input_len);
     mem_free(g_accel_job);
     g_accel_job = NULL;
 }
@@ -290,17 +292,17 @@ static void accel_poll(void)
     }
     else if (!g_accel_job->ticket)
     {
-        const lwip_armaccel_input_t input = {g_accel_job->input, sizeof g_accel_job->input};
+        const lwip_armaccel_input_t input = {g_accel_job->input, g_accel_job->input_len};
 
         /* Refused while the program's own work is running on the chip: ask again. */
-        g_accel_job->ticket = lwip_armaccel_start(ARMACCEL_X25519, &input, 1);
+        g_accel_job->ticket = lwip_armaccel_start(g_accel_job->function, &input, 1);
         if (g_accel_job->ticket)
-            tls_secure_memzero(g_accel_job->input, sizeof g_accel_job->input);
+            tls_secure_memzero(g_accel_job->input, g_accel_job->input_len);
     }
     else
     {
         const lwip_armaccel_output_t output = {job->out, job->out_len};
-        uint8_t status = lwip_armaccel_take(g_accel_job->ticket, &output, 1);
+        uint8_t status = lwip_armaccel_take(g_accel_job->ticket, &output, job->out != NULL);
 
         if (status != ARMACCEL_JOB_NONE)
         {
@@ -328,6 +330,11 @@ static void accel_tick(void *arg)
         sys_timeout(ACCEL_TICK_MS, accel_tick, NULL);
 }
 
+bool lwip_crypto_accel_busy(void)
+{
+    return g_accel_job != NULL;
+}
+
 void lwip_crypto_accel_settle(void)
 {
     while (g_accel_job)
@@ -343,30 +350,55 @@ void lwip_crypto_accel_drop(void)
     accel_random_forget();
 }
 
-static lwip_crypto_job_t accel_x25519(const uint8_t scalar[32], const uint8_t *point, uint8_t out[32])
+/* Queues a job whose input the caller then writes to g_accel_job->input. */
+static lwip_crypto_job_t accel_start(uint8_t function, uint8_t input_len, uint8_t *out, uint8_t out_len)
 {
     if (!lwip_armaccel_active() || g_accel_job)
         return 0;
     job_t *job = allocate_job();
     if (!job)
         return 0;
-    g_accel_job = mem_malloc(sizeof *g_accel_job);
+    g_accel_job = mem_malloc(sizeof *g_accel_job + input_len);
     if (!g_accel_job)
         return 0;
-    memset(g_accel_job, 0, sizeof *g_accel_job);
+    memset(g_accel_job, 0, sizeof *g_accel_job + input_len);
     g_accel_job->job = job;
+    g_accel_job->function = function;
+    g_accel_job->input_len = input_len;
+    job->state = JOB_ACCEL;
+    job->sent = (unsigned int)sys_now();
+    job->out = out;
+    job->out_len = out_len;
+    sys_timeout(0, accel_tick, NULL);
+    return job->id;
+}
+
+static lwip_crypto_job_t accel_x25519(const uint8_t scalar[32], const uint8_t *point, uint8_t out[32])
+{
+    lwip_crypto_job_t id = accel_start(ARMACCEL_X25519, 64, out, 32);
+
+    if (!id)
+        return 0;
     g_accel_job->keygen = point == NULL;
     memcpy(g_accel_job->input, scalar, 32);
     if (point)
         memcpy(g_accel_job->input + 32, point, 32);
     else
         g_accel_job->input[32] = 9;
-    job->state = JOB_ACCEL;
-    job->sent = (unsigned int)sys_now();
-    job->out = out;
-    job->out_len = 32;
-    sys_timeout(0, accel_tick, NULL);
-    return job->id;
+    return id;
+}
+
+static lwip_crypto_job_t accel_verify(uint8_t function, uint8_t curve_len, const uint8_t *digest, const uint8_t *pub,
+                                      const uint8_t *rs)
+{
+    lwip_crypto_job_t id = accel_start(function, 5 * curve_len + 1, NULL, 0);
+
+    if (!id)
+        return 0;
+    memcpy(g_accel_job->input, rs, 2 * curve_len);
+    memcpy(g_accel_job->input + 2 * curve_len, digest, curve_len);
+    memcpy(g_accel_job->input + 3 * curve_len, pub, 2 * curve_len + 1);
+    return id;
 }
 
 lwip_crypto_job_t lwip_crypto_x25519(const uint8_t scalar[32], const uint8_t *point, uint8_t out[32])
@@ -446,6 +478,11 @@ lwip_crypto_job_t lwip_crypto_p256(const uint8_t scalar[32], const uint8_t *poin
 lwip_crypto_job_t lwip_crypto_p256_verify(const uint8_t digest[32], const uint8_t pub[65],
                                           const uint8_t rs[64])
 {
+    lwip_crypto_job_t accel = accel_verify(ARMACCEL_P256_VERIFY, 32, digest, pub, rs);
+
+    if (accel)
+        return accel;
+
     struct pbuf *p;
     job_t *job = start(CTL_CAP_P256, CTL_OP_ECDSA_VERIFY, 161, &p);
     uint8_t *body;
@@ -464,6 +501,14 @@ lwip_crypto_job_t lwip_crypto_p256_verify(const uint8_t digest[32], const uint8_
 lwip_crypto_job_t lwip_crypto_p384_verify(const uint8_t digest[48], const uint8_t pub[97],
                                           const uint8_t rs[96])
 {
+    lwip_crypto_job_t accel = 0;
+
+    /* Older firmware takes longer than a job may. */
+    if (lwip_armaccel_features() & ARMACCEL_FEATURE_FAST_P384)
+        accel = accel_verify(ARMACCEL_P384_VERIFY, 48, digest, pub, rs);
+    if (accel)
+        return accel;
+
     struct pbuf *p;
     job_t *job = start(CTL_CAP_P384, CTL_OP_ECDSA_P384_VERIFY, 241, &p);
     uint8_t *body;

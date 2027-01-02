@@ -150,6 +150,11 @@ SECTIONS
             KEEP(*(.crypto_scratch.x25519.*))
             _x25519_data_end = .;
         }
+        .crypto_scratch.x25519_base
+        {
+            . = ALIGN(0x100);
+            KEEP(*(.crypto_scratch.x25519_base))
+        }
     } >bss
 
     ___bss_high = .;
@@ -179,6 +184,9 @@ SECTIONS
            "Error: .crypto_scratch.p384 exceeds the X25519 overlay member")
     ASSERT(SIZEOF(.crypto_scratch.p256) <= SIZEOF(.crypto_scratch.x25519),
            "Error: .crypto_scratch.p256 exceeds the X25519 overlay member")
+
+    ASSERT(SIZEOF(.crypto_scratch.x25519_base) <= SIZEOF(.crypto_scratch.x25519),
+           "Error: .crypto_scratch.x25519_base exceeds the X25519 overlay member")
 
     ASSERT(. <= BSSHEAP_HIGH, "Error: BSS exceed BSSHEAP_HIGH limit")
 
@@ -241,6 +249,13 @@ SECTIONS
             KEEP(*(.ghash.reloc))
             KEEP(*(.ghash.reloc.*))
             _ghash_reloc_run_end = .;
+        }
+        .ghash.wide.reloc
+        {
+            /* GHASH with 8-bit tables (patches itself per block). */
+            _ghash_wide_reloc_run_start = .;
+            _ghash_wide_reloc_load_start = . + (LOADADDR(.ghash.wide.reloc) - ADDR(.ghash.wide.reloc));
+            KEEP(*(.ghash.wide.reloc))
         }
         .aes.decrypt.reloc
         {
@@ -421,6 +436,7 @@ SECTIONS
     _aes_encrypt_reloc_len   = SIZEOF(.aes.encrypt.reloc);
     _aes_decrypt_reloc_len   = SIZEOF(.aes.decrypt.reloc);
     _ghash_reloc_len         = SIZEOF(.ghash.reloc);
+    _ghash_wide_reloc_len    = SIZEOF(.ghash.wide.reloc);
 
     /* Copy-loop symbols for the powmod trampoline in rsa.s (RSA modexp
      * relocated to writable RAM because it self-modifies). Shares the
@@ -491,6 +507,8 @@ SECTIONS
            "Error: .ghash.reloc must be page-aligned (its loops compare low bytes)")
     ASSERT(SIZEOF(.ghash.reloc) <= 0x1FC,
            "Error: .ghash.reloc overlaps its tables at window + 0x1FC")
+    ASSERT(SIZEOF(.ghash.wide.reloc) <= 1020,
+           "Error: .ghash.wide.reloc exceeds safe-RAM overlay window")
     ASSERT(SIZEOF(.aes.encrypt.reloc) <= 1020,
            "Error: .aes.encrypt.reloc exceeds safe-RAM overlay window")
     ASSERT(SIZEOF(.aes.decrypt.reloc) <= 0x400,
