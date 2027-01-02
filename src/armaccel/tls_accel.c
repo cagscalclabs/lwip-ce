@@ -20,6 +20,8 @@
 #define AES_KEY_MAX      32
 #define AES_COUNTER_LAST 15
 
+static const uint8_t zeros[AES_KEY_MAX];
+
 static tls_accel_t verdict(uint8_t status)
 {
     return status == ARMACCEL_JOB_OK ? TLS_ACCEL_OK
@@ -107,7 +109,6 @@ static void advance_counter(uint8_t *counter, size_t blocks)
 
 bool tls_accel_aes(const tls_accel_aes_t *aes, const uint8_t *in, uint8_t *out, size_t len, size_t *total)
 {
-    static const uint8_t zeros[AES_KEY_MAX];
     const uint8_t header[4] = {aes->mode, aes->key_len};
     bool mac_only = aes->mode == ARMACCEL_AES_GHASH || aes->mode == ARMACCEL_AES_CCM_VERIFY;
     uint8_t unused[ARMACCEL_AES_BLOCK];
@@ -145,6 +146,112 @@ bool tls_accel_aes(const tls_accel_aes_t *aes, const uint8_t *in, uint8_t *out, 
             advance_counter(aes->iv, part / ARMACCEL_AES_BLOCK);
     }
     return true;
+}
+
+static size_t padding(size_t len)
+{
+    return (0 - len) & (ARMACCEL_AES_BLOCK - 1);
+}
+
+static tls_accel_t damaged(uint8_t status)
+{
+    return status == ARMACCEL_JOB_LOST ? TLS_ACCEL_REJECTED : verdict(status);
+}
+
+/* A whole GCM message in one job. Results go to out, or back into the pieces. */
+static tls_accel_t gcm_record(uint8_t mode, const tls_accel_record_t *record, const tls_accel_part_t *parts,
+                              uint8_t count, uint8_t *out, const uint8_t *tag, uint8_t *new_tag)
+{
+    const uint8_t header[4] = {mode, record->key_len};
+    uint8_t sizes[ARMACCEL_AES_BLOCK] = {0};
+    uint8_t unused[ARMACCEL_AES_BLOCK];
+    lwip_armaccel_input_t inputs[7 + TLS_ACCEL_PARTS + 3] = {{header, sizeof header},
+                                                             {record->key, record->key_len},
+                                                             {zeros, AES_KEY_MAX - record->key_len},
+                                                             {record->nonce, 12},
+                                                             {zeros, ARMACCEL_AES_BLOCK - 12},
+                                                             {sizes, sizeof sizes},
+                                                             {tag, ARMACCEL_AES_BLOCK}};
+    lwip_armaccel_output_t outputs[1 + TLS_ACCEL_PARTS + 1] = {{new_tag, ARMACCEL_AES_BLOCK}};
+    uint8_t in = 7;
+    uint8_t results = 1;
+    size_t len = 0;
+
+    if (count > TLS_ACCEL_PARTS)
+        return TLS_ACCEL_UNAVAILABLE;
+    for (uint8_t i = 0; i < count; i++)
+    {
+        inputs[in++] = (lwip_armaccel_input_t){parts[i].data, parts[i].len};
+        if (!out)
+            outputs[results++] = (lwip_armaccel_output_t){parts[i].data, parts[i].len};
+        len += parts[i].len;
+    }
+    if (len == 0 || len > tls_accel_gcm_max(record->aad_len))
+        return TLS_ACCEL_UNAVAILABLE;
+    if (out)
+        outputs[results++] = (lwip_armaccel_output_t){out, len};
+    outputs[results++] = (lwip_armaccel_output_t){unused, padding(len)};
+    inputs[in++] = (lwip_armaccel_input_t){zeros, padding(len)};
+    inputs[in++] = (lwip_armaccel_input_t){record->aad, record->aad_len};
+    inputs[in++] = (lwip_armaccel_input_t){zeros, padding(record->aad_len)};
+    sizes[0] = (uint8_t)len;
+    sizes[1] = (uint8_t)(len >> 8);
+    sizes[2] = record->aad_len;
+    return damaged(lwip_armaccel_call(ARMACCEL_AES, inputs, in, outputs, results));
+}
+
+size_t tls_accel_gcm_max(size_t aad_len)
+{
+    uint8_t features = lwip_armaccel_features();
+    size_t max = features & ARMACCEL_FEATURE_AEAD_DECRYPT ? ARMACCEL_AES_MAX : ARMACCEL_BULK_MAX;
+
+    return features & ARMACCEL_FEATURE_GCM ? max - aad_len - padding(aad_len) : 0;
+}
+
+tls_accel_t tls_accel_gcm_open(const tls_accel_record_t *record, const tls_accel_part_t *parts, uint8_t count,
+                               const uint8_t tag[16])
+{
+    uint8_t unused[ARMACCEL_AES_BLOCK];
+
+    return gcm_record(ARMACCEL_AES_GCM_OPEN, record, parts, count, NULL, tag, unused);
+}
+
+tls_accel_t tls_accel_gcm_seal(const tls_accel_record_t *record, const tls_accel_part_t *parts, uint8_t count,
+                               uint8_t *out, uint8_t tag[16])
+{
+    return gcm_record(ARMACCEL_AES_GCM_SEAL, record, parts, count, out, zeros, tag);
+}
+
+tls_accel_t tls_accel_aes_parts(const tls_accel_aes_t *aes, const tls_accel_part_t *parts, uint8_t count, size_t len)
+{
+    const uint8_t header[4] = {aes->mode, aes->key_len};
+    lwip_armaccel_input_t inputs[6 + TLS_ACCEL_PARTS] = {{header, sizeof header},
+                                                         {aes->key, aes->key_len},
+                                                         {zeros, AES_KEY_MAX - aes->key_len},
+                                                         {aes->iv, ARMACCEL_AES_BLOCK},
+                                                         {aes->hash_key ? aes->hash_key : zeros, ARMACCEL_AES_BLOCK},
+                                                         {aes->mac, ARMACCEL_AES_BLOCK}};
+    lwip_armaccel_output_t outputs[1 + TLS_ACCEL_PARTS] = {{aes->mac, ARMACCEL_AES_BLOCK}};
+    size_t left = len;
+    tls_accel_t done;
+    uint8_t used = 0;
+
+    if (!(lwip_armaccel_features() & ARMACCEL_FEATURE_AEAD_DECRYPT) || len == 0 || len > ARMACCEL_AES_MAX || padding(len))
+        return TLS_ACCEL_UNAVAILABLE;
+    for (; left && used < count && used < TLS_ACCEL_PARTS; used++)
+    {
+        size_t take = parts[used].len < left ? parts[used].len : left;
+
+        inputs[6 + used] = (lwip_armaccel_input_t){parts[used].data, take};
+        outputs[1 + used] = (lwip_armaccel_output_t){parts[used].data, take};
+        left -= take;
+    }
+    if (left)
+        return TLS_ACCEL_UNAVAILABLE;
+    done = damaged(lwip_armaccel_call(ARMACCEL_AES, inputs, 6 + used, outputs, 1 + used));
+    if (done == TLS_ACCEL_OK)
+        advance_counter(aes->iv, len / ARMACCEL_AES_BLOCK);
+    return done;
 }
 
 size_t tls_accel_pbkdf2(uint8_t algorithm, const uint8_t *password, size_t password_len, uint8_t *u, uint8_t *total,
@@ -199,8 +306,17 @@ static uint8_t on_curve(uint8_t curve_len, uint8_t p256_function)
     return curve_len == 32 ? p256_function : p256_function + (ARMACCEL_P384_PUBLIC - ARMACCEL_P256_PUBLIC);
 }
 
+/* For the public key and the signature there are fixed-base tables on the eZ80, which beat firmware without this. */
+static bool beats_tables(uint8_t curve_len)
+{
+    return curve_len == 32 || (lwip_armaccel_features() & ARMACCEL_FEATURE_FAST_P384);
+}
+
 tls_accel_t tls_accel_ec_public(uint8_t curve_len, uint8_t *pub, const uint8_t *priv)
 {
+    if (!beats_tables(curve_len))
+        return TLS_ACCEL_UNAVAILABLE;
+
     const lwip_armaccel_input_t inputs[] = {{priv, curve_len}};
     const lwip_armaccel_output_t outputs[] = {{pub, 2 * curve_len + 1}};
 
@@ -217,6 +333,9 @@ tls_accel_t tls_accel_ec_secret(uint8_t curve_len, uint8_t *secret, const uint8_
 
 tls_accel_t tls_accel_ec_sign(uint8_t curve_len, uint8_t *sig, const uint8_t *hash, const uint8_t *priv)
 {
+    if (!beats_tables(curve_len))
+        return TLS_ACCEL_UNAVAILABLE;
+
     const lwip_armaccel_input_t inputs[] = {{hash, curve_len}, {priv, curve_len}};
     const lwip_armaccel_output_t outputs[] = {{sig, 2 * curve_len}};
 

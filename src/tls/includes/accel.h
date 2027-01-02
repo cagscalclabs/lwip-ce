@@ -23,6 +23,25 @@ typedef struct
     uint8_t *mac;            /* GHASH and CCM; updated */
 } tls_accel_aes_t;
 
+/* A piece of a message. */
+typedef struct
+{
+    uint8_t *data;
+    size_t len;
+} tls_accel_part_t;
+
+#define TLS_ACCEL_PARTS 12 /* the most pieces one call takes */
+
+/* One TLS record under AES-GCM. */
+typedef struct
+{
+    const uint8_t *key;
+    const uint8_t *nonce; /* 12 bytes */
+    const uint8_t *aad;
+    uint8_t key_len;
+    uint8_t aad_len;
+} tls_accel_record_t;
+
 #if defined(__ez80__) && !defined(LWIP_NO_ARMACCEL)
 
 /* These take whole blocks off the front of the data, and say how many bytes they did. */
@@ -31,6 +50,20 @@ size_t tls_accel_sha512(uint64_t state[8], const uint8_t *data, size_t len);
 size_t tls_accel_keccak(uint8_t state[200], uint8_t rate, const uint8_t *data, size_t len);
 /* False when the coprocessor failed while it returned data: `out`, which can be `in`, is damaged. */
 bool tls_accel_aes(const tls_accel_aes_t *aes, const uint8_t *in, uint8_t *out, size_t len, size_t *done);
+
+/* The longest text that tls_accel_gcm_open() and _seal() take, or 0 when they are not available. */
+size_t tls_accel_gcm_max(size_t aad_len);
+/* Decrypts the pieces in place. The coprocessor checks the tag first: REJECTED means that it was wrong, or that the
+ * pieces are damaged. */
+tls_accel_t tls_accel_gcm_open(const tls_accel_record_t *record, const tls_accel_part_t *parts, uint8_t count,
+                               const uint8_t tag[16]);
+/* REJECTED means that out, which can hold the pieces, is damaged. */
+tls_accel_t tls_accel_gcm_seal(const tls_accel_record_t *record, const tls_accel_part_t *parts, uint8_t count,
+                               uint8_t *out, uint8_t tag[16]);
+
+/* ARMACCEL_AES_GCM_DECRYPT or _CCM_DECRYPT on the first len bytes of the pieces, in place. len is a multiple of 16, and
+ * at most ARMACCEL_AES_MAX. The result has not been verified. REJECTED means that the pieces are damaged. */
+tls_accel_t tls_accel_aes_parts(const tls_accel_aes_t *aes, const tls_accel_part_t *parts, uint8_t count, size_t len);
 
 /* Returns how many of the PBKDF2 rounds it did. */
 size_t tls_accel_pbkdf2(uint8_t algorithm, const uint8_t *password, size_t password_len, uint8_t *u, uint8_t *total,
@@ -58,6 +91,10 @@ tls_accel_t tls_accel_mldsa44_verify(const uint8_t *pk, const uint8_t *sig, cons
 #define tls_accel_sha512(state, data, len) ((size_t)0)
 #define tls_accel_keccak(state, rate, data, len) ((size_t)0)
 #define tls_accel_aes(aes, in, out, len, done) ((void)(aes), *(done) = 0, true)
+#define tls_accel_gcm_max(aad_len) ((size_t)0)
+#define tls_accel_gcm_open(record, parts, count, tag) ((void)(record), (void)(parts), TLS_ACCEL_UNAVAILABLE)
+#define tls_accel_gcm_seal(record, parts, count, out, tag) ((void)(record), (void)(parts), TLS_ACCEL_UNAVAILABLE)
+#define tls_accel_aes_parts(aes, parts, count, len) ((void)(aes), TLS_ACCEL_UNAVAILABLE)
 #define tls_accel_pbkdf2(algorithm, password, password_len, u, total, digest_len, rounds) ((size_t)0)
 #define tls_accel_rsa(base, len, exponent, modulus) ((void)(exponent), TLS_ACCEL_UNAVAILABLE)
 #define tls_accel_ec_public(curve_len, pub, priv) TLS_ACCEL_UNAVAILABLE

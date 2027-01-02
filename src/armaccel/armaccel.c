@@ -18,6 +18,8 @@ typedef struct
     uint8_t (*take)(uint8_t ticket, const lwip_armaccel_output_t *outputs, uint8_t count);
     uint8_t (*call)(uint8_t function, const lwip_armaccel_input_t *inputs, uint8_t input_count,
                     const lwip_armaccel_output_t *outputs, uint8_t output_count);
+    bool (*op)(uint8_t op, bool in, void *data, size_t size);
+    uint8_t features;
     uint8_t *own; /* the user RAM it is in, or NULL when it is the program's copy */
 } accel_lib_t;
 
@@ -40,8 +42,10 @@ enum /* positions in ARMACCEL's exports.txt */
     ACCEL_CLEANUP = 1,
     ACCEL_START = 3,
     ACCEL_TAKE = 4,
-    ACCEL_CALL = 5
+    ACCEL_CALL = 5,
+    ACCEL_OP = 24
 };
+#define ACCEL_EXPORTS (ACCEL_OP + 1)
 
 static unsigned int get(const uint8_t *at, uint8_t bytes)
 {
@@ -108,12 +112,12 @@ static accel_lib_t *accel_load(uint8_t h)
         return NULL;
     start = get(file + size - 6, 3);
     code_size = get(file + size - 3, 3);
-    if (start < 3 + 2 * (ACCEL_CALL + 1) || start > size - 6 || code_size < 3 || code_size > size - 6 - start)
+    if (start < 3 + 2 * ACCEL_EXPORTS || start > size - 6 || code_size < 3 || code_size > size - 6 - start)
         return NULL;
     code = file + start;
     relocs = code + code_size;
     relocs_end = file + size - 6;
-    for (uint8_t i = 0; i <= ACCEL_CALL; i++)
+    for (uint8_t i = 0; i < ACCEL_EXPORTS; i++)
         if (get(file + 3 + 2 * i, 2) >= code_size)
             return NULL;
 
@@ -159,6 +163,8 @@ static accel_lib_t *accel_load(uint8_t h)
     lib->start = (void *)(base + get(file + 3 + 2 * ACCEL_START, 2));
     lib->take = (void *)(base + get(file + 3 + 2 * ACCEL_TAKE, 2));
     lib->call = (void *)(base + get(file + 3 + 2 * ACCEL_CALL, 2));
+    lib->op = (void *)(base + get(file + 3 + 2 * ACCEL_OP, 2));
+    lib->features = 0;
     return lib;
 }
 
@@ -177,6 +183,13 @@ static bool open_library(void)
     {
         accel_free(g_accel);
         g_accel = NULL;
+    }
+    if (g_accel)
+    {
+        uint8_t info[ARMACCEL_INFO_SIZE];
+
+        if (g_accel->op(ARMACCEL_OP_INFO, true, info, sizeof info))
+            g_accel->features = info[ARMACCEL_INFO_FEATURES];
     }
     return g_accel != NULL;
 }
@@ -211,6 +224,11 @@ bool lwip_use_armaccel(bool on)
 bool lwip_armaccel_active(void)
 {
     return g_accel != NULL;
+}
+
+uint8_t lwip_armaccel_features(void)
+{
+    return g_accel ? g_accel->features : 0;
 }
 
 uint8_t lwip_armaccel_start(uint8_t function, const lwip_armaccel_input_t *inputs, uint8_t count)

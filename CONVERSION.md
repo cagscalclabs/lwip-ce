@@ -43,6 +43,8 @@ hardware. None of this has been run on a calculator yet.
 | File | Change |
 |---|---|
 | `src/tls/core/primitives/aes.s` | AES encryption merges SubBytes, ShiftRows and MixColumns, using a second 256-byte table (`xtime` of the S-box). GHASH uses 4-bit tables and runs from fast RAM. The CTR loop is in assembly. |
+| `src/tls/core/primitives/ghash_wide.s` | GHASH with 8-bit tables, for 512 bytes or more. |
+| `src/tls/core/primitives/x25519_base.s` | X25519 public keys from a table of multiples of the base point. |
 | `src/tls/core/primitives/aes.c` | Passes whole blocks to the assembly. Builds the GHASH tables on entry and wipes them on exit. |
 | `tools/build/meta/linker_script_lwip.ld` | Fast-RAM overlay member for GHASH, with size and alignment checks at link time. |
 | `src/arch/chksum.s` | The whole Internet checksum, plus a 16-bit one's-complement add. Replaces `src/arch/chksum.c`. |

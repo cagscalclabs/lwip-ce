@@ -82,6 +82,22 @@ static uint8_t truststore_verified_hash[TLS_SHA256_DIGEST_LEN];
  * ti_close(). Allocated once the store verifies; freed by cleanup. */
 static uint8_t *truststore_entry_copy;
 
+/* The store can change after startup, so nothing in it counts before it has
+ * been hashed again. Hashing all of it takes the eZ80 almost three seconds.
+ * So startup keeps the SHA-256 state after every chunk of the signed bytes,
+ * and a lookup hashes only the chunks that it reads, each from the state in
+ * front of it to the one behind it. Different bytes with the same result
+ * would be a SHA-256 collision, the same as for the whole store.
+ * Allocated behind truststore_entry_copy. */
+#define TLS_TRUSTSTORE_CHUNK 4096u
+#define TLS_TRUSTSTORE_CHUNKS ((UINT16_MAX + TLS_TRUSTSTORE_CHUNK) / TLS_TRUSTSTORE_CHUNK)
+typedef uint32_t tls_truststore_state_t[8];
+#define TLS_TRUSTSTORE_STATES_LEN ((TLS_TRUSTSTORE_CHUNKS - 1u) * sizeof(tls_truststore_state_t))
+#define TLS_TRUSTSTORE_COPY_LEN (TLS_TRUSTSTORE_STATES_LEN + TLS_TRUSTSTORE_ENTRY_MAX)
+static tls_truststore_state_t *truststore_states;
+/* One bit per chunk that the lookup in progress has checked. */
+static uint16_t truststore_checked;
+
 #define TLS_TRUSTSTORE_AGE_WARN_SECONDS (180u * 24u * 60u * 60u)
 
 static uint16_t tls_truststore_read_u16(const uint8_t *p)
@@ -245,12 +261,79 @@ static const uint8_t trust_store_pubkey[] = {
     0x3D, 0x4D, 0xA5, 0x7B, 0x4B, 0xD5, 0x1A, 0xD0, 0x68, 0xD6, 0x59, 0x7B, 0xF6, 0x23, 0x69, 0x95};
 
 #define TRUSTSTORE_SIG_LEN 256
+
+/* The signature covers everything behind it: version, timestamp, entry count,
+ * indexes and metadata. */
+static const uint8_t *tls_truststore_signed(const struct tls_truststore_header *header)
+{
+    return (const uint8_t *)&header->version;
+}
+
+/* Hashes one chunk of the len signed bytes. */
+static void tls_truststore_hash_chunk(struct tls_hash_context *hash, const uint8_t *data, size_t len, uint8_t chunk)
+{
+    size_t start = (size_t)chunk * TLS_TRUSTSTORE_CHUNK;
+
+    tls_hash_update(hash, data + start, LWIP_MIN(len - start, (size_t)TLS_TRUSTSTORE_CHUNK));
+}
+
+/* Whether the len bytes at `at` are still the ones whose signature verified. */
+static bool tls_truststore_intact(const struct tls_truststore_header *header, const void *at, size_t len)
+{
+    const uint8_t *data = tls_truststore_signed(header);
+    size_t signed_len = tls_ctx.truststore.size - offsetof(struct tls_truststore_header, version);
+    size_t start = (size_t)((const uint8_t *)at - data);
+    uint8_t last = (uint8_t)((signed_len - 1u) / TLS_TRUSTSTORE_CHUNK);
+
+    if ((const uint8_t *)at < data || len == 0 || start >= signed_len || len > signed_len - start)
+        return false;
+    for (uint8_t i = (uint8_t)(start / TLS_TRUSTSTORE_CHUNK); i <= (start + len - 1u) / TLS_TRUSTSTORE_CHUNK; i++)
+    {
+        struct {
+            struct tls_hash_context hash;
+            uint8_t digest[TLS_SHA256_DIGEST_LEN];
+        } *t;
+        struct tls_sha256_context *sha;
+        bool same;
+
+        if (truststore_checked & (1u << i))
+            continue;
+        t = tls_scratch_alloc(sizeof(*t));
+        if (!t || !tls_hash_context_init(&t->hash, TLS_HASH_SHA256))
+        {
+            tls_scratch_free(t, sizeof(*t));
+            return false;
+        }
+        sha = &t->hash._private.sha256;
+        if (i)
+        {
+            memcpy(sha->state, truststore_states[i - 1], sizeof sha->state);
+            sha->bitlen = (uint64_t)i * TLS_TRUSTSTORE_CHUNK * 8u;
+        }
+        tls_truststore_hash_chunk(&t->hash, data, signed_len, i);
+        if (i == last)
+        {
+            tls_hash_digest(&t->hash, t->digest);
+            same = tls_bytes_compare(t->digest, truststore_verified_hash, sizeof t->digest);
+        }
+        else
+            same = tls_bytes_compare((const uint8_t *)sha->state, (const uint8_t *)truststore_states[i],
+                                     sizeof sha->state);
+        tls_scratch_free(t, sizeof(*t));
+        if (!same)
+            return false;
+        truststore_checked |= (uint16_t)(1u << i);
+    }
+    return true;
+}
+
 void tls_truststore_cleanup(void)
 {
     truststore_valid_for_session = false;
     tls_secure_memzero(truststore_verified_hash,
                        sizeof truststore_verified_hash);
-    tls_scratch_free(truststore_entry_copy, TLS_TRUSTSTORE_ENTRY_MAX);
+    tls_scratch_free(truststore_states, TLS_TRUSTSTORE_COPY_LEN);
+    truststore_states = NULL;
     truststore_entry_copy = NULL;
     tls_ctx.truststore.status = TLS_STORE_NOT_FOUND;
     tls_ctx.truststore.size = 0;
@@ -277,6 +360,7 @@ tls_truststore_status_t tls_truststore_init(void)
         uint8_t tstore_hash[TLS_SHA256_DIGEST_LEN];
         uint8_t d_sig[TRUSTSTORE_SIG_LEN];
     } *t;
+    tls_truststore_state_t *states;
     tls_truststore_status_t result;
 
     /* Clear the session-valid flag up front so it is only ever true after
@@ -328,8 +412,6 @@ tls_truststore_status_t tls_truststore_init(void)
         ERROR_CODE(LWIP_E02A3, TLS_STORE_VERSION_MISMATCH);
         return TLS_STORE_VERSION_MISMATCH;
     }
-    uint8_t *store_db_start = store_header_bytes + TLS_TRUSTSTORE_HEADER_LEN;
-    uint16_t store_db_len = truststore_size - TLS_TRUSTSTORE_HEADER_LEN;
     /* Keep the header metadata local until the signature verifies. Publishing
      * it up front meant a failed validation left tls_ctx.truststore.size,
      * .entry_count, .version and .created_timestamp describing an unverified
@@ -338,12 +420,25 @@ tls_truststore_status_t tls_truststore_init(void)
     const uint8_t store_version = header->version;
     const uint32_t store_created = header->created_timestamp;
 
+    states = tls_scratch_alloc(TLS_TRUSTSTORE_COPY_LEN);
+    if (!states)
+    {
+        tls_scratch_free(t, sizeof(*t));
+        file_fn.ti_close(ts_h);
+        tls_ctx.truststore.status = TLS_STORE_HASH_FAIL;
+        ERROR_CODE(LWIP_E02A6, TLS_STORE_HASH_FAIL);
+        return TLS_STORE_HASH_FAIL;
+    }
+
     TS_TRACE("E1 hash hdr");
     // Hash header fields (version + timestamp + entry_count) and entries
-    tls_hash_update(&t->hash_ctx, (const uint8_t *)&header->version,
-                    sizeof(header->version) + sizeof(header->created_timestamp) + sizeof(header->entry_count));
-    TS_TRACE("E2 hash db");
-    tls_hash_update(&t->hash_ctx, store_db_start, store_db_len);
+    for (size_t signed_len = truststore_size - offsetof(struct tls_truststore_header, version), i = 0;
+         i * TLS_TRUSTSTORE_CHUNK < signed_len; i++)
+    {
+        tls_truststore_hash_chunk(&t->hash_ctx, tls_truststore_signed(header), signed_len, (uint8_t)i);
+        if ((i + 1u) * TLS_TRUSTSTORE_CHUNK < signed_len)
+            memcpy(states[i], t->hash_ctx._private.sha256.state, sizeof states[i]);
+    }
     TS_TRACE("E3 digest");
     tls_hash_digest(&t->hash_ctx, t->tstore_hash);
 
@@ -356,6 +451,7 @@ tls_truststore_status_t tls_truststore_init(void)
     };
     if (!tls_rsa_decrypt_signature(header->sig, TRUSTSTORE_SIG_LEN, t->d_sig, &trust_store_key))
     {
+        tls_scratch_free(states, TLS_TRUSTSTORE_COPY_LEN);
         tls_scratch_free(t, sizeof(*t));
         file_fn.ti_close(ts_h);
         tls_ctx.truststore.status = TLS_STORE_SIG_INVALID;
@@ -378,18 +474,10 @@ tls_truststore_status_t tls_truststore_init(void)
     TS_TRACE("E6 verify done");
     if (verified)
     {
-        truststore_entry_copy = tls_scratch_alloc(TLS_TRUSTSTORE_ENTRY_MAX);
-        if (!truststore_entry_copy)
-        {
-            verified = false;
-            tls_ctx.truststore.status = TLS_STORE_HASH_FAIL;
-            ERROR_CODE(LWIP_E02A6, TLS_STORE_HASH_FAIL);
-        }
-    }
-    if (verified)
-    {
         memcpy(truststore_verified_hash, t->tstore_hash,
                sizeof truststore_verified_hash);
+        truststore_states = states;
+        truststore_entry_copy = (uint8_t *)states + TLS_TRUSTSTORE_STATES_LEN;
         truststore_valid_for_session = true;
         /* Only now is the header trustworthy enough to publish. */
         tls_ctx.truststore.size = truststore_size;
@@ -405,8 +493,8 @@ tls_truststore_status_t tls_truststore_init(void)
     }
     else
     {
-        if (tls_ctx.truststore.status != TLS_STORE_SIZE_INVALID &&
-            tls_ctx.truststore.status != TLS_STORE_HASH_FAIL)
+        tls_scratch_free(states, TLS_TRUSTSTORE_COPY_LEN);
+        if (tls_ctx.truststore.status != TLS_STORE_SIZE_INVALID)
         {
             tls_ctx.truststore.status = TLS_STORE_SIG_INVALID;
             ERROR_CODE(LWIP_E02A8, TLS_STORE_SIG_INVALID);
@@ -417,11 +505,28 @@ tls_truststore_status_t tls_truststore_init(void)
     return result;
 }
 
+/* Checks the length field before using it to find out what else to check. */
+static bool tls_truststore_entry_intact(const struct tls_truststore_header *header,
+                                        const struct tls_truststore_entry *entry)
+{
+    return tls_truststore_intact(header, entry, sizeof(*entry)) && entry->len >= sizeof(*entry) &&
+           tls_truststore_intact(header, entry, entry->len);
+}
+
 static bool tls_truststore_entry_current(const struct tls_truststore_entry *entry)
 {
     uint32_t now = lwip_sntp_get_unix_time();
     return entry && now != 0 && entry->expiry_start <= entry->expiry_end &&
            now >= entry->expiry_start && now <= entry->expiry_end;
+}
+
+/* Ends a lookup that found different bytes than at startup. */
+static bool tls_truststore_changed(uint8_t handle)
+{
+    tls_truststore_invalidate(TLS_STORE_SIG_INVALID);
+    file_fn.ti_close(handle);
+    ERROR_CODE(LWIP_E02A9, TLS_STORE_SIG_INVALID);
+    return false;
 }
 
 static bool tls_truststore_open_db(const uint8_t **ski_index_out,
@@ -468,38 +573,11 @@ static bool tls_truststore_open_db(const uint8_t **ski_index_out,
         return false;
     }
 
-    /* The appvar is reopened for every lookup and can change after tls_init().
-     * Re-hash the exact signed payload before using it, then return only a
-     * copied entry so no pointer survives ti_close(). */
-    {
-        struct {
-            struct tls_hash_context hash_ctx;
-            uint8_t current_hash[TLS_SHA256_DIGEST_LEN];
-        } *t = tls_scratch_alloc(sizeof(*t));
-        uint8_t *db = (uint8_t *)header + TLS_TRUSTSTORE_HEADER_LEN;
-        uint16_t db_len = truststore_size - TLS_TRUSTSTORE_HEADER_LEN;
-        bool valid = t != NULL && tls_hash_context_init(&t->hash_ctx, TLS_HASH_SHA256);
-
-        if (valid)
-        {
-            tls_hash_update(&t->hash_ctx, (const uint8_t *)&header->version,
-                            sizeof(header->version) +
-                            sizeof(header->created_timestamp) +
-                            sizeof(header->entry_count));
-            tls_hash_update(&t->hash_ctx, db, db_len);
-            tls_hash_digest(&t->hash_ctx, t->current_hash);
-            valid = tls_bytes_compare(t->current_hash, truststore_verified_hash,
-                                      sizeof t->current_hash);
-        }
-        tls_scratch_free(t, sizeof(*t));
-        if (!valid)
-        {
-            tls_truststore_invalidate(TLS_STORE_SIG_INVALID);
-            file_fn.ti_close(h);
-            ERROR_CODE(LWIP_E02A9, TLS_STORE_SIG_INVALID);
-            return false;
-        }
-    }
+    /* The appvar is reopened for every lookup and can change after tls_init():
+     * see tls_truststore_intact(). The header fields match the verified ones,
+     * and lookups return only a copied entry, so no pointer survives
+     * ti_close(). */
+    truststore_checked = 0;
 
     size_t one_index_len = (size_t)header->entry_count *
                            TLS_TRUSTSTORE_INDEX_ENTRY_LEN;
@@ -556,6 +634,11 @@ bool tls_truststore_lookup_key_id(const uint8_t *ski, size_t ski_len,
     {
         uint16_t mid = (uint16_t)(low + (high - low) / 2u);
         const uint8_t *record = tls_truststore_index_record(ski_index, mid);
+        if (!tls_truststore_intact(header, record, TLS_TRUSTSTORE_INDEX_ENTRY_LEN))
+        {
+            tls_scratch_free(lookup_key, TLS_TRUSTSTORE_SKI_LEN);
+            return tls_truststore_changed(h);
+        }
         if (memcmp(record, lookup_key, TLS_TRUSTSTORE_SKI_LEN) < 0)
             low = (uint16_t)(mid + 1u);
         else
@@ -564,12 +647,22 @@ bool tls_truststore_lookup_key_id(const uint8_t *ski, size_t ski_len,
     if (low < header->entry_count)
     {
         const uint8_t *record = tls_truststore_index_record(ski_index, low);
+        if (!tls_truststore_intact(header, record, TLS_TRUSTSTORE_INDEX_ENTRY_LEN))
+        {
+            tls_scratch_free(lookup_key, TLS_TRUSTSTORE_SKI_LEN);
+            return tls_truststore_changed(h);
+        }
         uint16_t offset = tls_truststore_index_offset(record);
         if (memcmp(record, lookup_key, TLS_TRUSTSTORE_SKI_LEN) == 0 &&
             (size_t)offset + sizeof(struct tls_truststore_entry) <= metadata_len)
         {
             const struct tls_truststore_entry *entry =
                 (const struct tls_truststore_entry *)(metadata + offset);
+            if (!tls_truststore_entry_intact(header, entry))
+            {
+                tls_scratch_free(lookup_key, TLS_TRUSTSTORE_SKI_LEN);
+                return tls_truststore_changed(h);
+            }
             if (entry->len >= sizeof(struct tls_truststore_entry) &&
                 entry->len <= TLS_TRUSTSTORE_ENTRY_MAX &&
                 entry->len <= (size_t)metadata_len - offset &&
@@ -624,6 +717,8 @@ bool tls_truststore_lookup_by_subject_index(const uint8_t *subject,
         uint16_t mid = (uint16_t)(low + (high - low) / 2u);
         const uint8_t *record =
             tls_truststore_index_record(subject_index, mid);
+        if (!tls_truststore_intact(header, record, TLS_TRUSTSTORE_INDEX_ENTRY_LEN))
+            return tls_truststore_changed(h);
         if (memcmp(record, lookup_key, TLS_TRUSTSTORE_SUBJECT_LEN) < 0)
             low = (uint16_t)(mid + 1u);
         else
@@ -634,12 +729,16 @@ bool tls_truststore_lookup_by_subject_index(const uint8_t *subject,
         const uint8_t *record = tls_truststore_index_record(subject_index, low);
         uint16_t offset;
         const struct tls_truststore_entry *entry;
+        if (!tls_truststore_intact(header, record, TLS_TRUSTSTORE_INDEX_ENTRY_LEN))
+            return tls_truststore_changed(h);
         if (memcmp(record, lookup_key, TLS_TRUSTSTORE_SUBJECT_LEN) != 0)
             break;
         offset = tls_truststore_index_offset(record);
         if ((size_t)offset + sizeof(struct tls_truststore_entry) > metadata_len)
             break;
         entry = (const struct tls_truststore_entry *)(metadata + offset);
+        if (!tls_truststore_entry_intact(header, entry))
+            return tls_truststore_changed(h);
         if (entry->len < sizeof(struct tls_truststore_entry) ||
             entry->len > TLS_TRUSTSTORE_ENTRY_MAX ||
             entry->len > (size_t)metadata_len - offset ||

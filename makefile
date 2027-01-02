@@ -28,8 +28,9 @@ run-tests:
 		--work-dir "$(LOCAL_TEST_ROOT)" \
 		--fuzz-seconds "$(FUZZ_SECONDS)"
 
-# The patch renames the X25519 submodule's entry points, so that core/x25519.c
-# can try the ARM coprocessor first. It is a checked-in patch because edits in a
+# The patch renames the X25519 submodule's entry point, so that core/x25519.c
+# can try the ARM coprocessor first, and exports its field arithmetic for
+# primitives/x25519_base.s, which replaces its public key function. It is a checked-in patch because edits in a
 # submodule worktree are not carried by this repository.
 prepare-x25519:
 	@if git -C "$(X25519_DIR)" apply --reverse --check "$(CURDIR)/$(X25519_PATCH)" >/dev/null 2>&1; then \
@@ -38,7 +39,8 @@ prepare-x25519:
 		echo "[x25519] applying core names patch"; \
 		git -C "$(X25519_DIR)" apply "$(CURDIR)/$(X25519_PATCH)"; \
 	else \
-		echo "[x25519] core names patch does not apply cleanly" >&2; \
+		echo "[x25519] core names patch does not apply cleanly; if an older version of it is applied, undo that first:" >&2; \
+		echo "  git -C $(X25519_DIR) checkout -- src/x25519.s" >&2; \
 		exit 1; \
 	fi
 

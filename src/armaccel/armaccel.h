@@ -27,6 +27,8 @@ typedef struct
 void lwip_armaccel_open(void);
 void lwip_armaccel_close(void);
 bool lwip_armaccel_active(void);
+/* ARMACCEL_FEATURE_* flags of the firmware, 0 while it is not in use. */
+uint8_t lwip_armaccel_features(void);
 
 /* Start and take do not wait; call does. Start returns a ticket for take, or 0. The others return an ARMACCEL_JOB_*
  * status. */

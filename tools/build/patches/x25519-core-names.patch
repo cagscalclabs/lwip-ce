@@ -1,37 +1,234 @@
 diff --git a/src/x25519.s b/src/x25519.s
-index e451ee2..e4df07a 100644
+index e451ee2..3a8d878 100644
 --- a/src/x25519.s
 +++ b/src/x25519.s
-@@ -23,10 +23,10 @@
-
+@@ -23,10 +23,11 @@
+ 
  .equ ti.cursorImage, 0E30800h
-
+ 
 -    .global _tls_x25519_secret
 -    .type   _tls_x25519_secret, @function
 -    .global _tls_x25519_publickey
 -    .type   _tls_x25519_publickey, @function
 +    .global _tls_x25519_secret_core
 +    .type   _tls_x25519_secret_core, @function
-+    .global _tls_x25519_publickey_core
-+    .type   _tls_x25519_publickey_core, @function
++    ; For src/tls/core/primitives/x25519_base.s, which computes public keys.
++    .global _BigIntMul, _BigIntSqr, _BigIntAdd, _BigIntAddTo, _BigIntSubTo, _BigIntSwap
++    .global _x25519_load, _x25519_divide, _x25519_wipe, _a, _c
      .global _x25519_product_end         ; linker script layout ASSERTs only (not part of the API)
      .global _x25519_scratch_end         ; linker script layout ASSERTs only (not part of the API)
-
-@@ -38,7 +38,7 @@
+ 
+@@ -38,58 +39,24 @@
  .equ sparg2, 9
  .equ sparg3, 12
-
+ 
 -_tls_x25519_publickey:
-+_tls_x25519_publickey_core:
- ; Inputs:
- ;   arg1 = public_key
- ;   arg2 = private_key
-@@ -59,7 +59,7 @@ _tls_x25519_publickey:
- .endr
-     ret
-
+-; Inputs:
+-;   arg1 = public_key
+-;   arg2 = private_key
+-; Same as _tls_x25519_secret with u = 9, except that the ladder computes x1 * z3 as 9 z3 with _x25519_mul9. The choice
+-; depends only on which API entry point was called (public), never on the peer pointer or value.
+-    ld      iy, 0
+-    add     iy, sp
+-    ld      hl, _9
+-    push    hl
+-    ld      hl, (iy + arg2)
+-    push    hl
+-    ld      hl, (iy + arg1)
+-    push    hl
+-    ld      iy, _x25519_mul9    ; ladder x1 multiply: x1 = 9
+-    call    _x25519_secretEntry
+-.rept 3
+-    pop     hl
+-.endr
+-    ret
+-
 -_tls_x25519_secret:
 +_tls_x25519_secret_core:
  ; Inputs:
  ;   arg1 = shared_secret (out)
  ;   arg2 = my_private (scalar)
+ ;   arg3 = their_public (point)
+ ; Timing first attempt: 482,792,828 cc
+-; Timing current:       ~115.9M cc (CEbox), publickey ~105.1M cc
++; Timing current:       ~115.9M cc (CEbox)
+ tempVariables:
+ .equ tempVariables.mainLoopIndex, 0                   ; Main loop index
+ .equ tempVariables.prevMask, 0                        ; Ladder: previous bit mask (shares the byte; ends as m_3, then overwritten)
+ 
+ .equ tempVariables.size, 4
+ 
+-    ld      iy, _BigIntMul      ; ladder x1 multiply: generic x1 = u (also when u = 9)
+-_x25519_secretEntry:
+-; IY = ladder x1 multiply routine (public: set by the API entry point), patched into the _x25519_x1Mul jp slot below
+     push    ix
+     ld      ix, -tempVariables.size
+     add     ix, sp
+     ld      sp, ix
+-; Relocate code to be more performant: two code blocks around the window data area, which needs no copy
+-    ld      hl, _x25519_reloc_load_start
+-    ld      de, _x25519_reloc_run_start
+-    ld      bc, _x25519_reloc_code_a_end - _x25519_reloc_run_start
+-    ldir
+-    ld      bc, _x25519_reloc_code_b_start - _x25519_reloc_code_a_end
+-    add     hl, bc              ; hl -> load image of code block B
+-    ld      de, _x25519_reloc_code_b_start
+-    ld      bc, _x25519_reloc_code_end - _x25519_reloc_code_b_start
+-    ldir
+-    ld      (_x25519_x1Mul + 1), iy ; RAM jp slot target (the installer does not relocate inside the load image)
++    call    _x25519_load
+ ; Copy point to actual point and edit byte 31
+     ld      de, _point
+     ld      hl, (ix + sparg3 + tempVariables.size)
+@@ -232,6 +199,28 @@ _x25519_secretEntry:
+     ; copies, carry cell, pre-normalisation product). Preserve the boolean
+     ; return value across the erase.
+     push    af
++    call    _x25519_wipe
++    pop     af
++    
++    lea     hl, ix + tempVariables.size
++    ld      sp, hl
++    pop     ix
++    ret
++
++_x25519_load:
++; Relocate code to be more performant: two code blocks around the window data area, which needs no copy
++    ld      hl, _x25519_reloc_load_start
++    ld      de, _x25519_reloc_run_start
++    ld      bc, _x25519_reloc_code_a_end - _x25519_reloc_run_start
++    ldir
++    ld      bc, _x25519_reloc_code_b_start - _x25519_reloc_code_a_end
++    add     hl, bc              ; hl -> load image of code block B
++    ld      de, _x25519_reloc_code_b_start
++    ld      bc, _x25519_reloc_code_end - _x25519_reloc_code_b_start
++    ldir
++    ret
++
++_x25519_wipe:
+     ld      hl, $FF0000
+     ld      de, _point
+     ld      bc, _x25519_scratch_end - _point
+@@ -240,11 +229,6 @@ _x25519_secretEntry:
+     ld      de, _x25519_win_data
+     ld      bc, X25519_WIN_DATA_SIZE
+     ldir
+-    pop     af
+-    
+-    lea     hl, ix + tempVariables.size
+-    ld      sp, hl
+-    pop     ix
+     ret
+ 
+ mainCalculationLoop:
+@@ -332,11 +316,11 @@ mainCalculationLoop:
+     ld      de, _a
+     ld      l, _f & 0xFF
+     call    _BigIntMul
+-; fmul _d, _b, _point through the entry-selected slot: _BigIntMul, or _x25519_mul9 (ignores HL) for publickey
++; fmul _d, _b, _point
+     ld      iy, _b
+     ld      de, _d
+     ld      hl, _point
+-    call    _x25519_x1Mul
++    call    _BigIntMul
+ ; fsquare _b, _e
+     ld      de, _b
+     ld      l, _e & 0xFF
+@@ -405,8 +389,10 @@ mainCalculationLoop:
+     dec     (ix + tempVariables.mainLoopIndex)  ; keeps cf
+     jp      nz, .doubleLoop
+ 
++; out = _a / _c mod p, with out at (ix + sparg1 + tempVariables.size).
+ ; Inverse _c: _c = _c^(p-2) with the ref10 addition chain (254S + 11M). Only _a (x2) and _c (z2) are live after the
+ ; ladder, so _b, _d, _e, _f are temporaries. Every count and address is a public constant.
++_x25519_divide:
+     ld      bc, 0
+     ld      de, _b
+     ld      hl, _c
+@@ -619,61 +605,6 @@ _x25519_mul121665:
+ ; a24 = 121665 = 0x01DB41
+     X25519_MULSMALL 0x41, 0xDB, 0x01
+ 
+-_x25519_mul9:
+-; out = 9 x, the publickey ladder's x1 * z3 (x1 = 9; reached only through the _x25519_x1Mul slot, see
+-; _tls_x25519_publickey). 9 x = L + 2^256 hi with hi <= 8 and 2^256 = 38 (mod p), so out = L + 38 hi in [0, 2^256), with
+-; one more branch-free +38 if that wraps (the wrapped value is < 38 * 8, so the +38 on bytes 0..1 cannot carry). Fixed
+-; loop counts and addresses; x bytes only reach mlt/add/adc/ld. out may alias x.
+-; Inputs:  DE = out, IY = x (HL is ignored: same register contract as the slot's _BigIntMul call)
+-; Outputs: BC = 0, cf = reset, DE = ?, HL = out + 1, IY = ?
+-    lea     hl, iy + 0
+-    push    de
+-    ld      iyl, INT_SIZE / 4
+-    xor     a, a                ; a -> carry byte
+-.mul9Loop:
+-.rept 4
+-    ld      c, (hl)
+-    ld      b, 9
+-    mlt     bc                  ; bc -> 9 x[j], b <= 8
+-    add     a, c
+-    ld      (de), a
+-    ld      a, b
+-    adc     a, 0                ; a -> next carry byte, <= 9
+-    inc     hl
+-    inc     de
+-.endr
+-    dec     iyl
+-    jr      nz, .mul9Loop
+-    pop     hl                  ; hl -> out
+-    ld      c, a
+-    ld      b, 2 * P_OFFSET
+-    mlt     bc                  ; bc -> 38 hi, b <= 1
+-    ld      a, (hl)
+-    add     a, c
+-    ld      (hl), a
+-    inc     hl
+-    ld      a, (hl)
+-    adc     a, b
+-    ld      (hl), a
+-    ld      bc, (INT_SIZE - 2) << 8 ; BCU = 0, B = 30, C = 0
+-.mul9Ripple:
+-    inc     hl
+-    ld      a, (hl)
+-    adc     a, c
+-    ld      (hl), a
+-    djnz    .mul9Ripple
+-    sbc     a, a
+-    and     a, 2 * P_OFFSET     ; a -> cf ? 38 : 0
+-    ld      de, -(INT_SIZE - 1)
+-    add     hl, de              ; hl -> out
+-    add     a, (hl)
+-    ld      (hl), a
+-    inc     hl
+-    ld      a, (hl)
+-    adc     a, c
+-    ld      (hl), a             ; cannot carry: cf = reset, BC = 0
+-    ret
+-
+ ; out = a * b mod 2p, by product scanning. u[0..63] = a * b goes to _product, then _BigIntMulFold (relocated) folds the
+ ; high half with x38 into [0, 2^256) and copies to out. a and b are copied to _x25519_acopy/_x25519_bcopy in the window
+ ; (faster data reads; fixed displacements). Column k (0..62) adds a[i] * b[k-i] to the 24-bit accumulator HL (at most
+@@ -939,11 +870,6 @@ _BigIntMulFold:
+     add     hl, de
+     ret
+ 
+-_x25519_x1Mul:
+-; Ladder x1 multiply slot (DE = out, IY = a, HL = x1): the target is written after the copy by _tls_x25519_secret from
+-; IY at entry, _BigIntMul for _tls_x25519_secret and _x25519_mul9 for _tls_x25519_publickey (public selection).
+-    jp      0
+-
+ _BigIntAddTo:
+ ; Separate destination DE, inputs BC and HL. Keep both inputs for the
+ ; ladder. DEC IYH preserves carry. Share the in-place reduction and ABI.
+@@ -1150,11 +1076,3 @@ _e:
+ _f:
+     .space  INT_SIZE
+ _x25519_scratch_end:
+-
+-    .section .rodata
+-
+-_9:
+-    .db     0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+-    .db     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+-    .db     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+-    .db     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
