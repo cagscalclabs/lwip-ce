@@ -1217,6 +1217,40 @@ bool tls_request_random_bytes(uint8_t *out, size_t len, tls_random_request_cb_t 
 #endif
 }
 
+static bool tls_hash_drbg_add_input(struct tls_hash_drbg_state *drbg, const uint8_t *input, size_t len)
+{
+    struct {
+        uint8_t material[1u + TLS_HASH_DRBG_SEED_BYTES + TLS_HASH_DRBG_ENTROPY_BYTES];
+        uint8_t w[TLS_SHA256_DIGEST_LEN];
+    } *t;
+    bool ok;
+
+    if (!drbg->seeded || len > TLS_HASH_DRBG_ENTROPY_BYTES ||
+        drbg->reseed_counter > TLS_HASH_DRBG_RESEED_INTERVAL)
+        return false;
+    t = tls_scratch_alloc(sizeof(*t));
+    if (!t)
+        return false;
+    t->material[0] = 2u;
+    memcpy(t->material + 1u, drbg->v, sizeof(drbg->v));
+    memcpy(t->material + 1u + sizeof(drbg->v), input, len);
+    ok = tls_sha256_buf(t->material, 1u + sizeof(drbg->v) + len, t->w);
+    if (ok)
+        tls_hash_drbg_add(drbg->v, t->w, sizeof(t->w));
+    tls_scratch_free(t, sizeof(*t));
+    return ok;
+}
+
+bool tls_random_add_input(const uint8_t *data, size_t len)
+{
+    uint8_t unused[TLS_SHA256_DIGEST_LEN];
+    bool ok = data != NULL && tls_hash_drbg_add_input(&g_tls_drbg, data, len) &&
+              tls_drbg_generate_bytes(&g_tls_drbg, unused, sizeof(unused));
+
+    tls_secure_memzero(unused, sizeof(unused));
+    return ok;
+}
+
 bool tls_random_add_entropy(const uint8_t *data, size_t len)
 {
     if (data == NULL)

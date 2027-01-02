@@ -133,7 +133,8 @@ A third setting, **ARMAccel**, has nothing to do with the bridge. It lets the
 coprocessor inside Python models compute the cryptography of lwIP-CE, once the
 `ARMAccel-CE <https://github.com/alessiodam/ARMAccel-CE>`_ app has installed its firmware there. That covers AES, SHA-2, SHA-3,
 PBKDF2, RSA, X25519, P-256, P-384, ML-KEM and ML-DSA. Random numbers still come
-from the calculator. It needs the optional ``ARMACCEL`` library on the
+from the calculator; with ARMAccel 0.3.0 or newer, noise measured by the
+coprocessor is mixed in as an extra source. It needs the optional ``ARMACCEL`` library on the
 calculator and about 18 KB of free RAM, half of which the library takes while
 the program runs; without them, lwIP-CE works as on any other model. Keys never leave
 the calculator. Short messages stay on the main processor, because sending them

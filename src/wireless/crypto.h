@@ -82,9 +82,10 @@ void lwip_crypto_cancel(lwip_crypto_job_t job);
 /* Asks for fresh reseed input when the bridge TRNG is the entropy source. */
 void lwip_crypto_reseed(void);
 
-/* The coprocessor runs one job at a time. Settle waits for the pending X25519 job, drop fails it. */
+/* The coprocessor runs one job at a time. Settle waits for the pending X25519 or random job, drop fails it. */
 void lwip_crypto_accel_settle(void);
 void lwip_crypto_accel_drop(void);
+void lwip_crypto_accel_random(void);
 
 /* Link edges of the bridge netif. */
 void lwip_crypto_link(bool up);
